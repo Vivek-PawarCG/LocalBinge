@@ -263,6 +263,19 @@ export async function scanTelegramChannel(
       seriesId = series.id;
     }
 
+    const detectedVideoCodec = /x265|hevc|h\.?265/i.test(fileName) ? 'hevc' : 'h264';
+    const detectedAudioCodec = /ddp|eac3|dd\+/i.test(fileName)
+      ? 'eac3'
+      : /\bac3\b|\bdts\b/i.test(fileName)
+      ? 'ac3'
+      : 'aac';
+    if (!height) {
+      if (/2160p|4k/i.test(fileName)) height = 2160;
+      else if (/1080p/i.test(fileName)) height = 1080;
+      else if (/720p/i.test(fileName)) height = 720;
+      else if (/480p/i.test(fileName)) height = 480;
+    }
+
     const tgUri = `tg://${normalized}/${msg.id}`;
     upsertMediaItem({
       series_id: seriesId,
@@ -275,8 +288,8 @@ export async function scanTelegramChannel(
       season_number: parsed.seasonNumber,
       episode_number: parsed.episodeNumber,
       duration,
-      video_codec: 'h264',
-      audio_codec: 'aac',
+      video_codec: detectedVideoCodec,
+      audio_codec: detectedAudioCodec,
       width,
       height,
       thumbnail_path: null,

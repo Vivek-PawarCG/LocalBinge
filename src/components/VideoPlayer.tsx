@@ -52,7 +52,8 @@ function parseTelegramUri(uri: string | null | undefined): { channel: string; ms
 
 function isTranscodedFormat(media: MediaItem): boolean {
   if (parseTelegramUri(media.stream_url || media.file_path)) {
-    return false;
+    const a = (media.audio_codec || '').toLowerCase();
+    return Boolean(a && !new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']).has(a));
   }
   if (media.media_type === 'stream') {
     return isGoogleDriveUrl(media.stream_url);
@@ -232,7 +233,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const tgTarget = parseTelegramUri(media.stream_url || media.file_path);
 
     if (tgTarget && origin) {
-      const useTranscode = quality !== 'original' || forceTranscode;
+      const useTranscode = quality !== 'original' || forceTranscode || isTranscodedFormat(media);
       const params = new URLSearchParams();
       if (useTranscode) {
         params.set('transcode', '1');

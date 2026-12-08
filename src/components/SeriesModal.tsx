@@ -184,6 +184,9 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                   <div className="episode-info">
                     <div className="episode-title">{ep.title}</div>
                     <div className="episode-meta">
+                      {ep.height ? (
+                        <span className="card-hd-pill">{ep.height}p</span>
+                      ) : null}
                       {ep.duration > 0 && <span>{formatTime(ep.duration)}</span>}
                       {ep.position && ep.position > 5 && !ep.completed ? (
                         <span style={{ color: '#ff6b72' }}>
