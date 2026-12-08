@@ -395,6 +395,29 @@ export const App: React.FC = () => {
       .slice(0, 6);
   }, [visibleSeries, filteredMovies, filteredStreams]);
 
+  const HOME_ROW_LIMIT = 18;
+  const GRID_PAGE_SIZE = 36;
+
+  useEffect(() => {
+    setGridVisibleCount(GRID_PAGE_SIZE);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeTab, selectedGenre, searchQuery]);
+
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setGridVisibleCount((prev) => prev + GRID_PAGE_SIZE);
+        }
+      },
+      { rootMargin: '320px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeTab, selectedGenre, searchQuery, gridVisibleCount, activeProfile]);
+
   if (!activeProfile) {
     return (
       <ProfileGate
@@ -418,29 +441,6 @@ export const App: React.FC = () => {
     library.series.length > 0 || library.movies.length > 0 || library.streams.length > 0;
 
   const isScanning = Boolean(scanProgress && scanProgress.status !== 'done');
-
-  const HOME_ROW_LIMIT = 18;
-  const GRID_PAGE_SIZE = 36;
-
-  useEffect(() => {
-    setGridVisibleCount(GRID_PAGE_SIZE);
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [activeTab, selectedGenre, searchQuery]);
-
-  useEffect(() => {
-    const el = loadMoreRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setGridVisibleCount((prev) => prev + GRID_PAGE_SIZE);
-        }
-      },
-      { rootMargin: '320px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [activeTab, selectedGenre, searchQuery, gridVisibleCount]);
 
   const handleOpenCategoryTab = (tab: NavTab) => {
     setSelectedGenre(null);
