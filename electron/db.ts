@@ -11,6 +11,7 @@ import {
   Profile,
   SeriesItem,
   SubtitleTrack,
+  WatchStats,
 } from './types';
 
 let db: SqlJsDatabase | null = null;
@@ -690,6 +691,78 @@ export function toggleMyList(
   );
   saveDatabase();
   return true;
+}
+
+// --- Watch Stats ---
+export function getWatchStats(profileId = 1): WatchStats {
+  const timeRow = queryOne<{ total_sec: number }>(
+    `SELECT COALESCE(SUM(
+      CASE WHEN completed = 1 AND duration > 0 THEN duration ELSE position END
+    ), 0) as total_sec
+    FROM watch_history
+    WHERE profile_id = ?`,
+    [profileId]
+  );
+
+  const counts = queryAll<{ media_type: string; cnt: number }>(
+    `SELECT m.media_type, COUNT(*) as cnt
+     FROM watch_history wh
+     JOIN media_items m ON m.id = wh.media_id
+     WHERE wh.profile_id = ? AND wh.completed = 1
+     GROUP BY m.media_type`,
+    [profileId]
+  );
+  const moviesCompleted = counts.find((c) => c.media_type === 'movie')?.cnt ?? 0;
+  const episodesCompleted = counts.find((c) => c.media_type === 'episode')?.cnt ?? 0;
+
+  const allSeries = getAllSeries(profileId);
+  const seriesCompleted = allSeries.filter(
+    (s) => (s.episode_count ?? 0) > 0 && (s.watched_count ?? 0) >= (s.episode_count ?? 0)
+  ).length;
+
+  const recentHistory = queryAll<MediaItem>(
+    `
+    SELECT m.*,
+      wh.position,
+      wh.completed,
+      wh.last_watched_at,
+      s.title as series_title,
+      s.poster_url as series_poster,
+      s.backdrop_url as series_backdrop,
+      s.logo_url as series_logo,
+      s.genres as series_genres
+    FROM watch_history wh
+    JOIN media_items m ON m.id = wh.media_id
+    LEFT JOIN series s ON s.id = m.series_id
+    WHERE wh.profile_id = ? AND wh.position > 5
+    ORDER BY wh.last_watched_at DESC
+    LIMIT 18
+    `,
+    [profileId]
+  );
+
+  const genreCounts = new Map<string, number>();
+  for (const item of recentHistory as Array<MediaItem & { series_genres?: string | null }>) {
+    const gStr = item.genres || item.series_genres || '';
+    for (const raw of gStr.split(',')) {
+      const g = raw.trim();
+      if (!g) continue;
+      genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
+    }
+  }
+  const topGenres = Array.from(genreCounts.entries())
+    .map(([genre, count]) => ({ genre, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+
+  return {
+    totalSecondsWatched: Math.round(timeRow?.total_sec ?? 0),
+    moviesCompleted,
+    episodesCompleted,
+    seriesCompleted,
+    topGenres,
+    recentHistory,
+  };
 }
 
 // --- Settings ---

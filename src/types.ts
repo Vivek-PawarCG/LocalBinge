@@ -133,6 +133,21 @@ export interface ScanProgress {
   message?: string;
 }
 
+export interface WatchStats {
+  totalSecondsWatched: number;
+  moviesCompleted: number;
+  episodesCompleted: number;
+  seriesCompleted: number;
+  topGenres: Array<{ genre: string; count: number }>;
+  recentHistory: MediaItem[];
+}
+
+export interface UpdateStatus {
+  status: 'available' | 'downloaded' | 'error';
+  version?: string;
+  message?: string;
+}
+
 export interface LibraryData {
   continueWatching: MediaItem[];
   series: SeriesItem[];
@@ -204,6 +219,9 @@ declare global {
         label: string
       ) => Promise<SubtitleTrack[]>;
       onScanProgress: (callback: (progress: ScanProgress) => void) => () => void;
+      getWatchStats: (profileId?: number) => Promise<WatchStats>;
+      installUpdate: () => Promise<void>;
+      onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
     };
   }
 }

@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from 'electron';
+import { autoUpdater } from 'electron-updater';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import {
   getSeriesEpisodes,
   getSettings,
   getStreams,
+  getWatchStats,
   initDatabase,
   removeFolder,
   removeWatchHistory,
@@ -40,7 +42,7 @@ import {
 } from './metadata';
 import { refreshFolderWatchers, scanAllFolders } from './scanner';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
-import { AppSettings, FolderCategory, MediaCategory, ScanProgress } from './types';
+import { AppSettings, FolderCategory, MediaCategory, ScanProgress, UpdateStatus } from './types';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,6 +58,12 @@ function sendScanProgress(progress: ScanProgress) {
   }
 }
 
+function sendUpdateStatus(status: UpdateStatus) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-status', status);
+  }
+}
+
 async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -63,7 +71,7 @@ async function createWindow() {
     minWidth: 1000,
     minHeight: 680,
     backgroundColor: '#141414',
-    title: 'BingeFlix',
+    title: 'LocalBinge',
     icon: path.join(__dirname, '../assets/logo.png'),
     autoHideMenuBar: true,
     webPreferences: {
@@ -94,10 +102,10 @@ function setupTray(onRescan: () => Promise<void>) {
     ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
     : nativeImage.createEmpty();
   tray = new Tray(icon);
-  tray.setToolTip('BingeFlix — Local Media Server Running');
+  tray.setToolTip('LocalBinge — Local Media Server Running');
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open BingeFlix',
+      label: 'Open LocalBinge',
       click: () => {
         if (mainWindow) {
           mainWindow.show();
@@ -115,7 +123,7 @@ function setupTray(onRescan: () => Promise<void>) {
     },
     { type: 'separator' },
     {
-      label: 'Quit BingeFlix',
+      label: 'Quit LocalBinge',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -377,7 +385,25 @@ app.whenReady().then(async () => {
     }
   );
 
+  ipcMain.handle('get-watch-stats', (_event, profileId = 1) => getWatchStats(profileId));
+
+  ipcMain.handle('install-update', () => {
+    isQuitting = true;
+    autoUpdater.quitAndInstall();
+  });
+
   await createWindow();
+
+  if (app.isPackaged) {
+    autoUpdater.autoDownload = true;
+    autoUpdater.on('update-available', (info) => {
+      sendUpdateStatus({ status: 'available', version: info.version });
+    });
+    autoUpdater.on('update-downloaded', (info) => {
+      sendUpdateStatus({ status: 'downloaded', version: info.version });
+    });
+    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

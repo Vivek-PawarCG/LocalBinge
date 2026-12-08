@@ -11,6 +11,7 @@ import { Navbar, NavTab } from './components/Navbar';
 import { ProfileGate } from './components/ProfileGate';
 import { SeriesModal } from './components/SeriesModal';
 import { SettingsModal } from './components/SettingsModal';
+import { StatsView } from './components/StatsView';
 import { StreamUrlModal } from './components/StreamUrlModal';
 import { VideoPlayer } from './components/VideoPlayer';
 import {
@@ -22,6 +23,7 @@ import {
   Profile,
   ScanProgress,
   SeriesItem,
+  UpdateStatus,
 } from './types';
 
 export const App: React.FC = () => {
@@ -66,6 +68,7 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [fixMatchTarget, setFixMatchTarget] = useState<{
     targetType: 'media' | 'series';
     targetId: number;
@@ -99,11 +102,14 @@ export const App: React.FC = () => {
       }
     });
 
+    const unsubUpdate = api.onUpdateStatus(setUpdateStatus);
+
     const onScroll = () => setScrolled(window.scrollY > 20);
     window.addEventListener('scroll', onScroll);
 
     return () => {
       unsub();
+      unsubUpdate();
       window.removeEventListener('scroll', onScroll);
     };
   }, [activeProfile, loadLibrary]);
@@ -379,9 +385,9 @@ export const App: React.FC = () => {
 
       {!hasAnyContent ? (
         <div className="empty-state">
-          <h1 style={{ fontSize: 34, fontWeight: 800 }}>Welcome to BingeFlix</h1>
+          <h1 style={{ fontSize: 34, fontWeight: 800 }}>Welcome to LocalBinge</h1>
           <p style={{ color: '#b3b3b3', maxWidth: 520, lineHeight: 1.6 }}>
-            Your personal local Netflix. Point BingeFlix to your Movies, Series, or Anime folders
+            Your personal local Netflix. Point LocalBinge to your Movies, Series, or Anime folders
             and it will organize everything, fetch posters, and remember the exact episode &amp;
             timestamp you paused on.
           </p>
@@ -468,6 +474,12 @@ export const App: React.FC = () => {
             </div>
           )}
         </div>
+      ) : activeTab === 'stats' ? (
+        <StatsView
+          profile={activeProfile}
+          serverPort={serverPort}
+          onPlayMedia={(item) => handlePlayMedia(item)}
+        />
       ) : activeTab === 'home' ? (
         <>
           <HeroBanner
@@ -859,6 +871,21 @@ export const App: React.FC = () => {
           onSelectMedia={(next) => handlePlayMedia(next, playerState.queue)}
           onProgressSaved={() => loadLibrary(activeProfile.id)}
         />
+      )}
+
+      {updateStatus && (
+        <div className="update-banner">
+          <span style={{ fontSize: 13, fontWeight: 600 }}>
+            {updateStatus.status === 'downloaded'
+              ? `LocalBinge v${updateStatus.version} is ready!`
+              : `Downloading LocalBinge v${updateStatus.version}...`}
+          </span>
+          {updateStatus.status === 'downloaded' && (
+            <button className="icon-btn primary" onClick={() => api.installUpdate()}>
+              Restart &amp; Update
+            </button>
+          )}
+        </div>
       )}
 
       {scanProgress && (

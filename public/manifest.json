@@ -1,6 +1,6 @@
 {
-  "name": "BingeFlix",
-  "short_name": "BingeFlix",
+  "name": "LocalBinge",
+  "short_name": "LocalBinge",
   "description": "Personal Netflix-style local media library & player",
   "start_url": "/",
   "display": "standalone",

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { AppSettings, FolderCategory, MediaCategory, ScanProgress } from './types';
+import { AppSettings, FolderCategory, MediaCategory, ScanProgress, UpdateStatus } from './types';
 
 contextBridge.exposeInMainWorld('bingeflix', {
   getServerPort: (): Promise<number> => ipcRenderer.invoke('get-server-port'),
@@ -41,5 +41,12 @@ contextBridge.exposeInMainWorld('bingeflix', {
     const listener = (_event: Electron.IpcRendererEvent, progress: ScanProgress) => callback(progress);
     ipcRenderer.on('scan-progress', listener);
     return () => ipcRenderer.removeListener('scan-progress', listener);
+  },
+  getWatchStats: (profileId = 1) => ipcRenderer.invoke('get-watch-stats', profileId),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => callback(status);
+    ipcRenderer.on('update-status', listener);
+    return () => ipcRenderer.removeListener('update-status', listener);
   },
 });

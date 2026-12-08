@@ -1,7 +1,7 @@
 {
-  "name": "bingeflix",
-  "version": "0.0.3",
-  "description": "Personal Netflix-style local media player with exact resume tracking, folder scanning, FFmpeg MKV/subtitle support, user profiles, and LAN streaming.",
+  "name": "localbinge",
+  "version": "0.0.4",
+  "description": "Personal Netflix-style local media player with exact resume tracking, folder scanning, FFmpeg MKV/subtitle support, user profiles, watch stats, and LAN streaming.",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -12,8 +12,15 @@
     "package:win": "npm run build && npx electron-builder --win --publish never"
   },
   "build": {
-    "appId": "com.bingeflix.app",
-    "productName": "BingeFlix",
+    "appId": "com.localbinge.app",
+    "productName": "LocalBinge",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Vivek-PawarCG",
+        "repo": "LocalBinge"
+      }
+    ],
     "directories": {
       "output": "release"
     },
@@ -34,10 +41,27 @@
         "portable"
       ],
       "icon": "assets/logo.png"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "assets/logo.png",
+      "category": "public.app-category.entertainment"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/logo.png",
+      "category": "AudioVideo"
     }
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
+    "electron-updater": "^6.8.11",
     "hls.js": "^1.5.17",
     "lucide-react": "^0.468.0",
     "qrcode": "^1.5.4",

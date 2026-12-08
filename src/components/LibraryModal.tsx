@@ -36,7 +36,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
 
         <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 6 }}>Media Folders</h2>
         <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 20 }}>
-          Add local folders containing your Movies, Series, or Anime. BingeFlix scans subfolders
+          Add local folders containing your Movies, Series, or Anime. LocalBinge scans subfolders
           and remembers your exact playback timestamps.
         </p>
 

@@ -12,7 +12,7 @@ import {
 import { isElectron } from '../api';
 import { Profile } from '../types';
 
-export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'mylist' | 'streams';
+export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'mylist' | 'streams' | 'stats';
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -54,6 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'anime', label: 'Anime' },
     { id: 'movies', label: 'Movies' },
     { id: 'mylist', label: 'My List' },
+    { id: 'stats', label: 'My LocalBinge' },
     { id: 'streams', label: 'Stream URLs' },
   ];
 
@@ -82,7 +83,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               onSelectTab('home');
             }}
           >
-            BINGEFLIX
+            <span style={{ color: '#ffffff' }}>Local</span>
+            <span style={{ color: '#e50914', marginLeft: -6 }}>Binge</span>
           </div>
 
           <nav className="nav-links">
@@ -171,7 +173,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           <aside className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
             <div className="mobile-drawer-header">
               <span className="brand-logo" style={{ fontSize: 20 }}>
-                BINGEFLIX
+                <span style={{ color: '#ffffff' }}>Local</span>
+                <span style={{ color: '#e50914', marginLeft: -6 }}>Binge</span>
               </span>
               <button
                 className="mobile-menu-btn"

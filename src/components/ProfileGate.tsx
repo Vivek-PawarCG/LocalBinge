@@ -74,7 +74,10 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
 
   return (
     <div className="profile-gate">
-      <div className="profile-gate-logo">BINGEFLIX</div>
+      <div className="profile-gate-logo">
+        <span style={{ color: '#ffffff' }}>Local</span>
+        <span style={{ color: '#e50914' }}>Binge</span>
+      </div>
       <h1 className="profile-gate-title">
         {managing ? 'Manage Profiles' : "Who's watching?"}
       </h1>

@@ -10,6 +10,8 @@ import {
   ScanProgress,
   SeriesItem,
   SubtitleTrack,
+  UpdateStatus,
+  WatchStats,
 } from './types';
 
 export const isElectron = () => Boolean(window.bingeflix);
@@ -231,5 +233,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ mediaId, url, lang, label }),
     });
+  },
+
+  getWatchStats: async (profileId: number): Promise<WatchStats> => {
+    if (window.bingeflix) return window.bingeflix.getWatchStats(profileId);
+    return apiFetch<WatchStats>(`/api/stats?profileId=${profileId}`);
+  },
+
+  installUpdate: async (): Promise<void> => {
+    if (window.bingeflix) return window.bingeflix.installUpdate();
+  },
+
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
+    if (window.bingeflix) return window.bingeflix.onUpdateStatus(callback);
+    return () => {};
   },
 };

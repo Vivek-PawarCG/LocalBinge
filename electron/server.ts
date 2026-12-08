@@ -22,6 +22,7 @@ import {
   getSeriesEpisodes,
   getSettings,
   getStreams,
+  getWatchStats,
   removeWatchHistory,
   saveSettings,
   toggleMyList,
@@ -269,6 +270,10 @@ export function startMediaServer(options?: {
           if (pathname === '/api/rescan' && req.method === 'POST') {
             if (options?.onRescan) await options.onRescan();
             return sendJson(res, 200, { ok: true });
+          }
+
+          if (pathname === '/api/stats' && req.method === 'GET') {
+            return sendJson(res, 200, getWatchStats(profileId));
           }
 
           if (pathname === '/api/fix-match/search' && req.method === 'POST') {

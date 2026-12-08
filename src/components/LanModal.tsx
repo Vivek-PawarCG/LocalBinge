@@ -78,7 +78,7 @@ export const LanModal: React.FC<LanModalProps> = ({ onClose }) => {
               >
                 <img
                   src={qrDataUrl}
-                  alt="Scan to open BingeFlix"
+                  alt="Scan to open LocalBinge"
                   style={{ borderRadius: 10, border: '4px solid white' }}
                 />
               </div>
