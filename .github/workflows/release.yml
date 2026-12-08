@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -26,7 +27,7 @@ jobs:
         run: npm run build
 
       - name: Package Windows Installer & Portable EXE
-        run: npx electron-builder --win --publish never
+        run: npx --yes electron-builder --win --publish never
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
