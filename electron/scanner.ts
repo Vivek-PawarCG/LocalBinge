@@ -156,7 +156,7 @@ export function parseMediaPath(
     if (hasEpisodePattern || inferredSeasonFromFolder !== null) {
       mediaType = 'episode';
       category =
-        isAnimeStyle || /^\[[^\]]+\]/.test(baseName) || /\banime\b/i.test(filePath)
+        isAnimeStyle || /^\[[^\]]+\]/.test(baseName) || /\banime\b|\bjapanese\b/i.test(filePath)
           ? 'anime'
           : 'series';
     } else {

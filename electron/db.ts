@@ -245,6 +245,7 @@ export function updateSeriesMetadata(
   seriesId: number,
   meta: {
     title?: string;
+    category?: 'series' | 'anime';
     poster_url?: string | null;
     backdrop_url?: string | null;
     logo_url?: string | null;
@@ -260,6 +261,7 @@ export function updateSeriesMetadata(
   execute(
     `UPDATE series SET
       title = COALESCE(?, title),
+      category = COALESCE(?, category),
       poster_url = COALESCE(?, poster_url),
       backdrop_url = COALESCE(?, backdrop_url),
       logo_url = COALESCE(?, logo_url),
@@ -273,6 +275,7 @@ export function updateSeriesMetadata(
     WHERE id = ?`,
     [
       meta.title ?? null,
+      meta.category ?? null,
       meta.poster_url ?? null,
       meta.backdrop_url ?? null,
       meta.logo_url ?? null,
@@ -286,6 +289,9 @@ export function updateSeriesMetadata(
       seriesId,
     ]
   );
+  if (meta.category) {
+    execute('UPDATE media_items SET category = ? WHERE series_id = ?', [meta.category, seriesId]);
+  }
   saveDatabase();
 }
 

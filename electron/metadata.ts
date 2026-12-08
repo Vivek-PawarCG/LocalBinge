@@ -386,6 +386,14 @@ export async function enrichLibraryMetadata(
         meta = await fetchAniList(cleanTitle);
       }
       if (meta) {
+        // Auto-upgrade Animation series to Anime if AniList has an exact match or genres include Animation + Anime
+        const genresStr = String(meta.genres || '');
+        if (s.category === 'series' && /\banimation\b/i.test(genresStr)) {
+          const ani = await fetchAniList(cleanTitle);
+          if (ani && ani.title.toLowerCase() === cleanTitle.toLowerCase()) {
+            meta.category = 'anime';
+          }
+        }
         updateSeriesMetadata(s.id, meta as Parameters<typeof updateSeriesMetadata>[1]);
       }
     } catch {

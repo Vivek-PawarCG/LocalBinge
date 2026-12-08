@@ -135,10 +135,17 @@ app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData');
   await initDatabase(userDataDir);
 
+  let isScanning = false;
   const runFullScan = async () => {
-    await scanAllFolders(userDataDir, sendScanProgress);
-    await enrichLibraryMetadata(sendScanProgress);
-    sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
+    if (isScanning) return;
+    isScanning = true;
+    try {
+      await scanAllFolders(userDataDir, sendScanProgress);
+      await enrichLibraryMetadata(sendScanProgress);
+      sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
+    } finally {
+      isScanning = false;
+    }
   };
 
   const server = await startMediaServer({
@@ -153,6 +160,9 @@ app.whenReady().then(async () => {
   refreshFolderWatchers(() => {
     runFullScan();
   });
+
+  // Fill in any missing backdrops/posters in background on startup
+  enrichLibraryMetadata(sendScanProgress).catch(() => {});
 
   ipcMain.handle('get-server-port', () => mediaServerPort);
 
