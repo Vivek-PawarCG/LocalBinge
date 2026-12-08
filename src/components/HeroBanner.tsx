@@ -55,10 +55,14 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       return [];
     }
 
+    const hasSeriesArtwork = (s: SeriesItem) => Boolean(s.backdrop_url || s.poster_url);
+    const hasMediaArtwork = (m: MediaItem) =>
+      Boolean(m.backdrop_url || m.poster_url || m.series_backdrop || m.series_poster || m.thumbnail_path);
+
     if (!sessionHeroKeys || sessionHeroKeys.length === 0) {
       const pool: Array<{ kind: 'series' | 'movie'; id: number }> = [
-        ...series.map((s) => ({ kind: 'series' as const, id: s.id })),
-        ...movies.map((m) => ({ kind: 'movie' as const, id: m.id })),
+        ...series.filter(hasSeriesArtwork).map((s) => ({ kind: 'series' as const, id: s.id })),
+        ...movies.filter(hasMediaArtwork).map((m) => ({ kind: 'movie' as const, id: m.id })),
       ];
       if (pool.length > 0) {
         sessionHeroKeys = shuffleArray(pool).slice(0, 6);
@@ -66,7 +70,10 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     }
 
     if (sessionContinueId === null && continueWatching.length > 0) {
-      sessionContinueId = continueWatching[0].id;
+      const firstWithArt = continueWatching.find(hasMediaArtwork);
+      if (firstWithArt) {
+        sessionContinueId = firstWithArt.id;
+      }
     }
 
     const resolved: HeroSlide[] = [];
