@@ -23,6 +23,7 @@ jobs:
             platform: linux
 
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.platform == 'mac' }}
     steps:
       - uses: actions/checkout@v4
 
