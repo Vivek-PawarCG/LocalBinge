@@ -43,7 +43,21 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          $urls = @(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          )
+          $downloaded = $false
+          foreach ($u in $urls) {
+            try {
+              Invoke-WebRequest -Uri $u -OutFile "ffmpeg.zip" -TimeoutSec 120
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "Failed to download from $u : $_"
+            }
+          }
+          if (-not $downloaded) { throw "Could not download FFmpeg from any mirror" }
           Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp" -Force
           $binDir = Get-ChildItem -Path "ffmpeg_tmp" -Directory | Select-Object -First 1
           Copy-Item "$($binDir.FullName)\bin\ffmpeg.exe" -Destination "bin\ffmpeg.exe" -Force
