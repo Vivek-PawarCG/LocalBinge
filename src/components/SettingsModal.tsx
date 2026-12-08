@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderPlus, Link as LinkIcon, RefreshCw, Save, Send, Tv, X } from 'lucide-react';
+import { FolderPlus, Link as LinkIcon, RefreshCw, RotateCcw, Save, Send, Tv, X } from 'lucide-react';
 import { isElectron } from '../api';
 import { AppSettings } from '../types';
 
@@ -12,6 +12,7 @@ interface SettingsModalProps {
   onOpenLan: () => void;
   onOpenTelegram: () => void;
   onRescan: () => void;
+  onClearAndRescan: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -23,6 +24,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenLan,
   onOpenTelegram,
   onRescan,
+  onClearAndRescan,
 }) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
   const [saving, setSaving] = useState(false);
@@ -125,6 +127,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <RefreshCw size={15} />
             <span>Rescan Library</span>
           </button>
+          {isElectron() && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ justifyContent: 'center', padding: '10px 12px', gridColumn: '1 / -1' }}
+              onClick={() => {
+                onClose();
+                onClearAndRescan();
+              }}
+            >
+              <RotateCcw size={15} color="#ff6b72" />
+              <span>Clear &amp; Re-Fetch All Metadata</span>
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSubmit}>

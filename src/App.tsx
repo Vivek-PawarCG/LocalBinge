@@ -210,6 +210,25 @@ export const App: React.FC = () => {
     await loadLibrary(activeProfile.id);
   };
 
+  const handleClearAndRescan = () => {
+    if (!activeProfile) return;
+    setConfirmModal({
+      title: 'Clear & Re-Fetch Library?',
+      message:
+        'This clears cached media entries and re-scans all your folders and Telegram channels from scratch. Your profiles, folders, and Telegram login stay intact.',
+      onConfirm: async () => {
+        setScanProgress({
+          status: 'scanning',
+          total: 0,
+          processed: 0,
+          message: 'Clearing and re-scanning...',
+        });
+        await api.clearAndRescan();
+        await loadLibrary(activeProfile.id);
+      },
+    });
+  };
+
   const handleAddStream = async (title: string, url: string, category: MediaCategory) => {
     if (!activeProfile) return;
     await api.addStreamUrl(title, url, category);
@@ -832,6 +851,7 @@ export const App: React.FC = () => {
           onOpenLan={() => setShowLanModal(true)}
           onOpenTelegram={() => setShowTelegramModal(true)}
           onRescan={handleRescan}
+          onClearAndRescan={handleClearAndRescan}
         />
       )}
 

@@ -112,6 +112,11 @@ export const api = {
     return true;
   },
 
+  clearAndRescan: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.clearAndRescan();
+    return false;
+  },
+
   getSeriesDetails: async (
     seriesId: number,
     profileId: number

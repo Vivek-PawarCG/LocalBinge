@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import {
   addFolder,
   addSubtitleToMedia,
+  clearLibraryMedia,
   createProfile,
   deleteMediaItem,
   deleteProfile,
@@ -240,6 +241,12 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('rescan-library', async () => {
+    await runFullScan();
+    return true;
+  });
+
+  ipcMain.handle('clear-and-rescan', async () => {
+    clearLibraryMedia();
     await runFullScan();
     return true;
   });

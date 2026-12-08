@@ -209,6 +209,7 @@ declare global {
       addFolderAndScan: (folderPath: string, category: FolderCategory) => Promise<boolean>;
       removeFolder: (folderId: number) => Promise<boolean>;
       rescanLibrary: () => Promise<boolean>;
+      clearAndRescan: () => Promise<boolean>;
       getSeriesDetails: (
         seriesId: number,
         profileId?: number

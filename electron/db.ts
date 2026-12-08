@@ -520,7 +520,7 @@ export function updateMovieMetadata(
 }
 
 export function getMovies(profileId = 1): MediaItem[] {
-  return queryAll<MediaItem>(
+  const rows = queryAll<MediaItem>(
     `
     SELECT m.*,
       COALESCE(wh.position, 0) as position,
@@ -529,10 +529,27 @@ export function getMovies(profileId = 1): MediaItem[] {
     FROM media_items m
     LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
     WHERE m.media_type = 'movie'
-    ORDER BY m.added_at DESC, m.title ASC
+    ORDER BY COALESCE(m.height, 0) DESC, m.added_at DESC, m.title ASC
     `,
     [profileId]
   );
+
+  // Deduplicate movies with the same normalized title (keep highest resolution / watched copy)
+  const seen = new Map<string, MediaItem>();
+  for (const row of rows) {
+    const key = row.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!key || !seen.has(key)) {
+      if (key) seen.set(key, row);
+    } else {
+      const prev = seen.get(key)!;
+      const prevScore = (prev.position || 0) > 5 ? 100000 : prev.height || 0;
+      const curScore = (row.position || 0) > 5 ? 100000 : row.height || 0;
+      if (curScore > prevScore) {
+        seen.set(key, row);
+      }
+    }
+  }
+  return Array.from(seen.values());
 }
 
 export function getStreams(profileId = 1): MediaItem[] {
@@ -558,6 +575,12 @@ export function deleteMediaItem(id: number): void {
 
 export function deleteSeries(seriesId: number): void {
   execute('DELETE FROM series WHERE id = ?', [seriesId]);
+  saveDatabase();
+}
+
+export function clearLibraryMedia(): void {
+  execute('DELETE FROM media_items');
+  execute('DELETE FROM series');
   saveDatabase();
 }
 

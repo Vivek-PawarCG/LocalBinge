@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('add-folder-and-scan', folderPath, category),
   removeFolder: (folderId: number) => ipcRenderer.invoke('remove-folder', folderId),
   rescanLibrary: () => ipcRenderer.invoke('rescan-library'),
+  clearAndRescan: () => ipcRenderer.invoke('clear-and-rescan'),
   getSeriesDetails: (seriesId: number, profileId = 1) =>
     ipcRenderer.invoke('get-series-details', seriesId, profileId),
   getMediaById: (mediaId: number, profileId = 1) =>
