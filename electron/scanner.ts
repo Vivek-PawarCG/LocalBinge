@@ -63,7 +63,9 @@ function cleanName(raw: string): string {
     .replace(/[._]+/g, ' ')
     // Strip everything from a bare 4-digit year onwards if followed by release/language tags
     .replace(/\b(?:19|20)\d{2}\b.*$/g, ' ')
-    .replace(/\b(?:1080p|720p|480p|2160p|4k|uhd|hdr|bluray|bdrip|brrip|web-dl|webdl|webrip|hdrip|predvd|dvdrip|hdtv|x264|x265|h264|h265|hevc|av1|aac|ac3|eac3|dts|flac|10bit|dual[\s.-]?audio|multi|hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|msub|uncut|extended|remastered|amzn|nf|dsnp)\b/gi, ' ')
+    // Strip "Season 1", "Seasson 1", "S01" from folder/series names
+    .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, ' ')
+    .replace(/\b(?:1080p|720p|480p|2160p|4k|uhd|hdr|bluray|bdrip|brrip|web-dl|webdl|webrip|hdrip|predvd|dvdrip|hdtv|x264|x265|h264|h265|hevc|av1|aac|ac3|eac3|dts|flac|10bit|dual[\s.-]?audio|multi|hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|msub|uncut|extended|remastered|amzn|nf|dsnp|anime)\b/gi, ' ')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s-]+|[\s-]+$/g, '')
     .trim();
@@ -90,8 +92,13 @@ export function parseMediaPath(
   const grandParentDir = parts.length >= 3 ? parts[parts.length - 3] : '';
 
   // Check if parentDir is a season folder like "Season 1", "Season 02", "S01"
-  const seasonFolderMatch = parentDir.match(/^(?:season|s)\s*0*(\d+)$/i);
-  const inferredSeasonFromFolder = seasonFolderMatch ? parseInt(seasonFolderMatch[1], 10) : null;
+  const seasonFolderMatch = parentDir.match(/^(?:season|seasson|s)\s*0*(\d+)$/i);
+  const trailingSeasonMatch = parentDir.match(/\b(?:se+a*s+o+n)\s*0*(\d+)\b/i);
+  const inferredSeasonFromFolder = seasonFolderMatch
+    ? parseInt(seasonFolderMatch[1], 10)
+    : trailingSeasonMatch
+    ? parseInt(trailingSeasonMatch[1], 10)
+    : null;
 
   // Patterns for S01E02, 1x02, Episode 12, Ep 12, - 12
   let seasonNumber: number | null = inferredSeasonFromFolder;
@@ -148,7 +155,10 @@ export function parseMediaPath(
     // auto
     if (hasEpisodePattern || inferredSeasonFromFolder !== null) {
       mediaType = 'episode';
-      category = isAnimeStyle || /^\[[^\]]+\]/.test(baseName) ? 'anime' : 'series';
+      category =
+        isAnimeStyle || /^\[[^\]]+\]/.test(baseName) || /\banime\b/i.test(filePath)
+          ? 'anime'
+          : 'series';
     } else {
       mediaType = 'movie';
       category = 'movie';

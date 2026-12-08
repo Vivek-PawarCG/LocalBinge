@@ -157,17 +157,22 @@ async function fetchTMDBMovie(queryTitle: string, year: number | null, apiKey: s
   };
 }
 
+function cleanSearchQuery(raw: string): string {
+  return raw
+    .replace(/\b(?:19|20)\d{2}\b.*$/g, '')
+    .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, '')
+    .replace(/\b(?:hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|dual|audio|1080p|720p|480p|4k|anime)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 // Zero-key movie/series poster + 16:9 landscape backdrop + logo lookup via IMDb Suggestion + Cinemeta
 async function fetchIMDbAndCinemeta(
   queryTitle: string,
   year: number | null,
   kind: 'movie' | 'series'
 ) {
-  const cleaned = queryTitle
-    .replace(/\b(?:19|20)\d{2}\b.*$/g, '')
-    .replace(/\b(?:hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|dual|audio|1080p|720p|480p|4k)\b/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const cleaned = cleanSearchQuery(queryTitle);
   const q = (cleaned || queryTitle).toLowerCase();
   const firstChar = /^[a-z0-9]/.test(q) ? q[0] : 'x';
   const url = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q)}.json`;
@@ -343,15 +348,29 @@ export async function enrichLibraryMetadata(
     });
 
     try {
+      const cleanTitle = cleanSearchQuery(s.title) || s.title;
       let meta: Record<string, unknown> | null = null;
       if (s.category === 'anime') {
-        meta = await fetchAniList(s.title);
+        meta = await fetchAniList(cleanTitle);
+        // Enrich anime with Cinemeta logo_url & 16:9 backdrop if missing
+        const imdb = await fetchIMDbAndCinemeta(cleanTitle, s.year, 'series');
+        if (imdb) {
+          if (!meta) {
+            meta = { ...imdb, total_episodes: null, metadata_source: 'cinemeta' };
+          } else {
+            meta = {
+              ...meta,
+              backdrop_url: meta.backdrop_url || imdb.backdrop_url,
+              logo_url: imdb.logo_url || null,
+            };
+          }
+        }
       } else if (settings.tmdbApiKey) {
-        meta = await fetchTMDBSeries(s.title, settings.tmdbApiKey);
+        meta = await fetchTMDBSeries(cleanTitle, settings.tmdbApiKey);
       }
       if (!meta) {
         // Prefer IMDb + Cinemeta for series so we get 16:9 landscape backdrops and title logos
-        const imdb = await fetchIMDbAndCinemeta(s.title, s.year, 'series');
+        const imdb = await fetchIMDbAndCinemeta(cleanTitle, s.year, 'series');
         if (imdb) {
           meta = {
             ...imdb,
@@ -361,10 +380,10 @@ export async function enrichLibraryMetadata(
         }
       }
       if (!meta) {
-        meta = await fetchTVMaze(s.title);
+        meta = await fetchTVMaze(cleanTitle);
       }
       if (!meta && s.category !== 'anime') {
-        meta = await fetchAniList(s.title);
+        meta = await fetchAniList(cleanTitle);
       }
       if (meta) {
         updateSeriesMetadata(s.id, meta as Parameters<typeof updateSeriesMetadata>[1]);
