@@ -127,9 +127,15 @@ select {
   align-items: center;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 10px;
+  border-radius: 999px;
+  padding: 6px 12px;
   gap: 8px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.search-box:focus-within {
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(0, 0, 0, 0.75);
 }
 
 .search-box input {
@@ -139,6 +145,55 @@ select {
   font-size: 13px;
   outline: none;
   width: 170px;
+}
+
+.search-clear-btn {
+  background: none;
+  border: none;
+  color: #b3b3b3;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  padding: 0;
+}
+
+.search-clear-btn:hover {
+  color: #ffffff;
+}
+
+.search-page {
+  padding: 90px 48px 64px;
+}
+
+.search-explore-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.search-explore-label {
+  font-size: 13px;
+  color: #9e9e9e;
+  margin-right: 4px;
+}
+
+.search-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e5e5e5;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.search-pill:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
 }
 
 .icon-btn {

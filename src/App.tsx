@@ -217,7 +217,12 @@ export const App: React.FC = () => {
       if (isKids && s.category !== 'anime' && !/animation|family|comedy/i.test(s.genres || '')) {
         return false;
       }
-      return !q || s.title.toLowerCase().includes(q);
+      return (
+        !q ||
+        s.title.toLowerCase().includes(q) ||
+        (s.genres || '').toLowerCase().includes(q) ||
+        (s.overview || '').toLowerCase().includes(q)
+      );
     });
   }, [library.series, isKids, q]);
 
@@ -228,15 +233,41 @@ export const App: React.FC = () => {
     () =>
       library.movies.filter((m) => {
         if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
-        return !q || m.title.toLowerCase().includes(q);
+        return (
+          !q ||
+          m.title.toLowerCase().includes(q) ||
+          (m.genres || '').toLowerCase().includes(q) ||
+          (m.overview || '').toLowerCase().includes(q)
+        );
       }),
     [library.movies, isKids, q]
   );
 
   const filteredStreams = useMemo(
-    () => library.streams.filter((s) => !q || s.title.toLowerCase().includes(q)),
+    () =>
+      library.streams.filter(
+        (s) =>
+          !q ||
+          s.title.toLowerCase().includes(q) ||
+          (s.genres || '').toLowerCase().includes(q)
+      ),
     [library.streams, q]
   );
+
+  const searchExploreTags = useMemo(() => {
+    const tags = new Set<string>();
+    library.series.forEach((s) => {
+      tags.add(s.title);
+      (s.genres || '')
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean)
+        .forEach((g) => tags.add(g));
+    });
+    library.movies.forEach((m) => tags.add(m.title));
+    library.streams.forEach((st) => tags.add(st.title));
+    return Array.from(tags).slice(0, 10);
+  }, [library.series, library.movies, library.streams]);
 
   const filteredContinue = useMemo(
     () =>
@@ -359,6 +390,72 @@ export const App: React.FC = () => {
               <span>Add Stream URL</span>
             </button>
           </div>
+        </div>
+      ) : q ? (
+        <div className="search-page">
+          {searchExploreTags.length > 0 && (
+            <div className="search-explore-bar">
+              <span className="search-explore-label">More to explore:</span>
+              {searchExploreTags.map((tag) => (
+                <button
+                  key={tag}
+                  className="search-pill"
+                  onClick={() => setSearchQuery(tag)}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {visibleSeries.length === 0 &&
+          filteredMovies.length === 0 &&
+          filteredStreams.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '72px 24px', color: '#9e9e9e' }}>
+              <p style={{ fontSize: 16, marginBottom: 8 }}>
+                Your search for &quot;{searchQuery}&quot; did not have any matches.
+              </p>
+              <p style={{ fontSize: 13 }}>Try searching for a title or genre.</p>
+            </div>
+          ) : (
+            <div className="media-grid" style={{ padding: 0 }}>
+              {visibleSeries.map((s) => (
+                <MediaCard
+                  key={`sr-s-${s.id}`}
+                  series={s}
+                  serverPort={serverPort}
+                  inMyList={isInMyList('series', s.id)}
+                  onClick={() => handleOpenSeries(s.id)}
+                  onPlayDirect={() => handlePlaySeries(s.id)}
+                  onOpenEpisodes={() => handleOpenSeries(s.id)}
+                  onToggleMyList={() => handleToggleMyList('series', s.id)}
+                  onDelete={() => handleDeleteSeries(s.id, s.title)}
+                />
+              ))}
+              {filteredMovies.map((m) => (
+                <MediaCard
+                  key={`sr-m-${m.id}`}
+                  media={m}
+                  serverPort={serverPort}
+                  inMyList={isInMyList('media', m.id)}
+                  onClick={() => handlePlayMedia(m)}
+                  onToggleMyList={() => handleToggleMyList('media', m.id)}
+                  onDelete={() => handleDeleteMedia(m.id, m.title)}
+                />
+              ))}
+              {filteredStreams.map((st) => (
+                <MediaCard
+                  key={`sr-st-${st.id}`}
+                  media={st}
+                  serverPort={serverPort}
+                  inMyList={isInMyList('media', st.id)}
+                  onClick={() => handlePlayMedia(st)}
+                  onToggleMyList={() => handleToggleMyList('media', st.id)}
+                  onDelete={() => handleDeleteMedia(st.id, st.title)}
+                />
+              ))}
+            </div>
+          )}
         </div>
       ) : activeTab === 'home' ? (
         <>

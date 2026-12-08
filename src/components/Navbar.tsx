@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderPlus, Link as LinkIcon, RefreshCw, Search, Settings, Tv } from 'lucide-react';
+import { FolderPlus, Link as LinkIcon, RefreshCw, Search, Settings, Tv, X } from 'lucide-react';
 import { isElectron } from '../api';
 import { Profile } from '../types';
 
@@ -55,8 +55,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           {tabs.map((tab) => (
             <button
               key={tab.id}
-              className={`nav-link ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => onSelectTab(tab.id)}
+              className={`nav-link ${!searchQuery && activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => {
+                onSearchChange('');
+                onSelectTab(tab.id);
+              }}
             >
               {tab.label}
             </button>
@@ -69,10 +72,19 @@ export const Navbar: React.FC<NavbarProps> = ({
           <Search size={15} color="#b3b3b3" />
           <input
             type="text"
-            placeholder="Search..."
+            placeholder="Titles, genres..."
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
           />
+          {searchQuery && (
+            <button
+              className="search-clear-btn"
+              onClick={() => onSearchChange('')}
+              aria-label="Clear search"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
 
         <button className="icon-btn" onClick={onOpenLan} title="Watch on Phone / TV (Wi-Fi)">
