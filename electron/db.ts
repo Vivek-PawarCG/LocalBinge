@@ -118,6 +118,7 @@ export async function initDatabase(userDataDir: string): Promise<void> {
     'ALTER TABLE media_items ADD COLUMN logo_url TEXT',
     'ALTER TABLE media_items ADD COLUMN genres TEXT',
     "ALTER TABLE media_items ADD COLUMN audio_tracks_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE media_items ADD COLUMN chapters_json TEXT NOT NULL DEFAULT '[]'",
   ];
   for (const sql of migrations) {
     try {
@@ -382,6 +383,7 @@ export function upsertMediaItem(item: {
   year?: number | null;
   subtitles_json: string;
   audio_tracks_json?: string;
+  chapters_json?: string;
 }): MediaItem {
   const existing = getMediaByFilePath(item.file_path);
   const now = new Date().toISOString();
@@ -400,7 +402,8 @@ export function upsertMediaItem(item: {
         genres = COALESCE(?, genres),
         year = COALESCE(?, year),
         subtitles_json = ?,
-        audio_tracks_json = ?
+        audio_tracks_json = ?,
+        chapters_json = ?
       WHERE id = ?`,
       [
         item.series_id,
@@ -425,6 +428,7 @@ export function upsertMediaItem(item: {
         item.year ?? null,
         item.subtitles_json,
         item.audio_tracks_json ?? '[]',
+        item.chapters_json ?? '[]',
         existing.id,
       ]
     );
@@ -436,8 +440,8 @@ export function upsertMediaItem(item: {
     `INSERT INTO media_items (
       series_id, folder_id, title, file_path, stream_url, media_type, category,
       season_number, episode_number, duration, video_codec, audio_codec,
-      width, height, thumbnail_path, poster_url, backdrop_url, logo_url, overview, genres, year, subtitles_json, audio_tracks_json, added_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      width, height, thumbnail_path, poster_url, backdrop_url, logo_url, overview, genres, year, subtitles_json, audio_tracks_json, chapters_json, added_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       item.series_id,
       item.folder_id,
@@ -462,6 +466,7 @@ export function upsertMediaItem(item: {
       item.year ?? null,
       item.subtitles_json,
       item.audio_tracks_json ?? '[]',
+      item.chapters_json ?? '[]',
       now,
     ]
   );

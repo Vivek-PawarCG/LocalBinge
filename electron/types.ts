@@ -33,6 +33,12 @@ export interface MyListEntry {
   added_at: string;
 }
 
+export interface ChapterMarker {
+  title: string;
+  start: number;
+  end: number;
+}
+
 export interface SubtitleTrack {
   id: string;
   label: string;
@@ -107,6 +113,7 @@ export interface MediaItem {
   year: number | null;
   subtitles_json: string;
   audio_tracks_json?: string;
+  chapters_json?: string;
   added_at: string;
   // Joined fields
   position?: number;

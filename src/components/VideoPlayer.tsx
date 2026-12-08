@@ -19,7 +19,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { api, getMediaOrigin } from '../api';
-import { AudioTrack, MediaItem, OnlineSubtitle, SubtitleTrack, formatTime } from '../types';
+import { AudioTrack, ChapterMarker, MediaItem, OnlineSubtitle, SubtitleTrack, formatTime } from '../types';
 
 interface VideoPlayerProps {
   media: MediaItem;
@@ -110,6 +110,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return [];
     }
   }, [media.audio_tracks_json]);
+
+  const chapters = useMemo<ChapterMarker[]>(() => {
+    try {
+      return JSON.parse(media.chapters_json || '[]');
+    } catch {
+      return [];
+    }
+  }, [media.chapters_json]);
 
   const firstTextSub = useMemo(() => subtitles.find((s) => !isImageSub(s)), [subtitles]);
 
@@ -449,6 +457,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  const activeSkipChapter = useMemo(() => {
+    return (
+      chapters.find(
+        (ch) =>
+          /\b(intro|opening|op|recap|previously)\b/i.test(ch.title) &&
+          currentTime >= ch.start &&
+          currentTime < ch.end - 1.5
+      ) ?? null
+    );
+  }, [chapters, currentTime]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -472,14 +491,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         setIsMuted((m) => !m);
-      } else if (e.key.toLowerCase() === 's' && media.media_type === 'episode') {
+      } else if (e.key.toLowerCase() === 's' && activeSkipChapter) {
         e.preventDefault();
-        seekTo(currentTime + 85);
+        seekTo(activeSkipChapter.end);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentTime, handleClose, media.media_type, seekTo, toggleFullscreen, togglePlay]);
+  }, [activeSkipChapter, currentTime, handleClose, seekTo, toggleFullscreen, togglePlay]);
 
   const bumpUi = () => {
     setShowUi(true);
@@ -545,7 +564,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const remainingSec = duration > 30 ? Math.max(0, Math.ceil(duration - currentTime)) : 999;
   const showUpNext = Boolean(nextEpisode && !upNextDismissed && remainingSec <= 15 && remainingSec > 0);
-  const showSkipIntro = media.media_type === 'episode' && currentTime < 300 && !showUpNext;
+  const showSkipIntro = Boolean(activeSkipChapter && !showUpNext);
 
   return (
     <div
@@ -642,17 +661,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {showSkipIntro && (
+      {showSkipIntro && activeSkipChapter && (
         <button
           className="player-skip-intro"
           onClick={(e) => {
             e.stopPropagation();
-            seekTo(currentTime + 85);
-            setToast('Skipped +85s');
+            seekTo(activeSkipChapter.end);
+            setToast(`Skipped ${activeSkipChapter.title || 'Intro'}`);
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <FastForward size={15} /> Skip Intro (+85s)
+            <FastForward size={15} />{' '}
+            {/recap|previously/i.test(activeSkipChapter.title) ? 'Skip Recap' : 'Skip Intro'}
           </span>
         </button>
       )}

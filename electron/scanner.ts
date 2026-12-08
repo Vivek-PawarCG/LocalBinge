@@ -11,7 +11,7 @@ import {
   upsertSeries,
 } from './db';
 import { getFfmpegPath, getFfprobePath } from './ffmpegPath';
-import { AudioTrack, FolderCategory, MediaCategory, MediaType, ScanProgress, SubtitleTrack } from './types';
+import { AudioTrack, ChapterMarker, FolderCategory, MediaCategory, MediaType, ScanProgress, SubtitleTrack } from './types';
 
 const execFileAsync = promisify(execFile);
 
@@ -287,13 +287,14 @@ interface ProbeResult {
   height: number | null;
   embeddedSubtitles: SubtitleTrack[];
   audioTracks: AudioTrack[];
+  chapters: ChapterMarker[];
 }
 
 async function probeMedia(filePath: string): Promise<ProbeResult> {
   try {
     const { stdout } = await execFileAsync(
       getFfprobePath(),
-      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', filePath],
       { timeout: 15000, maxBuffer: 1024 * 1024 * 5 }
     );
     const data = JSON.parse(stdout);
@@ -337,6 +338,18 @@ async function probeMedia(filePath: string): Promise<ProbeResult> {
       }
     }
 
+    const rawChapters: Array<Record<string, unknown>> = Array.isArray(data?.chapters) ? data.chapters : [];
+    const chapters: ChapterMarker[] = rawChapters
+      .map((ch) => {
+        const tags = (ch.tags ?? {}) as Record<string, string>;
+        return {
+          title: String(tags.title || ''),
+          start: parseFloat(String(ch.start_time ?? '0')) || 0,
+          end: parseFloat(String(ch.end_time ?? '0')) || 0,
+        };
+      })
+      .filter((ch) => ch.end > ch.start);
+
     return {
       duration,
       videoCodec: videoStream ? String(videoStream.codec_name ?? '') : null,
@@ -345,6 +358,7 @@ async function probeMedia(filePath: string): Promise<ProbeResult> {
       height: videoStream?.height ? Number(videoStream.height) : null,
       embeddedSubtitles,
       audioTracks,
+      chapters,
     };
   } catch {
     return {
@@ -355,6 +369,7 @@ async function probeMedia(filePath: string): Promise<ProbeResult> {
       height: null,
       embeddedSubtitles: [],
       audioTracks: [],
+      chapters: [],
     };
   }
 }
@@ -490,6 +505,7 @@ export async function scanAllFolders(
           year: parsed.year,
           subtitles_json: JSON.stringify(mergedSubs),
           audio_tracks_json: existing.audio_tracks_json ?? '[]',
+          chapters_json: existing.chapters_json ?? '[]',
         });
         continue;
       }
@@ -527,6 +543,7 @@ export async function scanAllFolders(
         year: parsed.year,
         subtitles_json: JSON.stringify(allSubs),
         audio_tracks_json: JSON.stringify(probe.audioTracks),
+        chapters_json: JSON.stringify(probe.chapters),
       });
     }
   }
