@@ -288,7 +288,7 @@ export const App: React.FC = () => {
     filteredStreams.forEach((st) => addGenre(st.genres, { kind: 'media', item: st }));
 
     return Array.from(map.entries())
-      .filter(([, list]) => list.length >= 1)
+      .filter(([, list]) => list.length >= 3)
       .sort((a, b) => b[1].length - a[1].length)
       .slice(0, 6);
   }, [visibleSeries, filteredMovies, filteredStreams]);
@@ -645,6 +645,10 @@ export const App: React.FC = () => {
           settings={library.settings}
           onClose={() => setShowSettingsModal(false)}
           onSave={handleSaveSettings}
+          onOpenLibrary={() => setShowLibraryModal(true)}
+          onOpenStreamUrl={() => setShowStreamModal(true)}
+          onOpenLan={() => setShowLanModal(true)}
+          onRescan={handleRescan}
         />
       )}
 

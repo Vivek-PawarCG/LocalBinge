@@ -1,14 +1,27 @@
 import React, { useState } from 'react';
-import { Save, X } from 'lucide-react';
+import { FolderPlus, Link as LinkIcon, RefreshCw, Save, Tv, X } from 'lucide-react';
+import { isElectron } from '../api';
 import { AppSettings } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
   onClose: () => void;
   onSave: (partial: Partial<AppSettings>) => Promise<void>;
+  onOpenLibrary: () => void;
+  onOpenStreamUrl: () => void;
+  onOpenLan: () => void;
+  onRescan: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onClose, onSave }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  onClose,
+  onSave,
+  onOpenLibrary,
+  onOpenStreamUrl,
+  onOpenLan,
+  onRescan,
+}) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
   const [saving, setSaving] = useState(false);
 
@@ -30,21 +43,85 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onClose,
           <X size={18} />
         </button>
 
-        <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 6 }}>Settings</h2>
+        <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4 }}>Settings</h2>
         <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 20 }}>
-          Configure metadata lookup and playback preferences.
+          Manage library tools, metadata lookup, and playback preferences.
         </p>
+
+        {/* Quick Actions */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 8,
+            marginBottom: 22,
+            paddingBottom: 18,
+            borderBottom: '1px solid rgba(255,255,255,0.1)',
+          }}
+        >
+          {isElectron() && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ justifyContent: 'center', padding: '10px 12px' }}
+              onClick={() => {
+                onClose();
+                onOpenLibrary();
+              }}
+            >
+              <FolderPlus size={15} />
+              <span>Media Folders</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ justifyContent: 'center', padding: '10px 12px' }}
+            onClick={() => {
+              onClose();
+              onOpenStreamUrl();
+            }}
+          >
+            <LinkIcon size={15} />
+            <span>Add Stream URL</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ justifyContent: 'center', padding: '10px 12px' }}
+            onClick={() => {
+              onClose();
+              onOpenLan();
+            }}
+          >
+            <Tv size={15} />
+            <span>Watch on TV / Phone</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ justifyContent: 'center', padding: '10px 12px' }}
+            onClick={() => {
+              onClose();
+              onRescan();
+            }}
+          >
+            <RefreshCw size={15} />
+            <span>Rescan Library</span>
+          </button>
+        </div>
 
         <form onSubmit={handleSubmit}>
           <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <input
               id="onlineMetadata"
               type="checkbox"
+              style={{ width: 16, height: 16, accentColor: '#e50914' }}
               checked={form.onlineMetadata}
               onChange={(e) => setForm({ ...form, onlineMetadata: e.target.checked })}
             />
             <label htmlFor="onlineMetadata" style={{ fontSize: 14, cursor: 'pointer' }}>
-              Auto-fetch posters &amp; descriptions when online (AniList, TVMaze, iTunes)
+              Auto-fetch 16:9 backdrops, logos &amp; descriptions when online
             </label>
           </div>
 
@@ -52,6 +129,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onClose,
             <input
               id="autoPlayNext"
               type="checkbox"
+              style={{ width: 16, height: 16, accentColor: '#e50914' }}
               checked={form.autoPlayNext}
               onChange={(e) => setForm({ ...form, autoPlayNext: e.target.checked })}
             />
@@ -65,7 +143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onClose,
             <input
               className="form-input"
               type="password"
-              placeholder="Leave blank to use free AniList / TVMaze / iTunes"
+              placeholder="Leave blank to use built-in Cinemeta / AniList"
               value={form.tmdbApiKey}
               onChange={(e) => setForm({ ...form, tmdbApiKey: e.target.value })}
             />

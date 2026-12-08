@@ -90,27 +90,29 @@ select {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 6px;
 }
 
 .nav-link {
-  background: none;
+  background: transparent;
   border: none;
-  color: var(--text-secondary);
+  color: #b3b3b3;
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
-  padding: 6px 8px;
-  border-radius: 4px;
-  transition: color 0.15s ease;
+  padding: 7px 15px;
+  border-radius: 999px;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-.nav-link:hover,
+.nav-link:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
 .nav-link.active {
   color: var(--text-primary);
-}
-
-.nav-link.active {
+  background: rgba(255, 255, 255, 0.18);
   font-weight: 700;
 }
 

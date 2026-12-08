@@ -69,7 +69,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <Search size={15} color="#b3b3b3" />
           <input
             type="text"
-            placeholder="Search titles..."
+            placeholder="Search..."
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
           />
@@ -77,18 +77,15 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <button className="icon-btn" onClick={onOpenLan} title="Watch on Phone / TV (Wi-Fi)">
           <Tv size={15} />
-          <span>TV / Phone</span>
         </button>
 
         <button className="icon-btn" onClick={onOpenStreamUrl} title="Add Stream URL">
           <LinkIcon size={15} />
-          <span>Stream URL</span>
         </button>
 
         {isElectron() && (
-          <button className="icon-btn primary" onClick={onOpenLibrary} title="Manage Media Folders">
+          <button className="icon-btn" onClick={onOpenLibrary} title="Manage Media Folders">
             <FolderPlus size={15} />
-            <span>Folders</span>
           </button>
         )}
 
