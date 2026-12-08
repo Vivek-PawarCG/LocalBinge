@@ -1,6 +1,6 @@
 {
   "name": "localbinge",
-  "version": "0.0.8",
+  "version": "0.1.0",
   "author": "Vivek Pawar <pawarkris0090@gmail.com>",
   "description": "Personal Netflix-style local media player with exact resume tracking, folder scanning, FFmpeg MKV/subtitle support, user profiles, watch stats, and LAN streaming.",
   "main": "dist-electron/main.js",
