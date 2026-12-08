@@ -10,6 +10,8 @@ import {
   ScanProgress,
   SeriesItem,
   SubtitleTrack,
+  TelegramChannel,
+  TelegramStatus,
   UpdateStatus,
   WatchStats,
 } from './types';
@@ -247,5 +249,33 @@ export const api = {
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
     if (window.bingeflix) return window.bingeflix.onUpdateStatus(callback);
     return () => {};
+  },
+
+  tgStatus: async (): Promise<TelegramStatus> => {
+    if (window.bingeflix) return window.bingeflix.tgStatus();
+    return { hasCredentials: false, authorized: false };
+  },
+  tgSendCode: async (apiId: number, apiHash: string, phone: string) => {
+    if (window.bingeflix) return window.bingeflix.tgSendCode(apiId, apiHash, phone);
+    return { ok: false, error: 'Desktop app only' };
+  },
+  tgSignIn: async (code: string, password?: string) => {
+    if (window.bingeflix) return window.bingeflix.tgSignIn(code, password);
+    return { ok: false, error: 'Desktop app only' };
+  },
+  tgLogout: async () => {
+    if (window.bingeflix) return window.bingeflix.tgLogout();
+  },
+  tgGetChannels: async (): Promise<TelegramChannel[]> => {
+    if (window.bingeflix) return window.bingeflix.tgGetChannels();
+    return [];
+  },
+  tgAddChannel: async (channel: string, category: FolderCategory) => {
+    if (window.bingeflix) return window.bingeflix.tgAddChannel(channel, category);
+    return { added: 0, title: '' };
+  },
+  tgRemoveChannel: async (id: number, channel: string) => {
+    if (window.bingeflix) return window.bingeflix.tgRemoveChannel(id, channel);
+    return false;
   },
 };

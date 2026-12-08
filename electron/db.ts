@@ -11,6 +11,7 @@ import {
   Profile,
   SeriesItem,
   SubtitleTrack,
+  TelegramChannel,
   WatchStats,
 } from './types';
 
@@ -108,6 +109,14 @@ export async function initDatabase(userDataDir: string): Promise<void> {
       item_id INTEGER NOT NULL,
       added_at TEXT NOT NULL,
       PRIMARY KEY (profile_id, item_type, item_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS telegram_channels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'auto',
+      added_at TEXT NOT NULL
     );
   `);
 
@@ -768,6 +777,84 @@ export function getWatchStats(profileId = 1): WatchStats {
     topGenres,
     recentHistory,
   };
+}
+
+// --- Telegram Config & Channels ---
+export function getTelegramConfig(): { apiId: number; apiHash: string; session: string } {
+  const rows = queryAll<{ key: string; value: string }>(
+    "SELECT key, value FROM settings WHERE key IN ('tgApiId', 'tgApiHash', 'tgSession')"
+  );
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    apiId: parseInt(map.get('tgApiId') ?? '0', 10) || 0,
+    apiHash: map.get('tgApiHash') ?? '',
+    session: map.get('tgSession') ?? '',
+  };
+}
+
+export function saveTelegramConfig(partial: {
+  apiId?: number;
+  apiHash?: string;
+  session?: string;
+}): void {
+  const entries: Array<[string, string]> = [];
+  if (partial.apiId !== undefined) entries.push(['tgApiId', String(partial.apiId)]);
+  if (partial.apiHash !== undefined) entries.push(['tgApiHash', partial.apiHash]);
+  if (partial.session !== undefined) entries.push(['tgSession', partial.session]);
+  for (const [key, val] of entries) {
+    execute(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [key, val]
+    );
+  }
+  saveDatabase();
+}
+
+export function getTelegramChannels(): TelegramChannel[] {
+  return queryAll<TelegramChannel>('SELECT * FROM telegram_channels ORDER BY added_at DESC');
+}
+
+export function addTelegramChannel(
+  channel: string,
+  title: string,
+  category: string
+): TelegramChannel {
+  const now = new Date().toISOString();
+  const existing = queryOne<TelegramChannel>('SELECT * FROM telegram_channels WHERE channel = ?', [
+    channel,
+  ]);
+  if (existing) {
+    execute('UPDATE telegram_channels SET title = ?, category = ? WHERE id = ?', [
+      title,
+      category,
+      existing.id,
+    ]);
+    saveDatabase();
+    return { ...existing, title, category: category as TelegramChannel['category'] };
+  }
+  const id = execute(
+    'INSERT INTO telegram_channels (channel, title, category, added_at) VALUES (?, ?, ?, ?)',
+    [channel, title, category, now]
+  );
+  saveDatabase();
+  return {
+    id,
+    channel,
+    title,
+    category: category as TelegramChannel['category'],
+    added_at: now,
+  };
+}
+
+export function removeTelegramChannel(id: number, channel: string): void {
+  execute('DELETE FROM telegram_channels WHERE id = ?', [id]);
+  // Remove media items belonging to this telegram channel (file_path starts with tg://<channel>/)
+  execute('DELETE FROM media_items WHERE file_path LIKE ?', [`tg://${channel}/%`]);
+  execute(
+    'DELETE FROM series WHERE id NOT IN (SELECT DISTINCT series_id FROM media_items WHERE series_id IS NOT NULL)'
+  );
+  saveDatabase();
 }
 
 // --- Settings ---

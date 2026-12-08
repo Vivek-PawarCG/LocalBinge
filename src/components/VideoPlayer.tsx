@@ -43,7 +43,17 @@ function isGoogleDriveUrl(url: string | null): boolean {
   return /drive\.google\.com|drive\.usercontent\.google\.com/i.test(url);
 }
 
+function parseTelegramUri(uri: string | null | undefined): { channel: string; msgId: string } | null {
+  if (!uri || !uri.startsWith('tg://')) return null;
+  const parts = uri.slice(5).split('/');
+  if (parts.length < 2) return null;
+  return { channel: parts[0], msgId: parts[1] };
+}
+
 function isTranscodedFormat(media: MediaItem): boolean {
+  if (parseTelegramUri(media.stream_url || media.file_path)) {
+    return false;
+  }
   if (media.media_type === 'stream') {
     return isGoogleDriveUrl(media.stream_url);
   }
@@ -219,8 +229,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!video) return;
 
     let hls: Hls | null = null;
+    const tgTarget = parseTelegramUri(media.stream_url || media.file_path);
 
-    if (media.media_type === 'stream' && media.stream_url) {
+    if (tgTarget && origin) {
+      const useTranscode = quality !== 'original' || forceTranscode;
+      const params = new URLSearchParams();
+      if (useTranscode) {
+        params.set('transcode', '1');
+        params.set('start', String(streamOffset));
+        if (quality !== 'original') params.set('quality', quality);
+      }
+      const qs = params.toString();
+      video.src = `${origin}/tg-stream/${encodeURIComponent(tgTarget.channel)}/${tgTarget.msgId}${
+        qs ? `?${qs}` : ''
+      }`;
+      video.onloadedmetadata = () => {
+        if (!useTranscode && initialPos > 0 && video.currentTime < 2) {
+          video.currentTime = initialPos;
+        }
+        video.play().catch(() => {});
+      };
+    } else if (media.media_type === 'stream' && media.stream_url) {
       if (isGoogleDriveUrl(media.stream_url) && origin) {
         const params = new URLSearchParams({
           url: media.stream_url,

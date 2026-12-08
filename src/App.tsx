@@ -13,6 +13,7 @@ import { SeriesModal } from './components/SeriesModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StatsView } from './components/StatsView';
 import { StreamUrlModal } from './components/StreamUrlModal';
+import { TelegramModal } from './components/TelegramModal';
 import { VideoPlayer } from './components/VideoPlayer';
 import {
   AppSettings,
@@ -56,6 +57,7 @@ export const App: React.FC = () => {
   const [showStreamModal, setShowStreamModal] = useState<boolean>(false);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [showLanModal, setShowLanModal] = useState<boolean>(false);
+  const [showTelegramModal, setShowTelegramModal] = useState<boolean>(false);
 
   const [selectedSeries, setSelectedSeries] = useState<{
     series: SeriesItem;
@@ -828,11 +830,20 @@ export const App: React.FC = () => {
           onOpenLibrary={() => setShowLibraryModal(true)}
           onOpenStreamUrl={() => setShowStreamModal(true)}
           onOpenLan={() => setShowLanModal(true)}
+          onOpenTelegram={() => setShowTelegramModal(true)}
           onRescan={handleRescan}
         />
       )}
 
       {showLanModal && <LanModal onClose={() => setShowLanModal(false)} />}
+
+      {showTelegramModal && (
+        <TelegramModal
+          isScanning={isScanning}
+          onClose={() => setShowTelegramModal(false)}
+          onLibraryChanged={() => loadLibrary(activeProfile.id)}
+        />
+      )}
 
       {confirmModal && (
         <div className="modal-backdrop" onClick={() => setConfirmModal(null)}>

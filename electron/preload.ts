@@ -49,4 +49,14 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.on('update-status', listener);
     return () => ipcRenderer.removeListener('update-status', listener);
   },
+  tgStatus: () => ipcRenderer.invoke('tg-status'),
+  tgSendCode: (apiId: number, apiHash: string, phone: string) =>
+    ipcRenderer.invoke('tg-send-code', apiId, apiHash, phone),
+  tgSignIn: (code: string, password?: string) => ipcRenderer.invoke('tg-sign-in', code, password),
+  tgLogout: () => ipcRenderer.invoke('tg-logout'),
+  tgGetChannels: () => ipcRenderer.invoke('tg-get-channels'),
+  tgAddChannel: (channel: string, category: FolderCategory) =>
+    ipcRenderer.invoke('tg-add-channel', channel, category),
+  tgRemoveChannel: (id: number, channel: string) =>
+    ipcRenderer.invoke('tg-remove-channel', id, channel),
 });

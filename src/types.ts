@@ -155,6 +155,20 @@ export interface UpdateStatus {
   message?: string;
 }
 
+export interface TelegramChannel {
+  id: number;
+  channel: string;
+  title: string;
+  category: FolderCategory;
+  added_at: string;
+}
+
+export interface TelegramStatus {
+  hasCredentials: boolean;
+  authorized: boolean;
+  user?: string;
+}
+
 export interface LibraryData {
   continueWatching: MediaItem[];
   series: SeriesItem[];
@@ -229,6 +243,23 @@ declare global {
       getWatchStats: (profileId?: number) => Promise<WatchStats>;
       installUpdate: () => Promise<void>;
       onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
+      tgStatus: () => Promise<TelegramStatus>;
+      tgSendCode: (
+        apiId: number,
+        apiHash: string,
+        phone: string
+      ) => Promise<{ ok: boolean; error?: string }>;
+      tgSignIn: (
+        code: string,
+        password?: string
+      ) => Promise<{ ok: boolean; needsPassword?: boolean; error?: string }>;
+      tgLogout: () => Promise<void>;
+      tgGetChannels: () => Promise<TelegramChannel[]>;
+      tgAddChannel: (
+        channel: string,
+        category: FolderCategory
+      ) => Promise<{ added: number; title: string }>;
+      tgRemoveChannel: (id: number, channel: string) => Promise<boolean>;
     };
   }
 }

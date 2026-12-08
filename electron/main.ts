@@ -22,9 +22,11 @@ import {
   getSeriesEpisodes,
   getSettings,
   getStreams,
+  getTelegramChannels,
   getWatchStats,
   initDatabase,
   removeFolder,
+  removeTelegramChannel,
   removeWatchHistory,
   saveSettings,
   toggleMyList,
@@ -42,6 +44,14 @@ import {
 } from './metadata';
 import { refreshFolderWatchers, scanAllFolders } from './scanner';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
+import {
+  getTelegramStatus,
+  logoutTelegram,
+  scanAllTelegramChannels,
+  scanTelegramChannel,
+  sendTelegramCode,
+  signInTelegram,
+} from './telegram';
 import { AppSettings, FolderCategory, MediaCategory, ScanProgress, UpdateStatus } from './types';
 
 const execFileAsync = promisify(execFile);
@@ -149,6 +159,7 @@ app.whenReady().then(async () => {
     isScanning = true;
     try {
       await scanAllFolders(userDataDir, sendScanProgress);
+      await scanAllTelegramChannels(sendScanProgress);
       await enrichLibraryMetadata(sendScanProgress);
       sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
     } finally {
@@ -386,6 +397,27 @@ app.whenReady().then(async () => {
   );
 
   ipcMain.handle('get-watch-stats', (_event, profileId = 1) => getWatchStats(profileId));
+
+  // --- Telegram IPC ---
+  ipcMain.handle('tg-status', () => getTelegramStatus());
+  ipcMain.handle('tg-send-code', (_event, apiId: number, apiHash: string, phone: string) =>
+    sendTelegramCode(apiId, apiHash, phone)
+  );
+  ipcMain.handle('tg-sign-in', (_event, code: string, password?: string) =>
+    signInTelegram(code, password)
+  );
+  ipcMain.handle('tg-logout', () => logoutTelegram());
+  ipcMain.handle('tg-get-channels', () => getTelegramChannels());
+  ipcMain.handle('tg-add-channel', async (_event, channel: string, category: FolderCategory) => {
+    const res = await scanTelegramChannel(channel, category, sendScanProgress);
+    await enrichLibraryMetadata(sendScanProgress);
+    sendScanProgress({ status: 'done', total: 1, processed: 1, message: `Added ${res.added} videos from ${res.title}` });
+    return res;
+  });
+  ipcMain.handle('tg-remove-channel', (_event, id: number, channel: string) => {
+    removeTelegramChannel(id, channel);
+    return true;
+  });
 
   ipcMain.handle('install-update', () => {
     isQuitting = true;

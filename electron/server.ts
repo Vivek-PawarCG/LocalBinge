@@ -37,6 +37,7 @@ import {
   searchMetadataCandidates,
   searchOnlineSubtitles,
 } from './metadata';
+import { getTelegramMediaDescriptor, iterTelegramBytes } from './telegram';
 import { SubtitleTrack } from './types';
 
 export function getLanIps(): string[] {
@@ -561,6 +562,103 @@ export function startMediaServer(options?: {
           req.on('close', () => {
             ff.kill('SIGKILL');
           });
+          return;
+        }
+
+        // 3.5. Stream Telegram MTProto file with HTTP 206 Range Requests: /tg-stream/:channel/:msgId
+        const tgMatch = pathname.match(/^\/tg-stream\/([^/]+)\/(\d+)$/);
+        if (tgMatch) {
+          const channel = decodeURIComponent(tgMatch[1]);
+          const msgId = parseInt(tgMatch[2], 10);
+          const qualityParam = urlObj.searchParams.get('quality') || 'original';
+          const targetHeight = qualityParam === '720' ? 720 : qualityParam === '480' ? 480 : null;
+          const startSec = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
+          const isTranscode = urlObj.searchParams.get('transcode') === '1' || targetHeight !== null || startSec > 0;
+
+          if (isTranscode && urlObj.searchParams.get('raw') !== '1') {
+            const addr = server.address();
+            const selfPort = addr && typeof addr === 'object' ? addr.port : 48921;
+            const rawUrl = `http://127.0.0.1:${selfPort}/tg-stream/${encodeURIComponent(channel)}/${msgId}?raw=1`;
+            const ffmpegArgs = [
+              '-fflags',
+              '+genpts+discardcorrupt',
+              '-analyzeduration',
+              '2000000',
+              '-probesize',
+              '5000000',
+              ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+              '-i',
+              rawUrl,
+              ...(targetHeight ? ['-vf', `scale=-2:${targetHeight}`] : []),
+              '-c:v',
+              targetHeight ? 'libx264' : 'copy',
+              ...(targetHeight
+                ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-pix_fmt', 'yuv420p', '-threads', '0']
+                : []),
+              '-c:a',
+              'aac',
+              '-ac',
+              '2',
+              '-b:a',
+              '192k',
+              '-movflags',
+              'frag_keyframe+empty_moov+default_base_moof',
+              '-f',
+              'mp4',
+              'pipe:1',
+            ];
+            res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-cache' });
+            const ff = spawn(getFfmpegPath(), ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
+            ff.stdout.pipe(res);
+            req.on('close', () => ff.kill('SIGKILL'));
+            return;
+          }
+
+          const desc = await getTelegramMediaDescriptor(channel, msgId);
+          if (!desc) {
+            res.writeHead(404);
+            res.end('Telegram media not found');
+            return;
+          }
+
+          const totalSize = desc.totalSize;
+          const ext = path.extname(desc.fileName).toLowerCase();
+          const contentType = MIME_TYPES[ext] || desc.mimeType || 'video/mp4';
+          const range = req.headers.range;
+
+          let start = 0;
+          let end = totalSize - 1;
+          let statusCode = 200;
+
+          if (range) {
+            const parts = range.replace(/bytes=/, '').split('-');
+            start = parseInt(parts[0], 10) || 0;
+            end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
+            statusCode = 206;
+          }
+
+          const headers: Record<string, string | number> = {
+            'Content-Type': contentType,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+          };
+          if (statusCode === 206) {
+            headers['Content-Range'] = `bytes ${start}-${end}/${totalSize}`;
+          }
+          res.writeHead(statusCode, headers);
+
+          let closed = false;
+          req.on('close', () => {
+            closed = true;
+          });
+
+          for await (const chunk of iterTelegramBytes(desc, start, end)) {
+            if (closed || res.destroyed) break;
+            if (!res.write(chunk)) {
+              await new Promise<void>((r) => res.once('drain', r));
+            }
+          }
+          if (!res.destroyed) res.end();
           return;
         }
 

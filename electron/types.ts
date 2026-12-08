@@ -155,3 +155,17 @@ export interface UpdateStatus {
   version?: string;
   message?: string;
 }
+
+export interface TelegramChannel {
+  id: number;
+  channel: string;
+  title: string;
+  category: FolderCategory;
+  added_at: string;
+}
+
+export interface TelegramStatus {
+  hasCredentials: boolean;
+  authorized: boolean;
+  user?: string;
+}

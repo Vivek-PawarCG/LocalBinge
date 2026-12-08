@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderPlus, Link as LinkIcon, RefreshCw, Save, Tv, X } from 'lucide-react';
+import { FolderPlus, Link as LinkIcon, RefreshCw, Save, Send, Tv, X } from 'lucide-react';
 import { isElectron } from '../api';
 import { AppSettings } from '../types';
 
@@ -10,6 +10,7 @@ interface SettingsModalProps {
   onOpenLibrary: () => void;
   onOpenStreamUrl: () => void;
   onOpenLan: () => void;
+  onOpenTelegram: () => void;
   onRescan: () => void;
 }
 
@@ -20,6 +21,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenLibrary,
   onOpenStreamUrl,
   onOpenLan,
+  onOpenTelegram,
   onRescan,
 }) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
@@ -97,6 +99,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Tv size={15} />
             <span>Watch on TV / Phone</span>
           </button>
+          {isElectron() && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ justifyContent: 'center', padding: '10px 12px' }}
+              onClick={() => {
+                onClose();
+                onOpenTelegram();
+              }}
+            >
+              <Send size={15} color="#2AABEE" />
+              <span>Telegram Channels</span>
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
