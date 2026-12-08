@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld('bingeflix', {
   tgSignIn: (code: string, password?: string) => ipcRenderer.invoke('tg-sign-in', code, password),
   tgLogout: () => ipcRenderer.invoke('tg-logout'),
   tgGetChannels: () => ipcRenderer.invoke('tg-get-channels'),
+  tgListDialogs: () => ipcRenderer.invoke('tg-list-dialogs'),
   tgAddChannel: (channel: string, category: FolderCategory) =>
     ipcRenderer.invoke('tg-add-channel', channel, category),
   tgRemoveChannel: (id: number, channel: string) =>

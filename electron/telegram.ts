@@ -10,7 +10,7 @@ import {
   upsertSeries,
 } from './db';
 import { parseMediaPath } from './scanner';
-import { FolderCategory, ScanProgress, TelegramStatus } from './types';
+import { FolderCategory, ScanProgress, TelegramDialogItem, TelegramStatus } from './types';
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -32,9 +32,39 @@ export function normalizeChannelName(input: string): string {
   if (!trimmed || trimmed.toLowerCase() === 'me' || trimmed.toLowerCase() === 'saved') {
     return 'me';
   }
+  if (/^-?\d+$/.test(trimmed)) {
+    return trimmed;
+  }
   const urlMatch = trimmed.match(/t\.me\/(?:s\/)?([a-zA-Z0-9_]+)/i);
   if (urlMatch && urlMatch[1]) return urlMatch[1];
   return trimmed.replace(/^@/, '');
+}
+
+async function resolveTelegramEntity(client: TelegramClient, channelKey: string) {
+  if (/^-?\d+$/.test(channelKey)) {
+    return client.getEntity(bigInt(channelKey));
+  }
+  return client.getEntity(channelKey);
+}
+
+export async function listJoinedTelegramDialogs(): Promise<TelegramDialogItem[]> {
+  const client = await getClient();
+  const authorized = await client.isUserAuthorized();
+  if (!authorized) return [];
+
+  const items: TelegramDialogItem[] = [{ id: 'me', title: 'Saved Messages' }];
+  for await (const dialog of client.iterDialogs({ limit: 250 })) {
+    if (!dialog.isChannel && !dialog.isGroup) continue;
+    const entity = dialog.entity as { username?: string } | undefined;
+    const idStr = dialog.id ? String(dialog.id) : '';
+    if (!idStr) continue;
+    items.push({
+      id: entity?.username ? entity.username : idStr,
+      title: dialog.title || entity?.username || idStr,
+      username: entity?.username,
+    });
+  }
+  return items;
 }
 
 async function getClient(): Promise<TelegramClient> {
@@ -168,7 +198,7 @@ export async function scanTelegramChannel(
     throw new Error('Telegram account is not signed in');
   }
 
-  const entity = await client.getEntity(normalized);
+  const entity = await resolveTelegramEntity(client, normalized);
   const channelTitle =
     normalized === 'me'
       ? 'Saved Messages'
@@ -306,7 +336,7 @@ export async function getTelegramMediaDescriptor(
   }
 
   const client = await getClient();
-  const entity = await client.getEntity(channel);
+  const entity = await resolveTelegramEntity(client, channel);
   const msgs = await client.getMessages(entity, { ids: [messageId] });
   const msg = msgs[0];
   if (!msg || !(msg.media instanceof Api.MessageMediaDocument)) return null;

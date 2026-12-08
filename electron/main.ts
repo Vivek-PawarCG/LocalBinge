@@ -46,6 +46,7 @@ import { refreshFolderWatchers, scanAllFolders } from './scanner';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
 import {
   getTelegramStatus,
+  listJoinedTelegramDialogs,
   logoutTelegram,
   scanAllTelegramChannels,
   scanTelegramChannel,
@@ -408,6 +409,7 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle('tg-logout', () => logoutTelegram());
   ipcMain.handle('tg-get-channels', () => getTelegramChannels());
+  ipcMain.handle('tg-list-dialogs', () => listJoinedTelegramDialogs());
   ipcMain.handle('tg-add-channel', async (_event, channel: string, category: FolderCategory) => {
     const res = await scanTelegramChannel(channel, category, sendScanProgress);
     await enrichLibraryMetadata(sendScanProgress);

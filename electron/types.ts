@@ -169,3 +169,9 @@ export interface TelegramStatus {
   authorized: boolean;
   user?: string;
 }
+
+export interface TelegramDialogItem {
+  id: string;
+  title: string;
+  username?: string;
+}

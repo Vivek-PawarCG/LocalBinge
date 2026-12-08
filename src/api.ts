@@ -11,6 +11,7 @@ import {
   SeriesItem,
   SubtitleTrack,
   TelegramChannel,
+  TelegramDialogItem,
   TelegramStatus,
   UpdateStatus,
   WatchStats,
@@ -268,6 +269,10 @@ export const api = {
   },
   tgGetChannels: async (): Promise<TelegramChannel[]> => {
     if (window.bingeflix) return window.bingeflix.tgGetChannels();
+    return [];
+  },
+  tgListDialogs: async (): Promise<TelegramDialogItem[]> => {
+    if (window.bingeflix) return window.bingeflix.tgListDialogs();
     return [];
   },
   tgAddChannel: async (channel: string, category: FolderCategory) => {

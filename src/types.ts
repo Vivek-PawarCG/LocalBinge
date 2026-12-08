@@ -169,6 +169,12 @@ export interface TelegramStatus {
   user?: string;
 }
 
+export interface TelegramDialogItem {
+  id: string;
+  title: string;
+  username?: string;
+}
+
 export interface LibraryData {
   continueWatching: MediaItem[];
   series: SeriesItem[];
@@ -255,6 +261,7 @@ declare global {
       ) => Promise<{ ok: boolean; needsPassword?: boolean; error?: string }>;
       tgLogout: () => Promise<void>;
       tgGetChannels: () => Promise<TelegramChannel[]>;
+      tgListDialogs: () => Promise<TelegramDialogItem[]>;
       tgAddChannel: (
         channel: string,
         category: FolderCategory
