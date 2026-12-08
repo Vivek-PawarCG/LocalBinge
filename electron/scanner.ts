@@ -106,15 +106,22 @@ export function parseMediaPath(
   let titleBeforeEp = '';
   let isAnimeStyle = false;
 
-  const sxeMatch = baseName.match(/^(.*?)[.\s_-]*S(\d{1,2})E(\d{1,3})\b/i);
-  const xMatch = !sxeMatch ? baseName.match(/^(.*?)[.\s_-]*(\d{1,2})x(\d{1,3})\b/i) : null;
+  // Normalize underscores so \b matches after S01E03_Title, S01E09_DDP, etc.
+  const matchTarget = baseName.replace(/_/g, ' ');
+
+  const sxeMatch = matchTarget.match(/^(.*?)[.\s-]*S(\d{1,2})E(\d{1,3})\b/i);
+  const xMatch = !sxeMatch ? matchTarget.match(/^(.*?)[.\s-]*(\d{1,2})x(\d{1,3})\b/i) : null;
   const epMatch =
     !sxeMatch && !xMatch
-      ? baseName.match(/^(.*?)[.\s_-]*(?:Episode|Ep|E)\s*0*(\d{1,3})\b/i)
+      ? matchTarget.match(/^(.*?)[.\s-]*(?:Episode|Ep|E)\s*0*(\d{1,3})\b/i)
       : null;
   const animeDashMatch =
     !sxeMatch && !xMatch && !epMatch
-      ? baseName.match(/^(?:\[[^\]]+\]\s*)?(.*?)\s+-\s+0*(\d{1,3})(?:\s|\[|\(|v\d|$)/i)
+      ? matchTarget.match(/^(?:\[[^\]]+\]\s*)?(.*?)\s+-\s+0*(\d{1,3})(?:\s|\[|\(|v\d|$)/i)
+      : null;
+  const seasonPackMatch =
+    !sxeMatch && !xMatch && !epMatch && !animeDashMatch
+      ? matchTarget.match(/^(.*?)[.\s-]+S(\d{1,2})\b/i)
       : null;
 
   if (sxeMatch) {
@@ -134,6 +141,10 @@ export function parseMediaPath(
     seasonNumber = seasonNumber ?? 1;
     episodeNumber = parseInt(animeDashMatch[2], 10);
     isAnimeStyle = true;
+  } else if (seasonPackMatch) {
+    titleBeforeEp = cleanName(seasonPackMatch[1]);
+    seasonNumber = parseInt(seasonPackMatch[2], 10);
+    episodeNumber = 1;
   }
 
   const hasEpisodePattern = episodeNumber !== null;

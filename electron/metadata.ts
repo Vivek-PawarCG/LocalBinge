@@ -316,118 +316,180 @@ export async function fetchMovieMetadata(title: string, year: number | null = nu
   }
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let index = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (index < items.length) {
+      const current = items[index++];
+      await worker(current);
+    }
+  });
+  await Promise.all(runners);
+}
+
+let isEnrichingMetadata = false;
+
 export async function enrichLibraryMetadata(
   onProgress?: (progress: ScanProgress) => void
 ): Promise<void> {
+  if (isEnrichingMetadata) return;
   const settings = getSettings();
   if (!settings.onlineMetadata) return;
 
-  const seriesList = getAllSeries().filter(
-    (s) =>
-      !s.backdrop_url ||
-      !s.poster_url ||
-      (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
-  );
-  const moviesList = [
-    ...getMovies().filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
-    ...getStreams().filter(
-      (s) => (!s.backdrop_url || !s.poster_url || !s.genres) && s.title !== 'Untitled Stream'
-    ),
-  ];
-  const total = seriesList.length + moviesList.length;
-  let processed = 0;
+  isEnrichingMetadata = true;
+  try {
+    const seriesList = getAllSeries().filter(
+      (s) =>
+        !s.backdrop_url ||
+        !s.poster_url ||
+        (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
+    );
+    const moviesList = [
+      ...getMovies().filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
+      ...getStreams().filter(
+        (s) => (!s.backdrop_url || !s.poster_url || !s.genres) && s.title !== 'Untitled Stream'
+      ),
+    ];
+    const total = seriesList.length + moviesList.length;
+    if (total === 0) return;
 
-  for (const s of seriesList) {
-    processed += 1;
+    let processed = 0;
     onProgress?.({
       status: 'metadata',
       total,
-      processed,
-      currentFile: s.title,
-      message: `Fetching metadata for ${s.title}...`,
+      processed: 0,
+      message: `Fetching posters & info (0/${total})...`,
     });
 
-    try {
+    // Deduplicate identical title+year lookups within the same batch
+    const seriesMetaCache = new Map<string, Promise<Record<string, unknown> | null>>();
+    const movieMetaCache = new Map<string, Promise<Record<string, unknown> | null>>();
+
+    const resolveSeriesMeta = (s: typeof seriesList[number]) => {
       const cleanTitle = cleanSearchQuery(s.title) || s.title;
-      let meta: Record<string, unknown> | null = null;
-      if (s.category === 'anime') {
-        meta = await fetchAniList(cleanTitle);
-        // Enrich anime with Cinemeta logo_url & 16:9 backdrop if missing
-        const imdb = await fetchIMDbAndCinemeta(cleanTitle, s.year, 'series');
-        if (imdb) {
+      const cacheKey = `${s.category}:${cleanTitle.toLowerCase()}:${s.year ?? ''}`;
+      let pending = seriesMetaCache.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          let meta: Record<string, unknown> | null = null;
+          if (s.category === 'anime') {
+            meta = await fetchAniList(cleanTitle);
+            const imdb = await fetchIMDbAndCinemeta(cleanTitle, s.year, 'series');
+            if (imdb) {
+              if (!meta) {
+                meta = { ...imdb, total_episodes: null, metadata_source: 'cinemeta' };
+              } else {
+                meta = {
+                  ...meta,
+                  backdrop_url: meta.backdrop_url || imdb.backdrop_url,
+                  logo_url: imdb.logo_url || null,
+                };
+              }
+            }
+          } else if (settings.tmdbApiKey) {
+            meta = await fetchTMDBSeries(cleanTitle, settings.tmdbApiKey);
+          }
           if (!meta) {
-            meta = { ...imdb, total_episodes: null, metadata_source: 'cinemeta' };
-          } else {
-            meta = {
-              ...meta,
-              backdrop_url: meta.backdrop_url || imdb.backdrop_url,
-              logo_url: imdb.logo_url || null,
-            };
+            const imdb = await fetchIMDbAndCinemeta(cleanTitle, s.year, 'series');
+            if (imdb) {
+              meta = {
+                ...imdb,
+                total_episodes: null,
+                metadata_source: 'cinemeta',
+              };
+            }
           }
-        }
-      } else if (settings.tmdbApiKey) {
-        meta = await fetchTMDBSeries(cleanTitle, settings.tmdbApiKey);
-      }
-      if (!meta) {
-        // Prefer IMDb + Cinemeta for series so we get 16:9 landscape backdrops and title logos
-        const imdb = await fetchIMDbAndCinemeta(cleanTitle, s.year, 'series');
-        if (imdb) {
-          meta = {
-            ...imdb,
-            total_episodes: null,
-            metadata_source: 'cinemeta',
-          };
-        }
-      }
-      if (!meta) {
-        meta = await fetchTVMaze(cleanTitle);
-      }
-      if (!meta && s.category !== 'anime') {
-        meta = await fetchAniList(cleanTitle);
-      }
-      if (meta) {
-        // Auto-upgrade Animation series to Anime if AniList has an exact match or genres include Animation + Anime
-        const genresStr = String(meta.genres || '');
-        if (s.category === 'series' && /\banimation\b/i.test(genresStr)) {
-          const ani = await fetchAniList(cleanTitle);
-          if (ani && ani.title.toLowerCase() === cleanTitle.toLowerCase()) {
-            meta.category = 'anime';
+          if (!meta) {
+            meta = await fetchTVMaze(cleanTitle);
           }
-        }
-        updateSeriesMetadata(s.id, meta as Parameters<typeof updateSeriesMetadata>[1]);
+          if (!meta && s.category !== 'anime') {
+            meta = await fetchAniList(cleanTitle);
+          }
+          if (meta) {
+            const genresStr = String(meta.genres || '');
+            if (s.category === 'series' && /\banimation\b/i.test(genresStr)) {
+              const ani = await fetchAniList(cleanTitle);
+              if (ani && ani.title.toLowerCase() === cleanTitle.toLowerCase()) {
+                meta.category = 'anime';
+              }
+            }
+          }
+          return meta;
+        })();
+        seriesMetaCache.set(cacheKey, pending);
       }
-    } catch {
-      // Offline or rate-limited; keep local metadata
-    }
-  }
+      return pending;
+    };
 
-  for (const m of moviesList) {
-    processed += 1;
-    onProgress?.({
-      status: 'metadata',
-      total,
-      processed,
-      currentFile: m.title,
-      message: `Fetching metadata for ${m.title}...`,
+    const resolveMovieMeta = (m: typeof moviesList[number]) => {
+      const cleanTitle = cleanSearchQuery(m.title) || m.title;
+      const cacheKey = `${cleanTitle.toLowerCase()}:${m.year ?? ''}`;
+      let pending = movieMetaCache.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          let meta: Record<string, unknown> | null = null;
+          if (settings.tmdbApiKey) {
+            meta = await fetchTMDBMovie(cleanTitle, m.year, settings.tmdbApiKey);
+          }
+          if (!meta) {
+            meta = await fetchIMDbAndCinemeta(cleanTitle, m.year, 'movie');
+          }
+          if (!meta) {
+            meta = await fetchItunesMovie(cleanTitle);
+          }
+          return meta;
+        })();
+        movieMetaCache.set(cacheKey, pending);
+      }
+      return pending;
+    };
+
+    await runWithConcurrency(seriesList, 8, async (s) => {
+      try {
+        const meta = await resolveSeriesMeta(s);
+        if (meta) {
+          updateSeriesMetadata(s.id, meta as Parameters<typeof updateSeriesMetadata>[1]);
+        }
+      } catch {
+        // Offline or rate-limited; keep local metadata
+      } finally {
+        processed += 1;
+        onProgress?.({
+          status: 'metadata',
+          total,
+          processed,
+          currentFile: s.title,
+          message: `Fetching metadata for ${s.title}...`,
+        });
+      }
     });
 
-    try {
-      let meta = null;
-      if (settings.tmdbApiKey) {
-        meta = await fetchTMDBMovie(m.title, m.year, settings.tmdbApiKey);
+    await runWithConcurrency(moviesList, 8, async (m) => {
+      try {
+        const meta = await resolveMovieMeta(m);
+        if (meta) {
+          updateMovieMetadata(m.id, meta as Parameters<typeof updateMovieMetadata>[1]);
+        }
+      } catch {
+        // Offline or rate-limited
+      } finally {
+        processed += 1;
+        onProgress?.({
+          status: 'metadata',
+          total,
+          processed,
+          currentFile: m.title,
+          message: `Fetching metadata for ${m.title}...`,
+        });
       }
-      if (!meta) {
-        meta = await fetchIMDbAndCinemeta(m.title, m.year, 'movie');
-      }
-      if (!meta) {
-        meta = await fetchItunesMovie(m.title);
-      }
-      if (meta) {
-        updateMovieMetadata(m.id, meta);
-      }
-    } catch {
-      // Offline or rate-limited
-    }
+    });
+  } finally {
+    isEnrichingMetadata = false;
   }
 }
 

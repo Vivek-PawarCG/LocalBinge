@@ -98,7 +98,12 @@ export const App: React.FC = () => {
 
     const unsub = api.onScanProgress((progress) => {
       setScanProgress(progress);
-      if (progress.status === 'done') {
+      if (progress.status === 'metadata' && activeProfile) {
+        // Show all scanned media immediately on start (processed === 0), then stream poster updates in batches
+        if (progress.processed === 0 || progress.processed % 25 === 0) {
+          loadLibrary(activeProfile.id);
+        }
+      } else if (progress.status === 'done') {
         if (activeProfile) loadLibrary(activeProfile.id);
         window.setTimeout(() => setScanProgress(null), 2500);
       }

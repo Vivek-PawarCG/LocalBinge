@@ -156,14 +156,23 @@ app.whenReady().then(async () => {
   await initDatabase(userDataDir);
 
   let isScanning = false;
+  const runMetadataEnrichmentInBackground = (doneMessage = 'Scan complete') => {
+    void enrichLibraryMetadata(sendScanProgress)
+      .catch(() => {})
+      .finally(() => {
+        sendScanProgress({ status: 'done', total: 1, processed: 1, message: doneMessage });
+      });
+  };
+
   const runFullScan = async () => {
     if (isScanning) return;
     isScanning = true;
     try {
       await scanAllFolders(userDataDir, sendScanProgress);
       await scanAllTelegramChannels(sendScanProgress);
-      await enrichLibraryMetadata(sendScanProgress);
-      sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
+      // Notify UI that media items are ready immediately, then enrich posters in background
+      sendScanProgress({ status: 'metadata', total: 1, processed: 0, message: 'Media ready — fetching posters...' });
+      runMetadataEnrichmentInBackground('Scan complete');
     } finally {
       isScanning = false;
     }
@@ -419,8 +428,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('tg-list-dialogs', () => listJoinedTelegramDialogs());
   ipcMain.handle('tg-add-channel', async (_event, channel: string, category: FolderCategory) => {
     const res = await scanTelegramChannel(channel, category, sendScanProgress);
-    await enrichLibraryMetadata(sendScanProgress);
-    sendScanProgress({ status: 'done', total: 1, processed: 1, message: `Added ${res.added} videos from ${res.title}` });
+    sendScanProgress({ status: 'metadata', total: 1, processed: 0, message: `Added ${res.added} videos — fetching posters...` });
+    runMetadataEnrichmentInBackground(`Added ${res.added} videos from ${res.title}`);
     return res;
   });
   ipcMain.handle('tg-remove-channel', (_event, id: number, channel: string) => {
