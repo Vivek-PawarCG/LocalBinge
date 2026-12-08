@@ -158,12 +158,23 @@ async function fetchTMDBMovie(queryTitle: string, year: number | null, apiKey: s
   };
 }
 
+const SEARCH_JUNK_RE =
+  /\b(?:1080p|720p|480p|360p|2160p|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|predvd|dvdrip|hdcam|camrip|cam|ts|telesync|hdtv|remux|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors|cut|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
+
 function cleanSearchQuery(raw: string): string {
   return raw
-    .replace(/\b(?:19|20)\d{2}\b.*$/g, '')
-    .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, '')
-    .replace(/\b(?:hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|dual|audio|1080p|720p|480p|4k|anime)\b/gi, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\[[^\]]*$/g, ' ')
+    .replace(/\([^)]*\)?/g, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')
+    .replace(/(?<=\S\s+)(?:19|20)\d{2}\b.*$/g, ' ')
+    .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, ' ')
+    .replace(SEARCH_JUNK_RE, ' ')
+    .replace(/\b(?:5\s+1|7\s+1|2\s+0)\b/g, ' ')
+    .replace(/[+|]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s-]+|[\s-]+$/g, '')
     .trim();
 }
 

@@ -55,17 +55,27 @@ interface ParsedMedia {
   year: number | null;
 }
 
+const RELEASE_JUNK_RE =
+  /\b(?:1080p|720p|480p|360p|2160p|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|predvd|dvdrip|hdcam|camrip|cam|ts|telesync|hdtv|remux|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|10bit|8bit|6ch|2ch|dual[\s.-]?audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors[\s.-]?cut|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
+
 function cleanName(raw: string): string {
   return raw
     .replace(/\[[^\]]*\]/g, ' ') // Remove [SubsPlease], [1080p], etc.
+    .replace(/\[[^\]]*$/g, ' ') // Remove unclosed trailing [DDP, [TVDL, [Hind...
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
-    .replace(/\((?:1080p|720p|480p|2160p|4k|bd|web|bluray|hevc|x264|x265|aac|flac)[^)]*\)/gi, ' ')
+    .replace(/\((?:1080p|720p|480p|2160p|4k|bd|web|bluray|hevc|x264|x265|aac|flac|unrated|hindi|dual)[^)]*\)?/gi, ' ')
+    .replace(/\([^)]*$/g, ' ') // Remove unclosed trailing (
     .replace(/[._]+/g, ' ')
-    // Strip everything from a bare 4-digit year onwards if followed by release/language tags
-    .replace(/\b(?:19|20)\d{2}\b.*$/g, ' ')
+    // Strip "AKA ..." / "A K A ..." alternate titles
+    .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')
+    // Strip everything from a bare trailing 4-digit year onwards (but preserve titles like "1917" / "1941" at start)
+    .replace(/(?<=\S\s+)(?:19|20)\d{2}\b.*$/g, ' ')
     // Strip "Season 1", "Seasson 1", "S01" from folder/series names
     .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, ' ')
-    .replace(/\b(?:1080p|720p|480p|2160p|4k|uhd|hdr|bluray|bdrip|brrip|web-dl|webdl|webrip|hdrip|predvd|dvdrip|hdtv|x264|x265|h264|h265|hevc|av1|aac|ac3|eac3|dts|flac|10bit|dual[\s.-]?audio|multi|hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|msub|uncut|extended|remastered|amzn|nf|dsnp|anime)\b/gi, ' ')
+    .replace(RELEASE_JUNK_RE, ' ')
+    // Strip leftover audio channel numbers like "5 1 +", "2 0", "7 1"
+    .replace(/\b(?:5\s+1|7\s+1|2\s+0)\b/g, ' ')
+    .replace(/[+|]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s-]+|[\s-]+$/g, '')
     .trim();
