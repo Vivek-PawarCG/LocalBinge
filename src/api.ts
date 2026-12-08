@@ -1,0 +1,183 @@
+import {
+  AppSettings,
+  FolderCategory,
+  LibraryData,
+  MediaCategory,
+  MediaItem,
+  Profile,
+  ScanProgress,
+  SeriesItem,
+} from './types';
+
+export const isElectron = () => Boolean(window.bingeflix);
+
+export function getMediaOrigin(serverPort: number): string {
+  if (window.bingeflix) {
+    return serverPort ? `http://127.0.0.1:${serverPort}` : '';
+  }
+  return window.location.origin;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  if (!res.ok) throw new Error(`API error ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getServerPort: async (): Promise<number> => {
+    if (window.bingeflix) return window.bingeflix.getServerPort();
+    return Number(window.location.port) || 48921;
+  },
+
+  getLanInfo: async (): Promise<{ port: number; urls: string[] }> => {
+    if (window.bingeflix) return window.bingeflix.getLanInfo();
+    return { port: Number(window.location.port) || 48921, urls: [window.location.origin] };
+  },
+
+  getLibrary: async (profileId: number): Promise<LibraryData> => {
+    if (window.bingeflix) return window.bingeflix.getLibrary(profileId);
+    return apiFetch<LibraryData>(`/api/library?profileId=${profileId}`);
+  },
+
+  getProfiles: async (): Promise<Profile[]> => {
+    if (window.bingeflix) return window.bingeflix.getProfiles();
+    return apiFetch<Profile[]>('/api/profiles');
+  },
+
+  createProfile: async (
+    name: string,
+    avatarColor: string,
+    isKids: boolean,
+    pin: string | null
+  ): Promise<Profile> => {
+    if (window.bingeflix) return window.bingeflix.createProfile(name, avatarColor, isKids, pin);
+    return apiFetch<Profile>('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify({ name, avatarColor, isKids, pin }),
+    });
+  },
+
+  deleteProfile: async (profileId: number): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.deleteProfile(profileId);
+    const res = await apiFetch<{ ok: boolean }>(`/api/profiles/${profileId}`, { method: 'DELETE' });
+    return res.ok;
+  },
+
+  toggleMyList: async (
+    profileId: number,
+    itemType: 'media' | 'series',
+    itemId: number
+  ): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.toggleMyList(profileId, itemType, itemId);
+    const res = await apiFetch<{ added: boolean }>('/api/my-list/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ profileId, itemType, itemId }),
+    });
+    return res.added;
+  },
+
+  pickFolder: async (): Promise<string | null> => {
+    if (window.bingeflix) return window.bingeflix.pickFolder();
+    return null;
+  },
+
+  addFolderAndScan: async (folderPath: string, category: FolderCategory): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.addFolderAndScan(folderPath, category);
+    return false;
+  },
+
+  removeFolder: async (folderId: number): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.removeFolder(folderId);
+    return false;
+  },
+
+  rescanLibrary: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.rescanLibrary();
+    await apiFetch('/api/rescan', { method: 'POST' });
+    return true;
+  },
+
+  getSeriesDetails: async (
+    seriesId: number,
+    profileId: number
+  ): Promise<{ series: SeriesItem | null; episodes: MediaItem[] }> => {
+    if (window.bingeflix) return window.bingeflix.getSeriesDetails(seriesId, profileId);
+    return apiFetch(`/api/series/${seriesId}?profileId=${profileId}`);
+  },
+
+  getMediaById: async (mediaId: number, profileId: number): Promise<MediaItem | null> => {
+    if (window.bingeflix) return window.bingeflix.getMediaById(mediaId, profileId);
+    return apiFetch(`/api/media/${mediaId}?profileId=${profileId}`);
+  },
+
+  updateProgress: async (
+    mediaId: number,
+    position: number,
+    duration: number,
+    profileId: number
+  ): Promise<boolean> => {
+    if (window.bingeflix) {
+      return window.bingeflix.updateProgress(mediaId, position, duration, profileId);
+    }
+    await apiFetch('/api/progress', {
+      method: 'POST',
+      body: JSON.stringify({ mediaId, position, duration, profileId }),
+    });
+    return true;
+  },
+
+  removeFromContinueWatching: async (mediaId: number, profileId: number): Promise<boolean> => {
+    if (window.bingeflix) {
+      return window.bingeflix.removeFromContinueWatching(mediaId, profileId);
+    }
+    await apiFetch('/api/continue/remove', {
+      method: 'POST',
+      body: JSON.stringify({ mediaId, profileId }),
+    });
+    return true;
+  },
+
+  addStreamUrl: async (
+    title: string,
+    url: string,
+    category: MediaCategory
+  ): Promise<MediaItem> => {
+    if (window.bingeflix) return window.bingeflix.addStreamUrl(title, url, category);
+    return apiFetch<MediaItem>('/api/stream-url', {
+      method: 'POST',
+      body: JSON.stringify({ title, url, category }),
+    });
+  },
+
+  deleteMedia: async (mediaId: number): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.deleteMedia(mediaId);
+    await apiFetch('/api/media/delete', { method: 'POST', body: JSON.stringify({ mediaId }) });
+    return true;
+  },
+
+  deleteSeries: async (seriesId: number): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.deleteSeries(seriesId);
+    await apiFetch('/api/series/delete', { method: 'POST', body: JSON.stringify({ seriesId }) });
+    return true;
+  },
+
+  saveSettings: async (partial: Partial<AppSettings>): Promise<AppSettings> => {
+    if (window.bingeflix) return window.bingeflix.saveSettings(partial);
+    return apiFetch<AppSettings>('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify(partial),
+    });
+  },
+
+  onScanProgress: (callback: (progress: ScanProgress) => void) => {
+    if (window.bingeflix) return window.bingeflix.onScanProgress(callback);
+    return () => {};
+  },
+};

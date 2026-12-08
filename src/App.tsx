@@ -1,0 +1,725 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { FolderPlus, Link as LinkIcon, RefreshCw } from 'lucide-react';
+import { api, isElectron } from './api';
+import { HeroBanner } from './components/HeroBanner';
+import { LanModal } from './components/LanModal';
+import { LibraryModal } from './components/LibraryModal';
+import { MediaCard } from './components/MediaCard';
+import { MediaRow } from './components/MediaRow';
+import { Navbar, NavTab } from './components/Navbar';
+import { ProfileGate } from './components/ProfileGate';
+import { SeriesModal } from './components/SeriesModal';
+import { SettingsModal } from './components/SettingsModal';
+import { StreamUrlModal } from './components/StreamUrlModal';
+import { VideoPlayer } from './components/VideoPlayer';
+import {
+  AppSettings,
+  FolderCategory,
+  LibraryData,
+  MediaCategory,
+  MediaItem,
+  Profile,
+  ScanProgress,
+  SeriesItem,
+} from './types';
+
+export const App: React.FC = () => {
+  const [serverPort, setServerPort] = useState<number>(0);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
+
+  const [library, setLibrary] = useState<LibraryData>({
+    continueWatching: [],
+    series: [],
+    movies: [],
+    streams: [],
+    myList: [],
+    profiles: [],
+    folders: [],
+    settings: {
+      tmdbApiKey: '',
+      onlineMetadata: true,
+      autoPlayNext: true,
+      defaultSubtitleLang: 'en',
+    },
+  });
+
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [scrolled, setScrolled] = useState<boolean>(false);
+
+  const [showLibraryModal, setShowLibraryModal] = useState<boolean>(false);
+  const [showStreamModal, setShowStreamModal] = useState<boolean>(false);
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [showLanModal, setShowLanModal] = useState<boolean>(false);
+
+  const [selectedSeries, setSelectedSeries] = useState<{
+    series: SeriesItem;
+    episodes: MediaItem[];
+  } | null>(null);
+
+  const [playerState, setPlayerState] = useState<{
+    media: MediaItem;
+    queue: MediaItem[];
+  } | null>(null);
+
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
+  const loadLibrary = useCallback(async (profileId: number) => {
+    const data = await api.getLibrary(profileId);
+    setLibrary(data);
+    setProfiles(data.profiles);
+  }, []);
+
+  useEffect(() => {
+    api.getServerPort().then(setServerPort);
+    api.getProfiles().then(setProfiles);
+
+    const unsub = api.onScanProgress((progress) => {
+      setScanProgress(progress);
+      if (progress.status === 'done') {
+        if (activeProfile) loadLibrary(activeProfile.id);
+        window.setTimeout(() => setScanProgress(null), 2500);
+      }
+    });
+
+    const onScroll = () => setScrolled(window.scrollY > 20);
+    window.addEventListener('scroll', onScroll);
+
+    return () => {
+      unsub();
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [activeProfile, loadLibrary]);
+
+  useEffect(() => {
+    if (activeProfile) {
+      loadLibrary(activeProfile.id);
+    }
+  }, [activeProfile, loadLibrary]);
+
+  const handleOpenSeries = async (seriesId: number) => {
+    if (!activeProfile) return;
+    const details = await api.getSeriesDetails(seriesId, activeProfile.id);
+    if (details.series) {
+      setSelectedSeries({ series: details.series, episodes: details.episodes });
+    }
+  };
+
+  const handlePlayMedia = async (item: MediaItem, queue: MediaItem[] = []) => {
+    if (!activeProfile) return;
+    const fresh = await api.getMediaById(item.id, activeProfile.id);
+    const target = fresh || item;
+    if (target.media_type === 'episode' && target.series_id && queue.length === 0) {
+      const details = await api.getSeriesDetails(target.series_id, activeProfile.id);
+      setPlayerState({ media: target, queue: details.episodes });
+    } else {
+      setPlayerState({ media: target, queue });
+    }
+  };
+
+  const handlePlaySeries = async (seriesId: number) => {
+    if (!activeProfile) return;
+    const details = await api.getSeriesDetails(seriesId, activeProfile.id);
+    const episodes = details.episodes;
+    if (episodes.length === 0) return;
+    const inProgress = [...episodes]
+      .filter((e) => (e.position ?? 0) > 5 && !e.completed)
+      .sort((a, b) => (b.last_watched_at || '').localeCompare(a.last_watched_at || ''));
+    const target = inProgress[0] || episodes.find((e) => !e.completed) || episodes[0];
+    setPlayerState({ media: target, queue: episodes });
+  };
+
+  const handleRemoveContinue = async (mediaId: number) => {
+    if (!activeProfile) return;
+    await api.removeFromContinueWatching(mediaId, activeProfile.id);
+    await loadLibrary(activeProfile.id);
+  };
+
+  const handleToggleMyList = async (itemType: 'media' | 'series', itemId: number) => {
+    if (!activeProfile) return;
+    await api.toggleMyList(activeProfile.id, itemType, itemId);
+    await loadLibrary(activeProfile.id);
+  };
+
+  const handleDeleteMedia = (mediaId: number, title: string) => {
+    if (!activeProfile) return;
+    setConfirmModal({
+      title: `Remove "${title}"?`,
+      message: 'This removes the item from BingeFlix. Your local files on disk will not be deleted.',
+      onConfirm: async () => {
+        await api.deleteMedia(mediaId);
+        await loadLibrary(activeProfile.id);
+      },
+    });
+  };
+
+  const handleDeleteSeries = (seriesId: number, title: string) => {
+    if (!activeProfile) return;
+    setConfirmModal({
+      title: `Remove "${title}"?`,
+      message: 'This removes the series from BingeFlix. Your local files on disk will not be deleted.',
+      onConfirm: async () => {
+        await api.deleteSeries(seriesId);
+        await loadLibrary(activeProfile.id);
+      },
+    });
+  };
+
+  const handleAddFolder = async (folderPath: string, category: FolderCategory) => {
+    if (!activeProfile) return;
+    setScanProgress({ status: 'scanning', total: 0, processed: 0, message: 'Starting scan...' });
+    await api.addFolderAndScan(folderPath, category);
+    await loadLibrary(activeProfile.id);
+  };
+
+  const handleRemoveFolder = async (folderId: number) => {
+    if (!activeProfile) return;
+    await api.removeFolder(folderId);
+    await loadLibrary(activeProfile.id);
+  };
+
+  const handleRescan = async () => {
+    if (!activeProfile) return;
+    setScanProgress({ status: 'scanning', total: 0, processed: 0, message: 'Rescanning...' });
+    await api.rescanLibrary();
+    await loadLibrary(activeProfile.id);
+  };
+
+  const handleAddStream = async (title: string, url: string, category: MediaCategory) => {
+    if (!activeProfile) return;
+    await api.addStreamUrl(title, url, category);
+    await loadLibrary(activeProfile.id);
+  };
+
+  const handleSaveSettings = async (partial: Partial<AppSettings>) => {
+    if (!activeProfile) return;
+    await api.saveSettings(partial);
+    await loadLibrary(activeProfile.id);
+  };
+
+  const q = searchQuery.trim().toLowerCase();
+  const isKids = activeProfile?.is_kids === 1;
+
+  const isInMyList = useCallback(
+    (type: 'media' | 'series', id: number) =>
+      library.myList.some((e) => e.item_type === type && e.item_id === id),
+    [library.myList]
+  );
+
+  const visibleSeries = useMemo(() => {
+    return library.series.filter((s) => {
+      if (isKids && s.category !== 'anime' && !/animation|family|comedy/i.test(s.genres || '')) {
+        return false;
+      }
+      return !q || s.title.toLowerCase().includes(q);
+    });
+  }, [library.series, isKids, q]);
+
+  const tvSeries = useMemo(() => visibleSeries.filter((s) => s.category === 'series'), [visibleSeries]);
+  const animeSeries = useMemo(() => visibleSeries.filter((s) => s.category === 'anime'), [visibleSeries]);
+
+  const filteredMovies = useMemo(
+    () =>
+      library.movies.filter((m) => {
+        if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
+        return !q || m.title.toLowerCase().includes(q);
+      }),
+    [library.movies, isKids, q]
+  );
+
+  const filteredStreams = useMemo(
+    () => library.streams.filter((s) => !q || s.title.toLowerCase().includes(q)),
+    [library.streams, q]
+  );
+
+  const filteredContinue = useMemo(
+    () =>
+      library.continueWatching.filter(
+        (c) =>
+          !q ||
+          c.title.toLowerCase().includes(q) ||
+          (c.series_title || '').toLowerCase().includes(q)
+      ),
+    [library.continueWatching, q]
+  );
+
+  const myListItems = useMemo(() => {
+    const items: Array<{ kind: 'series'; item: SeriesItem } | { kind: 'media'; item: MediaItem }> = [];
+    for (const entry of library.myList) {
+      if (entry.item_type === 'series') {
+        const s = visibleSeries.find((x) => x.id === entry.item_id);
+        if (s) items.push({ kind: 'series', item: s });
+      } else {
+        const m = [...filteredMovies, ...filteredStreams].find((x) => x.id === entry.item_id);
+        if (m) items.push({ kind: 'media', item: m });
+      }
+    }
+    return items;
+  }, [library.myList, visibleSeries, filteredMovies, filteredStreams]);
+
+  // Dynamic genre rows built from fetched Cinemeta / AniList genres
+  const genreRows = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ kind: 'series'; item: SeriesItem } | { kind: 'media'; item: MediaItem }>
+    >();
+
+    const addGenre = (
+      genresStr: string | null | undefined,
+      entry: { kind: 'series'; item: SeriesItem } | { kind: 'media'; item: MediaItem }
+    ) => {
+      if (!genresStr) return;
+      for (const raw of genresStr.split(',')) {
+        const g = raw.trim();
+        if (!g) continue;
+        if (!map.has(g)) map.set(g, []);
+        map.get(g)!.push(entry);
+      }
+    };
+
+    visibleSeries.forEach((s) => addGenre(s.genres, { kind: 'series', item: s }));
+    filteredMovies.forEach((m) => addGenre(m.genres, { kind: 'media', item: m }));
+    filteredStreams.forEach((st) => addGenre(st.genres, { kind: 'media', item: st }));
+
+    return Array.from(map.entries())
+      .filter(([, list]) => list.length >= 1)
+      .sort((a, b) => b[1].length - a[1].length)
+      .slice(0, 6);
+  }, [visibleSeries, filteredMovies, filteredStreams]);
+
+  if (!activeProfile) {
+    return (
+      <ProfileGate
+        profiles={profiles}
+        onSelectProfile={(p) => setActiveProfile(p)}
+        onCreateProfile={async (name, color, kids, pin) => {
+          await api.createProfile(name, color, kids, pin);
+          const updated = await api.getProfiles();
+          setProfiles(updated);
+        }}
+        onDeleteProfile={async (id) => {
+          await api.deleteProfile(id);
+          const updated = await api.getProfiles();
+          setProfiles(updated);
+        }}
+      />
+    );
+  }
+
+  const hasAnyContent =
+    library.series.length > 0 || library.movies.length > 0 || library.streams.length > 0;
+
+  const isScanning = Boolean(scanProgress && scanProgress.status !== 'done');
+
+  return (
+    <div>
+      <Navbar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        activeProfile={activeProfile}
+        onSwitchProfile={() => setActiveProfile(null)}
+        onOpenLan={() => setShowLanModal(true)}
+        onOpenLibrary={() => setShowLibraryModal(true)}
+        onOpenStreamUrl={() => setShowStreamModal(true)}
+        onOpenSettings={() => setShowSettingsModal(true)}
+        onRescan={handleRescan}
+        isScanning={isScanning}
+        scrolled={scrolled}
+      />
+
+      {!hasAnyContent ? (
+        <div className="empty-state">
+          <h1 style={{ fontSize: 34, fontWeight: 800 }}>Welcome to BingeFlix</h1>
+          <p style={{ color: '#b3b3b3', maxWidth: 520, lineHeight: 1.6 }}>
+            Your personal local Netflix. Point BingeFlix to your Movies, Series, or Anime folders
+            and it will organize everything, fetch posters, and remember the exact episode &amp;
+            timestamp you paused on.
+          </p>
+          <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
+            {isElectron() && (
+              <button
+                className="btn-play"
+                style={{ background: '#e50914', color: 'white' }}
+                onClick={() => setShowLibraryModal(true)}
+              >
+                <FolderPlus size={18} />
+                <span>Add Media Folder</span>
+              </button>
+            )}
+            <button className="btn-secondary" onClick={() => setShowStreamModal(true)}>
+              <LinkIcon size={18} />
+              <span>Add Stream URL</span>
+            </button>
+          </div>
+        </div>
+      ) : activeTab === 'home' ? (
+        <>
+          <HeroBanner
+            continueWatching={filteredContinue}
+            series={visibleSeries}
+            movies={filteredMovies}
+            myList={library.myList}
+            serverPort={serverPort}
+            onPlayMedia={(item) => handlePlayMedia(item)}
+            onPlaySeries={handlePlaySeries}
+            onOpenSeries={handleOpenSeries}
+            onToggleMyList={handleToggleMyList}
+          />
+
+          <main className="main-content">
+            {filteredContinue.length > 0 && (
+              <MediaRow title={`Continue Watching for ${activeProfile.name}`} count={filteredContinue.length}>
+                {filteredContinue.map((item) => (
+                  <MediaCard
+                    key={item.id}
+                    media={item}
+                    landscape
+                    serverPort={serverPort}
+                    inMyList={
+                      item.series_id
+                        ? isInMyList('series', item.series_id)
+                        : isInMyList('media', item.id)
+                    }
+                    onClick={() => handlePlayMedia(item)}
+                    onOpenEpisodes={
+                      item.series_id ? () => handleOpenSeries(item.series_id!) : undefined
+                    }
+                    onToggleMyList={() =>
+                      item.series_id
+                        ? handleToggleMyList('series', item.series_id)
+                        : handleToggleMyList('media', item.id)
+                    }
+                    onRemoveContinue={() => handleRemoveContinue(item.id)}
+                  />
+                ))}
+              </MediaRow>
+            )}
+
+            {myListItems.length > 0 && (
+              <MediaRow title="My List" count={myListItems.length}>
+                {myListItems.map((entry) =>
+                  entry.kind === 'series' ? (
+                    <MediaCard
+                      key={`ml-s-${entry.item.id}`}
+                      series={entry.item}
+                      serverPort={serverPort}
+                      inMyList
+                      onClick={() => handleOpenSeries(entry.item.id)}
+                      onPlayDirect={() => handlePlaySeries(entry.item.id)}
+                      onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
+                      onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
+                    />
+                  ) : (
+                    <MediaCard
+                      key={`ml-m-${entry.item.id}`}
+                      media={entry.item}
+                      serverPort={serverPort}
+                      inMyList
+                      onClick={() => handlePlayMedia(entry.item)}
+                      onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                    />
+                  )
+                )}
+              </MediaRow>
+            )}
+
+            {animeSeries.length > 0 && (
+              <MediaRow title="Anime" count={animeSeries.length}>
+                {animeSeries.map((s) => (
+                  <MediaCard
+                    key={s.id}
+                    series={s}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('series', s.id)}
+                    onClick={() => handleOpenSeries(s.id)}
+                    onPlayDirect={() => handlePlaySeries(s.id)}
+                    onOpenEpisodes={() => handleOpenSeries(s.id)}
+                    onToggleMyList={() => handleToggleMyList('series', s.id)}
+                    onDelete={() => handleDeleteSeries(s.id, s.title)}
+                  />
+                ))}
+              </MediaRow>
+            )}
+
+            {tvSeries.length > 0 && (
+              <MediaRow title="TV Series" count={tvSeries.length}>
+                {tvSeries.map((s) => (
+                  <MediaCard
+                    key={s.id}
+                    series={s}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('series', s.id)}
+                    onClick={() => handleOpenSeries(s.id)}
+                    onPlayDirect={() => handlePlaySeries(s.id)}
+                    onOpenEpisodes={() => handleOpenSeries(s.id)}
+                    onToggleMyList={() => handleToggleMyList('series', s.id)}
+                    onDelete={() => handleDeleteSeries(s.id, s.title)}
+                  />
+                ))}
+              </MediaRow>
+            )}
+
+            {filteredMovies.length > 0 && (
+              <MediaRow title="Movies" count={filteredMovies.length}>
+                {filteredMovies.map((m) => (
+                  <MediaCard
+                    key={m.id}
+                    media={m}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('media', m.id)}
+                    onClick={() => handlePlayMedia(m)}
+                    onToggleMyList={() => handleToggleMyList('media', m.id)}
+                    onDelete={() => handleDeleteMedia(m.id, m.title)}
+                  />
+                ))}
+              </MediaRow>
+            )}
+
+            {genreRows.map(([genre, entries]) => (
+              <MediaRow key={genre} title={genre} count={entries.length}>
+                {entries.map((entry) =>
+                  entry.kind === 'series' ? (
+                    <MediaCard
+                      key={`g-${genre}-s-${entry.item.id}`}
+                      series={entry.item}
+                      serverPort={serverPort}
+                      inMyList={isInMyList('series', entry.item.id)}
+                      onClick={() => handleOpenSeries(entry.item.id)}
+                      onPlayDirect={() => handlePlaySeries(entry.item.id)}
+                      onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
+                      onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
+                    />
+                  ) : (
+                    <MediaCard
+                      key={`g-${genre}-m-${entry.item.id}`}
+                      media={entry.item}
+                      serverPort={serverPort}
+                      inMyList={isInMyList('media', entry.item.id)}
+                      onClick={() => handlePlayMedia(entry.item)}
+                      onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                    />
+                  )
+                )}
+              </MediaRow>
+            ))}
+
+            {filteredStreams.length > 0 && (
+              <MediaRow title="Stream URLs" count={filteredStreams.length}>
+                {filteredStreams.map((st) => (
+                  <MediaCard
+                    key={st.id}
+                    media={st}
+                    landscape
+                    serverPort={serverPort}
+                    inMyList={isInMyList('media', st.id)}
+                    onClick={() => handlePlayMedia(st)}
+                    onToggleMyList={() => handleToggleMyList('media', st.id)}
+                    onDelete={() => handleDeleteMedia(st.id, st.title)}
+                  />
+                ))}
+              </MediaRow>
+            )}
+          </main>
+        </>
+      ) : (
+        <div className="media-grid">
+          {activeTab === 'series' &&
+            tvSeries.map((s) => (
+              <MediaCard
+                key={s.id}
+                series={s}
+                serverPort={serverPort}
+                inMyList={isInMyList('series', s.id)}
+                onClick={() => handleOpenSeries(s.id)}
+                onPlayDirect={() => handlePlaySeries(s.id)}
+                onOpenEpisodes={() => handleOpenSeries(s.id)}
+                onToggleMyList={() => handleToggleMyList('series', s.id)}
+                onDelete={() => handleDeleteSeries(s.id, s.title)}
+              />
+            ))}
+          {activeTab === 'anime' &&
+            animeSeries.map((s) => (
+              <MediaCard
+                key={s.id}
+                series={s}
+                serverPort={serverPort}
+                inMyList={isInMyList('series', s.id)}
+                onClick={() => handleOpenSeries(s.id)}
+                onPlayDirect={() => handlePlaySeries(s.id)}
+                onOpenEpisodes={() => handleOpenSeries(s.id)}
+                onToggleMyList={() => handleToggleMyList('series', s.id)}
+                onDelete={() => handleDeleteSeries(s.id, s.title)}
+              />
+            ))}
+          {activeTab === 'movies' &&
+            filteredMovies.map((m) => (
+              <MediaCard
+                key={m.id}
+                media={m}
+                serverPort={serverPort}
+                inMyList={isInMyList('media', m.id)}
+                onClick={() => handlePlayMedia(m)}
+                onToggleMyList={() => handleToggleMyList('media', m.id)}
+                onDelete={() => handleDeleteMedia(m.id, m.title)}
+              />
+            ))}
+          {activeTab === 'mylist' &&
+            myListItems.map((entry) =>
+              entry.kind === 'series' ? (
+                <MediaCard
+                  key={`tab-ml-s-${entry.item.id}`}
+                  series={entry.item}
+                  serverPort={serverPort}
+                  inMyList
+                  onClick={() => handleOpenSeries(entry.item.id)}
+                  onPlayDirect={() => handlePlaySeries(entry.item.id)}
+                  onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
+                  onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
+                />
+              ) : (
+                <MediaCard
+                  key={`tab-ml-m-${entry.item.id}`}
+                  media={entry.item}
+                  serverPort={serverPort}
+                  inMyList
+                  onClick={() => handlePlayMedia(entry.item)}
+                  onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                />
+              )
+            )}
+          {activeTab === 'streams' &&
+            filteredStreams.map((st) => (
+              <MediaCard
+                key={st.id}
+                media={st}
+                serverPort={serverPort}
+                inMyList={isInMyList('media', st.id)}
+                onClick={() => handlePlayMedia(st)}
+                onToggleMyList={() => handleToggleMyList('media', st.id)}
+                onDelete={() => handleDeleteMedia(st.id, st.title)}
+              />
+            ))}
+        </div>
+      )}
+
+      {selectedSeries && (
+        <SeriesModal
+          series={selectedSeries.series}
+          episodes={selectedSeries.episodes}
+          serverPort={serverPort}
+          onClose={() => setSelectedSeries(null)}
+          onPlayEpisode={(ep, queue) => {
+            setSelectedSeries(null);
+            handlePlayMedia(ep, queue);
+          }}
+        />
+      )}
+
+      {showLibraryModal && (
+        <LibraryModal
+          folders={library.folders}
+          isScanning={isScanning}
+          onClose={() => setShowLibraryModal(false)}
+          onAddFolder={handleAddFolder}
+          onRemoveFolder={handleRemoveFolder}
+        />
+      )}
+
+      {showStreamModal && (
+        <StreamUrlModal
+          onClose={() => setShowStreamModal(false)}
+          onAddStream={handleAddStream}
+        />
+      )}
+
+      {showSettingsModal && (
+        <SettingsModal
+          settings={library.settings}
+          onClose={() => setShowSettingsModal(false)}
+          onSave={handleSaveSettings}
+        />
+      )}
+
+      {showLanModal && <LanModal onClose={() => setShowLanModal(false)} />}
+
+      {confirmModal && (
+        <div className="modal-backdrop" onClick={() => setConfirmModal(null)}>
+          <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 8 }}>{confirmModal.title}</h2>
+            <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 20, lineHeight: 1.5 }}>
+              {confirmModal.message}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button className="icon-btn" onClick={() => setConfirmModal(null)}>
+                Cancel
+              </button>
+              <button
+                className="icon-btn primary"
+                onClick={async () => {
+                  const fn = confirmModal.onConfirm;
+                  setConfirmModal(null);
+                  await fn();
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {playerState && (
+        <VideoPlayer
+          media={playerState.media}
+          profileId={activeProfile.id}
+          queue={playerState.queue}
+          serverPort={serverPort}
+          autoPlayNext={library.settings.autoPlayNext}
+          onClose={() => setPlayerState(null)}
+          onSelectMedia={(next) => handlePlayMedia(next, playerState.queue)}
+          onProgressSaved={() => loadLibrary(activeProfile.id)}
+        />
+      )}
+
+      {scanProgress && (
+        <div className="scan-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+            <RefreshCw
+              size={15}
+              className={scanProgress.status !== 'done' ? 'spin' : ''}
+              color="#e50914"
+            />
+            <span style={{ fontSize: 13, fontWeight: 700 }}>
+              {scanProgress.status === 'done'
+                ? 'Library Updated'
+                : scanProgress.status === 'metadata'
+                ? 'Fetching Posters & Info'
+                : 'Scanning Media'}
+            </span>
+          </div>
+          <div
+            style={{
+              fontSize: 12,
+              color: '#b3b3b3',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              maxWidth: 280,
+            }}
+          >
+            {scanProgress.currentFile || scanProgress.message || 'Working...'}
+            {scanProgress.total > 0 ? ` (${scanProgress.processed}/${scanProgress.total})` : ''}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

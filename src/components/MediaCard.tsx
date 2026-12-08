@@ -1,0 +1,236 @@
+import React, { useState } from 'react';
+import { Check, ChevronDown, Film, ListVideo, Play, Plus, Trash2, Tv, X } from 'lucide-react';
+import { getMediaOrigin } from '../api';
+import { MediaItem, SeriesItem, formatTime } from '../types';
+
+interface MediaCardProps {
+  media?: MediaItem;
+  series?: SeriesItem;
+  landscape?: boolean;
+  serverPort: number;
+  inMyList?: boolean;
+  onClick: () => void;
+  onPlayDirect?: () => void;
+  onOpenEpisodes?: () => void;
+  onToggleMyList?: () => void;
+  onRemoveContinue?: () => void;
+  onDelete?: () => void;
+}
+
+export const MediaCard: React.FC<MediaCardProps> = ({
+  media,
+  series,
+  landscape = false,
+  serverPort,
+  inMyList = false,
+  onClick,
+  onPlayDirect,
+  onOpenEpisodes,
+  onToggleMyList,
+  onRemoveContinue,
+  onDelete,
+}) => {
+  const [logoFailed, setLogoFailed] = useState(false);
+  const origin = getMediaOrigin(serverPort);
+
+  let title = '';
+  let imageUrl = '';
+  let logoUrl = '';
+  let progressPct = 0;
+  let typeLabel = '';
+  let detailLabel = '';
+  let subline = '';
+  let isHd = false;
+
+  if (media) {
+    const isEp = media.media_type === 'episode';
+    title = isEp ? media.series_title || media.title : media.title;
+    logoUrl = ((isEp ? media.series_logo : media.logo_url) || '').trim();
+    typeLabel = isEp ? 'Episode' : media.media_type === 'stream' ? 'Stream' : 'Film';
+    isHd = (media.height ?? 0) >= 720 || !media.height;
+
+    if (isEp && media.season_number != null && media.episode_number != null) {
+      const epCode = `S${String(media.season_number).padStart(2, '0')}E${String(
+        media.episode_number
+      ).padStart(2, '0')}`;
+      detailLabel =
+        media.position && media.position > 5 && media.duration > 0
+          ? `${epCode} • ${formatTime(Math.max(0, media.duration - media.position))} left`
+          : `${epCode} • ${media.title}`;
+    } else if (media.position && media.position > 5 && media.duration > 0) {
+      detailLabel = `${formatTime(Math.max(0, media.duration - media.position))} left`;
+    } else {
+      detailLabel = [media.year, media.duration ? formatTime(media.duration) : null]
+        .filter(Boolean)
+        .join(' • ');
+    }
+
+    subline = media.overview || media.title;
+
+    if (media.duration > 0 && media.position && media.position > 0) {
+      progressPct = Math.min(100, Math.max(2, (media.position / media.duration) * 100));
+    }
+
+    if (media.series_backdrop) {
+      imageUrl = media.series_backdrop;
+    } else if (media.backdrop_url) {
+      imageUrl = media.backdrop_url;
+    } else if (landscape && media.thumbnail_path && origin) {
+      imageUrl = `${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`;
+    } else if (media.poster_url) {
+      imageUrl = media.poster_url;
+    } else if (media.thumbnail_path && origin) {
+      imageUrl = `${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`;
+    }
+  } else if (series) {
+    title = series.title;
+    logoUrl = (series.logo_url || '').trim();
+    const epCount = series.episode_count || 0;
+    typeLabel = series.category === 'anime' ? 'Anime' : 'Series';
+    detailLabel = [series.year, `${epCount} Episode${epCount === 1 ? '' : 's'}`]
+      .filter(Boolean)
+      .join(' • ');
+    subline = series.genres
+      ? series.genres.split(',').map((g) => g.trim()).slice(0, 3).join(' • ')
+      : series.overview || '';
+    imageUrl = series.backdrop_url || series.poster_url || '';
+    isHd = true;
+  }
+
+  return (
+    <div className="media-card" onClick={onClick}>
+      <div className="card-thumb">
+        {imageUrl ? (
+          <img className="card-bg-img" src={imageUrl} alt={title} loading="lazy" />
+        ) : (
+          <div className="card-placeholder">
+            {series ? <Tv size={28} /> : <Film size={28} />}
+            <span style={{ fontSize: 12, fontWeight: 700 }}>{title}</span>
+          </div>
+        )}
+
+        {onRemoveContinue && (
+          <button
+            className="card-remove-btn"
+            title="Remove from Continue Watching"
+            aria-label="Remove from Continue Watching"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveContinue();
+            }}
+          >
+            <X size={13} />
+          </button>
+        )}
+
+        <div className="card-logo-overlay">
+          {logoUrl && !logoFailed ? (
+            <img
+              className="card-logo-img"
+              src={logoUrl}
+              alt={title}
+              loading="lazy"
+              onError={() => setLogoFailed(true)}
+            />
+          ) : (
+            <div className="card-title-fallback" title={title}>
+              {title}
+            </div>
+          )}
+        </div>
+
+        {progressPct > 0 && (
+          <div className="card-progress-track">
+            <div className="card-progress-fill" style={{ width: `${progressPct}%` }} />
+          </div>
+        )}
+      </div>
+
+      {/* Netflix-style expandable drawer below the 16:9 image */}
+      <div className="card-hover-drawer">
+        <div className="card-hover-actions">
+          <button
+            className="card-action-btn play"
+            title="Play"
+            aria-label="Play"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onPlayDirect) onPlayDirect();
+              else onClick();
+            }}
+          >
+            <Play size={13} fill="black" style={{ marginLeft: 1 }} />
+          </button>
+
+          {(series || media?.series_id) && onOpenEpisodes && (
+            <button
+              className="card-action-btn"
+              title="Episodes & Info"
+              aria-label="Episodes & Info"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenEpisodes();
+              }}
+            >
+              <ListVideo size={13} />
+            </button>
+          )}
+
+          {onToggleMyList && (
+            <button
+              className="card-action-btn"
+              title={inMyList ? 'Remove from My List' : 'Add to My List'}
+              aria-label={inMyList ? 'Remove from My List' : 'Add to My List'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleMyList();
+              }}
+            >
+              {inMyList ? <Check size={13} color="#46d369" /> : <Plus size={13} />}
+            </button>
+          )}
+
+          {onDelete && (
+            <button
+              className="card-action-btn"
+              title="Remove from BingeFlix"
+              aria-label="Remove from BingeFlix"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete();
+              }}
+            >
+              <Trash2 size={13} color="#ff6b72" />
+            </button>
+          )}
+
+          <button
+            className="card-action-btn"
+            style={{ marginLeft: 'auto' }}
+            title="Details"
+            aria-label="Details"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onOpenEpisodes) onOpenEpisodes();
+              else onClick();
+            }}
+          >
+            <ChevronDown size={14} />
+          </button>
+        </div>
+
+        <div className="card-hover-meta">
+          {typeLabel && <span style={{ color: '#e5e5e5', fontWeight: 700 }}>{typeLabel}</span>}
+          {detailLabel && <span>• {detailLabel}</span>}
+          {isHd && <span className="card-hd-pill">HD</span>}
+        </div>
+
+        {subline && (
+          <div className="card-hover-genres" title={subline}>
+            {subline}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

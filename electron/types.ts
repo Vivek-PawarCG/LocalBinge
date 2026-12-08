@@ -1,0 +1,114 @@
+export type FolderCategory = 'auto' | 'movie' | 'series' | 'anime';
+export type MediaCategory = 'movie' | 'series' | 'anime' | 'stream';
+export type MediaType = 'movie' | 'episode' | 'stream';
+
+export interface LibraryFolder {
+  id: number;
+  path: string;
+  category: FolderCategory;
+  added_at: string;
+}
+
+export interface AudioTrack {
+  index: number;
+  label: string;
+  language: string;
+  codec: string;
+  channels?: number;
+}
+
+export interface Profile {
+  id: number;
+  name: string;
+  avatar_color: string;
+  is_kids: number;
+  pin: string | null;
+  created_at: string;
+}
+
+export interface MyListEntry {
+  profile_id: number;
+  item_type: 'media' | 'series';
+  item_id: number;
+  added_at: string;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  label: string;
+  language: string;
+  source: 'external' | 'embedded';
+  filePath?: string;
+  streamIndex?: number;
+  codec?: string;
+}
+
+export interface SeriesItem {
+  id: number;
+  title: string;
+  clean_title: string;
+  category: 'series' | 'anime';
+  poster_url: string | null;
+  backdrop_url: string | null;
+  logo_url?: string | null;
+  overview: string | null;
+  genres: string | null;
+  year: number | null;
+  rating: number | null;
+  total_episodes: number | null;
+  metadata_source: string | null;
+  updated_at: string;
+  episode_count?: number;
+  watched_count?: number;
+}
+
+export interface MediaItem {
+  id: number;
+  series_id: number | null;
+  folder_id: number | null;
+  title: string;
+  file_path: string;
+  stream_url: string | null;
+  media_type: MediaType;
+  category: MediaCategory;
+  season_number: number | null;
+  episode_number: number | null;
+  duration: number;
+  video_codec: string | null;
+  audio_codec: string | null;
+  width: number | null;
+  height: number | null;
+  thumbnail_path: string | null;
+  poster_url: string | null;
+  backdrop_url?: string | null;
+  logo_url?: string | null;
+  overview: string | null;
+  genres?: string | null;
+  year: number | null;
+  subtitles_json: string;
+  audio_tracks_json?: string;
+  added_at: string;
+  // Joined fields
+  position?: number;
+  completed?: number;
+  last_watched_at?: string | null;
+  series_title?: string | null;
+  series_poster?: string | null;
+  series_backdrop?: string | null;
+  series_logo?: string | null;
+}
+
+export interface AppSettings {
+  tmdbApiKey: string;
+  onlineMetadata: boolean;
+  autoPlayNext: boolean;
+  defaultSubtitleLang: string;
+}
+
+export interface ScanProgress {
+  status: 'scanning' | 'probing' | 'metadata' | 'done' | 'error';
+  total: number;
+  processed: number;
+  currentFile?: string;
+  message?: string;
+}

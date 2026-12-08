@@ -1,0 +1,693 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
+import {
+  AppSettings,
+  LibraryFolder,
+  MediaCategory,
+  MediaItem,
+  MediaType,
+  MyListEntry,
+  Profile,
+  SeriesItem,
+} from './types';
+
+let db: SqlJsDatabase | null = null;
+let dbFilePath = '';
+
+export async function initDatabase(userDataDir: string): Promise<void> {
+  fs.mkdirSync(userDataDir, { recursive: true });
+  dbFilePath = path.join(userDataDir, 'bingeflix.db');
+
+  const SQL = await initSqlJs();
+  if (fs.existsSync(dbFilePath)) {
+    const fileBuffer = fs.readFileSync(dbFilePath);
+    db = new SQL.Database(fileBuffer);
+  } else {
+    db = new SQL.Database();
+  }
+
+  db.run(`
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS folders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      path TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL DEFAULT 'auto',
+      added_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS series (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      clean_title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'series',
+      poster_url TEXT,
+      backdrop_url TEXT,
+      overview TEXT,
+      genres TEXT,
+      year INTEGER,
+      rating REAL,
+      total_episodes INTEGER,
+      metadata_source TEXT,
+      updated_at TEXT NOT NULL,
+      UNIQUE(clean_title, category)
+    );
+
+    CREATE TABLE IF NOT EXISTS media_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      series_id INTEGER REFERENCES series(id) ON DELETE CASCADE,
+      folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      file_path TEXT NOT NULL UNIQUE,
+      stream_url TEXT,
+      media_type TEXT NOT NULL,
+      category TEXT NOT NULL,
+      season_number INTEGER,
+      episode_number INTEGER,
+      duration REAL NOT NULL DEFAULT 0,
+      video_codec TEXT,
+      audio_codec TEXT,
+      width INTEGER,
+      height INTEGER,
+      thumbnail_path TEXT,
+      poster_url TEXT,
+      overview TEXT,
+      year INTEGER,
+      subtitles_json TEXT NOT NULL DEFAULT '[]',
+      added_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS watch_history (
+      media_id INTEGER PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+      position REAL NOT NULL DEFAULT 0,
+      duration REAL NOT NULL DEFAULT 0,
+      completed INTEGER NOT NULL DEFAULT 0,
+      last_watched_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      avatar_color TEXT NOT NULL DEFAULT '#e50914',
+      is_kids INTEGER NOT NULL DEFAULT 0,
+      pin TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS my_list (
+      profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      item_type TEXT NOT NULL,
+      item_id INTEGER NOT NULL,
+      added_at TEXT NOT NULL,
+      PRIMARY KEY (profile_id, item_type, item_id)
+    );
+  `);
+
+  // Safe column migrations for existing databases
+  const migrations = [
+    'ALTER TABLE series ADD COLUMN logo_url TEXT',
+    'ALTER TABLE media_items ADD COLUMN backdrop_url TEXT',
+    'ALTER TABLE media_items ADD COLUMN logo_url TEXT',
+    'ALTER TABLE media_items ADD COLUMN genres TEXT',
+    "ALTER TABLE media_items ADD COLUMN audio_tracks_json TEXT NOT NULL DEFAULT '[]'",
+  ];
+  for (const sql of migrations) {
+    try {
+      db.run(sql);
+    } catch {
+      // Column already exists
+    }
+  }
+
+  // Seed default profile if none exists
+  const existingProfiles = queryAll<{ id: number }>('SELECT id FROM profiles LIMIT 1');
+  if (existingProfiles.length === 0) {
+    db.run(
+      `INSERT INTO profiles (id, name, avatar_color, is_kids, pin, created_at) VALUES (1, 'Home', '#e50914', 0, NULL, ?)`,
+      [new Date().toISOString()]
+    );
+  }
+
+  // Migrate watch_history to include profile_id if it's still single-column PK
+  const whCols = queryAll<{ name: string }>('PRAGMA table_info(watch_history)');
+  if (!whCols.some((c) => c.name === 'profile_id')) {
+    db.run(`
+      CREATE TABLE watch_history_new (
+        profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id) ON DELETE CASCADE,
+        media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        position REAL NOT NULL DEFAULT 0,
+        duration REAL NOT NULL DEFAULT 0,
+        completed INTEGER NOT NULL DEFAULT 0,
+        last_watched_at TEXT NOT NULL,
+        PRIMARY KEY (profile_id, media_id)
+      );
+      INSERT INTO watch_history_new (profile_id, media_id, position, duration, completed, last_watched_at)
+      SELECT 1, media_id, position, duration, completed, last_watched_at FROM watch_history;
+      DROP TABLE watch_history;
+      ALTER TABLE watch_history_new RENAME TO watch_history;
+    `);
+  }
+
+  saveDatabase();
+}
+
+export function saveDatabase(): void {
+  if (!db || !dbFilePath) return;
+  const data = db.export();
+  fs.writeFileSync(dbFilePath, Buffer.from(data));
+}
+
+function getDb(): SqlJsDatabase {
+  if (!db) throw new Error('Database not initialized');
+  return db;
+}
+
+function queryAll<T>(sql: string, params: (string | number | null)[] = []): T[] {
+  const stmt = getDb().prepare(sql);
+  stmt.bind(params);
+  const rows: T[] = [];
+  while (stmt.step()) {
+    rows.push(stmt.getAsObject() as T);
+  }
+  stmt.free();
+  return rows;
+}
+
+function queryOne<T>(sql: string, params: (string | number | null)[] = []): T | null {
+  const rows = queryAll<T>(sql, params);
+  return rows[0] ?? null;
+}
+
+function execute(sql: string, params: (string | number | null)[] = []): number {
+  getDb().run(sql, params);
+  const res = queryOne<{ id: number }>('SELECT last_insert_rowid() as id');
+  return res?.id ?? 0;
+}
+
+// --- Folders ---
+export function getFolders(): LibraryFolder[] {
+  return queryAll<LibraryFolder>('SELECT * FROM folders ORDER BY added_at DESC');
+}
+
+export function addFolder(folderPath: string, category: string): LibraryFolder {
+  const now = new Date().toISOString();
+  const existing = queryOne<LibraryFolder>('SELECT * FROM folders WHERE path = ?', [folderPath]);
+  if (existing) {
+    execute('UPDATE folders SET category = ? WHERE id = ?', [category, existing.id]);
+    saveDatabase();
+    return { ...existing, category: category as LibraryFolder['category'] };
+  }
+  const id = execute('INSERT INTO folders (path, category, added_at) VALUES (?, ?, ?)', [
+    folderPath,
+    category,
+    now,
+  ]);
+  saveDatabase();
+  return { id, path: folderPath, category: category as LibraryFolder['category'], added_at: now };
+}
+
+export function removeFolder(folderId: number): void {
+  execute('DELETE FROM folders WHERE id = ?', [folderId]);
+  // Clean up orphan series with no episodes left
+  execute('DELETE FROM series WHERE id NOT IN (SELECT DISTINCT series_id FROM media_items WHERE series_id IS NOT NULL)');
+  saveDatabase();
+}
+
+// --- Series ---
+export function upsertSeries(params: {
+  title: string;
+  cleanTitle: string;
+  category: 'series' | 'anime';
+}): SeriesItem {
+  const existing = queryOne<SeriesItem>(
+    'SELECT * FROM series WHERE clean_title = ? AND category = ?',
+    [params.cleanTitle, params.category]
+  );
+  if (existing) return existing;
+
+  const now = new Date().toISOString();
+  const id = execute(
+    `INSERT INTO series (title, clean_title, category, updated_at) VALUES (?, ?, ?, ?)`,
+    [params.title, params.cleanTitle, params.category, now]
+  );
+  saveDatabase();
+  return queryOne<SeriesItem>('SELECT * FROM series WHERE id = ?', [id])!;
+}
+
+export function updateSeriesMetadata(
+  seriesId: number,
+  meta: {
+    title?: string;
+    poster_url?: string | null;
+    backdrop_url?: string | null;
+    logo_url?: string | null;
+    overview?: string | null;
+    genres?: string | null;
+    year?: number | null;
+    rating?: number | null;
+    total_episodes?: number | null;
+    metadata_source?: string | null;
+  }
+): void {
+  const now = new Date().toISOString();
+  execute(
+    `UPDATE series SET
+      title = COALESCE(?, title),
+      poster_url = COALESCE(?, poster_url),
+      backdrop_url = COALESCE(?, backdrop_url),
+      logo_url = COALESCE(?, logo_url),
+      overview = COALESCE(?, overview),
+      genres = COALESCE(?, genres),
+      year = COALESCE(?, year),
+      rating = COALESCE(?, rating),
+      total_episodes = COALESCE(?, total_episodes),
+      metadata_source = COALESCE(?, metadata_source),
+      updated_at = ?
+    WHERE id = ?`,
+    [
+      meta.title ?? null,
+      meta.poster_url ?? null,
+      meta.backdrop_url ?? null,
+      meta.logo_url ?? null,
+      meta.overview ?? null,
+      meta.genres ?? null,
+      meta.year ?? null,
+      meta.rating ?? null,
+      meta.total_episodes ?? null,
+      meta.metadata_source ?? null,
+      now,
+      seriesId,
+    ]
+  );
+  saveDatabase();
+}
+
+export function getAllSeries(profileId = 1): SeriesItem[] {
+  return queryAll<SeriesItem>(
+    `
+    SELECT s.*,
+      COUNT(m.id) as episode_count,
+      SUM(CASE WHEN wh.completed = 1 THEN 1 ELSE 0 END) as watched_count
+    FROM series s
+    LEFT JOIN media_items m ON m.series_id = s.id
+    LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
+    GROUP BY s.id
+    HAVING episode_count > 0
+    ORDER BY s.title ASC
+    `,
+    [profileId]
+  );
+}
+
+export function getSeriesById(seriesId: number): SeriesItem | null {
+  return queryOne<SeriesItem>('SELECT * FROM series WHERE id = ?', [seriesId]);
+}
+
+export function getSeriesEpisodes(seriesId: number, profileId = 1): MediaItem[] {
+  return queryAll<MediaItem>(
+    `
+    SELECT m.*,
+      COALESCE(wh.position, 0) as position,
+      COALESCE(wh.completed, 0) as completed,
+      wh.last_watched_at
+    FROM media_items m
+    LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
+    WHERE m.series_id = ?
+    ORDER BY COALESCE(m.season_number, 1) ASC, COALESCE(m.episode_number, 0) ASC, m.title ASC
+    `,
+    [profileId, seriesId]
+  );
+}
+
+// --- Media Items ---
+export function getMediaByFilePath(filePath: string): MediaItem | null {
+  return queryOne<MediaItem>('SELECT * FROM media_items WHERE file_path = ?', [filePath]);
+}
+
+export function getMediaById(id: number, profileId = 1): MediaItem | null {
+  return queryOne<MediaItem>(
+    `
+    SELECT m.*,
+      COALESCE(wh.position, 0) as position,
+      COALESCE(wh.completed, 0) as completed,
+      wh.last_watched_at,
+      s.title as series_title,
+      s.poster_url as series_poster,
+      s.backdrop_url as series_backdrop,
+      s.logo_url as series_logo
+    FROM media_items m
+    LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
+    LEFT JOIN series s ON s.id = m.series_id
+    WHERE m.id = ?
+    `,
+    [profileId, id]
+  );
+}
+
+export function upsertMediaItem(item: {
+  series_id: number | null;
+  folder_id: number | null;
+  title: string;
+  file_path: string;
+  stream_url?: string | null;
+  media_type: MediaType;
+  category: MediaCategory;
+  season_number: number | null;
+  episode_number: number | null;
+  duration: number;
+  video_codec: string | null;
+  audio_codec: string | null;
+  width: number | null;
+  height: number | null;
+  thumbnail_path: string | null;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
+  logo_url?: string | null;
+  overview?: string | null;
+  genres?: string | null;
+  year?: number | null;
+  subtitles_json: string;
+  audio_tracks_json?: string;
+}): MediaItem {
+  const existing = getMediaByFilePath(item.file_path);
+  const now = new Date().toISOString();
+
+  if (existing) {
+    execute(
+      `UPDATE media_items SET
+        series_id = ?, folder_id = ?, title = ?, stream_url = ?,
+        media_type = ?, category = ?, season_number = ?, episode_number = ?,
+        duration = ?, video_codec = ?, audio_codec = ?, width = ?, height = ?,
+        thumbnail_path = COALESCE(?, thumbnail_path),
+        poster_url = COALESCE(?, poster_url),
+        backdrop_url = COALESCE(?, backdrop_url),
+        logo_url = COALESCE(?, logo_url),
+        overview = COALESCE(?, overview),
+        genres = COALESCE(?, genres),
+        year = COALESCE(?, year),
+        subtitles_json = ?,
+        audio_tracks_json = ?
+      WHERE id = ?`,
+      [
+        item.series_id,
+        item.folder_id,
+        item.title,
+        item.stream_url ?? null,
+        item.media_type,
+        item.category,
+        item.season_number,
+        item.episode_number,
+        item.duration,
+        item.video_codec,
+        item.audio_codec,
+        item.width,
+        item.height,
+        item.thumbnail_path,
+        item.poster_url ?? null,
+        item.backdrop_url ?? null,
+        item.logo_url ?? null,
+        item.overview ?? null,
+        item.genres ?? null,
+        item.year ?? null,
+        item.subtitles_json,
+        item.audio_tracks_json ?? '[]',
+        existing.id,
+      ]
+    );
+    saveDatabase();
+    return getMediaById(existing.id)!;
+  }
+
+  const id = execute(
+    `INSERT INTO media_items (
+      series_id, folder_id, title, file_path, stream_url, media_type, category,
+      season_number, episode_number, duration, video_codec, audio_codec,
+      width, height, thumbnail_path, poster_url, backdrop_url, logo_url, overview, genres, year, subtitles_json, audio_tracks_json, added_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      item.series_id,
+      item.folder_id,
+      item.title,
+      item.file_path,
+      item.stream_url ?? null,
+      item.media_type,
+      item.category,
+      item.season_number,
+      item.episode_number,
+      item.duration,
+      item.video_codec,
+      item.audio_codec,
+      item.width,
+      item.height,
+      item.thumbnail_path,
+      item.poster_url ?? null,
+      item.backdrop_url ?? null,
+      item.logo_url ?? null,
+      item.overview ?? null,
+      item.genres ?? null,
+      item.year ?? null,
+      item.subtitles_json,
+      item.audio_tracks_json ?? '[]',
+      now,
+    ]
+  );
+  saveDatabase();
+  return getMediaById(id)!;
+}
+
+export function updateMovieMetadata(
+  mediaId: number,
+  meta: {
+    title?: string;
+    poster_url?: string | null;
+    backdrop_url?: string | null;
+    logo_url?: string | null;
+    overview?: string | null;
+    genres?: string | null;
+    year?: number | null;
+  }
+): void {
+  execute(
+    `UPDATE media_items SET
+      title = COALESCE(?, title),
+      poster_url = COALESCE(?, poster_url),
+      backdrop_url = COALESCE(?, backdrop_url),
+      logo_url = COALESCE(?, logo_url),
+      overview = COALESCE(?, overview),
+      genres = COALESCE(?, genres),
+      year = COALESCE(?, year)
+    WHERE id = ?`,
+    [
+      meta.title ?? null,
+      meta.poster_url ?? null,
+      meta.backdrop_url ?? null,
+      meta.logo_url ?? null,
+      meta.overview ?? null,
+      meta.genres ?? null,
+      meta.year ?? null,
+      mediaId,
+    ]
+  );
+  saveDatabase();
+}
+
+export function getMovies(profileId = 1): MediaItem[] {
+  return queryAll<MediaItem>(
+    `
+    SELECT m.*,
+      COALESCE(wh.position, 0) as position,
+      COALESCE(wh.completed, 0) as completed,
+      wh.last_watched_at
+    FROM media_items m
+    LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
+    WHERE m.media_type = 'movie'
+    ORDER BY m.added_at DESC, m.title ASC
+    `,
+    [profileId]
+  );
+}
+
+export function getStreams(profileId = 1): MediaItem[] {
+  return queryAll<MediaItem>(
+    `
+    SELECT m.*,
+      COALESCE(wh.position, 0) as position,
+      COALESCE(wh.completed, 0) as completed,
+      wh.last_watched_at
+    FROM media_items m
+    LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
+    WHERE m.media_type = 'stream'
+    ORDER BY m.added_at DESC
+    `,
+    [profileId]
+  );
+}
+
+export function deleteMediaItem(id: number): void {
+  execute('DELETE FROM media_items WHERE id = ?', [id]);
+  saveDatabase();
+}
+
+export function deleteSeries(seriesId: number): void {
+  execute('DELETE FROM series WHERE id = ?', [seriesId]);
+  saveDatabase();
+}
+
+export function removeMissingFilesForFolder(folderId: number, existingPaths: Set<string>): void {
+  const rows = queryAll<{ id: number; file_path: string }>(
+    'SELECT id, file_path FROM media_items WHERE folder_id = ?',
+    [folderId]
+  );
+  for (const row of rows) {
+    if (!existingPaths.has(row.file_path)) {
+      execute('DELETE FROM media_items WHERE id = ?', [row.id]);
+    }
+  }
+  execute('DELETE FROM series WHERE id NOT IN (SELECT DISTINCT series_id FROM media_items WHERE series_id IS NOT NULL)');
+  saveDatabase();
+}
+
+// --- Watch History ---
+export function updateWatchProgress(
+  mediaId: number,
+  position: number,
+  duration: number,
+  profileId = 1
+): void {
+  const now = new Date().toISOString();
+  const safeDuration = duration > 0 ? duration : 0;
+  const completed = safeDuration > 0 && position / safeDuration >= 0.92 ? 1 : 0;
+
+  execute(
+    `INSERT INTO watch_history (profile_id, media_id, position, duration, completed, last_watched_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(profile_id, media_id) DO UPDATE SET
+       position = excluded.position,
+       duration = CASE WHEN excluded.duration > 0 THEN excluded.duration ELSE watch_history.duration END,
+       completed = excluded.completed,
+       last_watched_at = excluded.last_watched_at`,
+    [profileId, mediaId, position, safeDuration, completed, now]
+  );
+  saveDatabase();
+}
+
+export function removeWatchHistory(mediaId: number, profileId = 1): void {
+  execute('DELETE FROM watch_history WHERE profile_id = ? AND media_id = ?', [profileId, mediaId]);
+  saveDatabase();
+}
+
+export function getContinueWatching(profileId = 1, limit = 20): MediaItem[] {
+  return queryAll<MediaItem>(
+    `
+    SELECT m.*,
+      wh.position,
+      wh.completed,
+      wh.last_watched_at,
+      s.title as series_title,
+      s.poster_url as series_poster,
+      s.backdrop_url as series_backdrop,
+      s.logo_url as series_logo
+    FROM watch_history wh
+    JOIN media_items m ON m.id = wh.media_id
+    LEFT JOIN series s ON s.id = m.series_id
+    WHERE wh.profile_id = ? AND wh.position > 5 AND wh.completed = 0
+    ORDER BY wh.last_watched_at DESC
+    LIMIT ?
+    `,
+    [profileId, limit]
+  );
+}
+
+// --- Profiles ---
+export function getProfiles(): Profile[] {
+  return queryAll<Profile>('SELECT * FROM profiles ORDER BY id ASC');
+}
+
+export function createProfile(
+  name: string,
+  avatarColor: string,
+  isKids: boolean,
+  pin: string | null
+): Profile {
+  const now = new Date().toISOString();
+  const id = execute(
+    'INSERT INTO profiles (name, avatar_color, is_kids, pin, created_at) VALUES (?, ?, ?, ?, ?)',
+    [name.trim() || 'User', avatarColor || '#e50914', isKids ? 1 : 0, pin || null, now]
+  );
+  saveDatabase();
+  return queryOne<Profile>('SELECT * FROM profiles WHERE id = ?', [id])!;
+}
+
+export function deleteProfile(profileId: number): boolean {
+  const all = getProfiles();
+  if (all.length <= 1) return false;
+  execute('DELETE FROM profiles WHERE id = ?', [profileId]);
+  saveDatabase();
+  return true;
+}
+
+// --- My List ---
+export function getMyList(profileId = 1): MyListEntry[] {
+  return queryAll<MyListEntry>(
+    'SELECT * FROM my_list WHERE profile_id = ? ORDER BY added_at DESC',
+    [profileId]
+  );
+}
+
+export function toggleMyList(
+  profileId: number,
+  itemType: 'media' | 'series',
+  itemId: number
+): boolean {
+  const existing = queryOne<MyListEntry>(
+    'SELECT * FROM my_list WHERE profile_id = ? AND item_type = ? AND item_id = ?',
+    [profileId, itemType, itemId]
+  );
+  if (existing) {
+    execute('DELETE FROM my_list WHERE profile_id = ? AND item_type = ? AND item_id = ?', [
+      profileId,
+      itemType,
+      itemId,
+    ]);
+    saveDatabase();
+    return false;
+  }
+  execute(
+    'INSERT INTO my_list (profile_id, item_type, item_id, added_at) VALUES (?, ?, ?, ?)',
+    [profileId, itemType, itemId, new Date().toISOString()]
+  );
+  saveDatabase();
+  return true;
+}
+
+// --- Settings ---
+export function getSettings(): AppSettings {
+  const rows = queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    tmdbApiKey: map.get('tmdbApiKey') ?? '',
+    onlineMetadata: map.get('onlineMetadata') !== 'false',
+    autoPlayNext: map.get('autoPlayNext') !== 'false',
+    defaultSubtitleLang: map.get('defaultSubtitleLang') ?? 'en',
+  };
+}
+
+export function saveSettings(partial: Partial<AppSettings>): AppSettings {
+  for (const [key, val] of Object.entries(partial)) {
+    if (val !== undefined) {
+      execute(
+        `INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [key, String(val)]
+      );
+    }
+  }
+  saveDatabase();
+  return getSettings();
+}

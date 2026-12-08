@@ -1,0 +1,405 @@
+import {
+  getAllSeries,
+  getMovies,
+  getSettings,
+  getStreams,
+  updateMovieMetadata,
+  updateSeriesMetadata,
+} from './db';
+import { ScanProgress } from './types';
+
+function stripHtml(html: string | null | undefined): string | null {
+  if (!html) return null;
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+async function fetchAniList(queryTitle: string) {
+  const query = `
+    query ($search: String) {
+      Media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
+        title { english romaji }
+        description(asHtml: false)
+        coverImage { extraLarge large }
+        bannerImage
+        genres
+        seasonYear
+        averageScore
+        episodes
+      }
+    }
+  `;
+  const res = await fetch('https://graphql.anilist.co', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ query, variables: { search: queryTitle } }),
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as {
+    data?: {
+      Media?: {
+        title?: { english?: string; romaji?: string };
+        description?: string;
+        coverImage?: { extraLarge?: string; large?: string };
+        bannerImage?: string;
+        genres?: string[];
+        seasonYear?: number;
+        averageScore?: number;
+        episodes?: number;
+      };
+    };
+  };
+  const m = json?.data?.Media;
+  if (!m) return null;
+
+  return {
+    title: m.title?.english || m.title?.romaji || queryTitle,
+    poster_url: m.coverImage?.extraLarge || m.coverImage?.large || null,
+    backdrop_url: m.bannerImage || m.coverImage?.extraLarge || null,
+    overview: stripHtml(m.description),
+    genres: Array.isArray(m.genres) ? m.genres.join(', ') : null,
+    year: m.seasonYear ?? null,
+    rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null,
+    total_episodes: m.episodes ?? null,
+    metadata_source: 'anilist',
+  };
+}
+
+async function fetchTVMaze(queryTitle: string) {
+  const res = await fetch(
+    `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(queryTitle)}`
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    name?: string;
+    summary?: string;
+    image?: { original?: string; medium?: string };
+    genres?: string[];
+    premiered?: string;
+    rating?: { average?: number };
+  };
+  if (!data?.name) return null;
+
+  const yearMatch = data.premiered?.match(/^(\d{4})/);
+  return {
+    title: data.name,
+    poster_url: data.image?.original || data.image?.medium || null,
+    backdrop_url: data.image?.original || null,
+    overview: stripHtml(data.summary),
+    genres: Array.isArray(data.genres) ? data.genres.join(', ') : null,
+    year: yearMatch ? parseInt(yearMatch[1], 10) : null,
+    rating: data.rating?.average ?? null,
+    total_episodes: null,
+    metadata_source: 'tvmaze',
+  };
+}
+
+async function fetchTMDBSeries(queryTitle: string, apiKey: string) {
+  const res = await fetch(
+    `https://api.themoviedb.org/3/search/tv?api_key=${encodeURIComponent(apiKey)}&query=${encodeURIComponent(queryTitle)}`
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    results?: Array<{
+      name?: string;
+      overview?: string;
+      poster_path?: string;
+      backdrop_path?: string;
+      first_air_date?: string;
+      vote_average?: number;
+    }>;
+  };
+  const first = data.results?.[0];
+  if (!first) return null;
+  const yearMatch = first.first_air_date?.match(/^(\d{4})/);
+  return {
+    title: first.name || queryTitle,
+    poster_url: first.poster_path ? `https://image.tmdb.org/t/p/w500${first.poster_path}` : null,
+    backdrop_url: first.backdrop_path
+      ? `https://image.tmdb.org/t/p/w1280${first.backdrop_path}`
+      : null,
+    overview: first.overview || null,
+    genres: null,
+    year: yearMatch ? parseInt(yearMatch[1], 10) : null,
+    rating: first.vote_average ? Number(first.vote_average.toFixed(1)) : null,
+    total_episodes: null,
+    metadata_source: 'tmdb',
+  };
+}
+
+async function fetchTMDBMovie(queryTitle: string, year: number | null, apiKey: string) {
+  const yearParam = year ? `&year=${year}` : '';
+  const res = await fetch(
+    `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(apiKey)}&query=${encodeURIComponent(queryTitle)}${yearParam}`
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    results?: Array<{
+      title?: string;
+      overview?: string;
+      poster_path?: string;
+      backdrop_path?: string;
+      release_date?: string;
+    }>;
+  };
+  const first = data.results?.[0];
+  if (!first) return null;
+  const yearMatch = first.release_date?.match(/^(\d{4})/);
+  return {
+    title: first.title || queryTitle,
+    poster_url: first.poster_path ? `https://image.tmdb.org/t/p/w500${first.poster_path}` : null,
+    backdrop_url: first.backdrop_path
+      ? `https://image.tmdb.org/t/p/w1280${first.backdrop_path}`
+      : null,
+    logo_url: null,
+    overview: first.overview || null,
+    genres: null,
+    year: yearMatch ? parseInt(yearMatch[1], 10) : year,
+  };
+}
+
+// Zero-key movie/series poster + 16:9 landscape backdrop + logo lookup via IMDb Suggestion + Cinemeta
+async function fetchIMDbAndCinemeta(
+  queryTitle: string,
+  year: number | null,
+  kind: 'movie' | 'series'
+) {
+  const cleaned = queryTitle
+    .replace(/\b(?:19|20)\d{2}\b.*$/g, '')
+    .replace(/\b(?:hindi|english|tamil|telugu|dubbed|subbed|esub|esubs|dual|audio|1080p|720p|480p|4k)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const q = (cleaned || queryTitle).toLowerCase();
+  const firstChar = /^[a-z0-9]/.test(q) ? q[0] : 'x';
+  const url = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q)}.json`;
+
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    d?: Array<{
+      id?: string;
+      l?: string;
+      y?: number;
+      qid?: string;
+      i?: { imageUrl?: string };
+    }>;
+  };
+  const items = (data.d || []).filter((item) => item.id && item.i?.imageUrl);
+  if (items.length === 0) return null;
+
+  const allowedQids =
+    kind === 'movie' ? new Set(['movie', 'tvMovie']) : new Set(['tvSeries', 'tvMiniSeries']);
+
+  const best =
+    items.find((it) => allowedQids.has(it.qid || '') && (!year || it.y === year)) ||
+    items.find((it) => allowedQids.has(it.qid || '')) ||
+    items[0];
+
+  if (!best || !best.id) return null;
+
+  const imdbPoster = best.i?.imageUrl
+    ? best.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_UX500_.jpg')
+    : null;
+
+  // Fetch official 16:9 landscape backdrop, logo, genres, and description from Cinemeta
+  let backdropUrl: string | null = null;
+  let logoUrl: string | null = null;
+  let overview: string | null = null;
+  let genres: string | null = null;
+  let rating: number | null = null;
+  let title = best.l || cleaned || queryTitle;
+  let resolvedYear = best.y ?? year;
+
+  try {
+    const cRes = await fetch(
+      `https://v3-cinemeta.strem.io/meta/${kind === 'movie' ? 'movie' : 'series'}/${best.id}.json`
+    );
+    if (cRes.ok) {
+      const cJson = (await cRes.json()) as {
+        meta?: {
+          name?: string;
+          background?: string;
+          logo?: string;
+          poster?: string;
+          description?: string;
+          genres?: string[];
+          year?: string | number;
+          imdbRating?: string | number;
+        };
+      };
+      const cm = cJson?.meta;
+      if (cm) {
+        title = cm.name || title;
+        backdropUrl = cm.background || null;
+        logoUrl = cm.logo || null;
+        overview = cm.description || null;
+        genres = Array.isArray(cm.genres) ? cm.genres.slice(0, 3).join(', ') : null;
+        if (cm.imdbRating) {
+          const parsed = parseFloat(String(cm.imdbRating));
+          if (!Number.isNaN(parsed)) rating = parsed;
+        }
+        if (cm.year && !resolvedYear) {
+          const ym = String(cm.year).match(/^(\d{4})/);
+          if (ym) resolvedYear = parseInt(ym[1], 10);
+        }
+      }
+    }
+  } catch {
+    // Cinemeta optional; keep IMDb poster
+  }
+
+  return {
+    title,
+    poster_url: imdbPoster,
+    backdrop_url: backdropUrl,
+    logo_url: logoUrl,
+    overview,
+    genres,
+    rating,
+    year: resolvedYear,
+  };
+}
+
+// Fallback movie poster lookup without API key using iTunes Search API
+async function fetchItunesMovie(queryTitle: string) {
+  const res = await fetch(
+    `https://itunes.apple.com/search?term=${encodeURIComponent(queryTitle)}&media=movie&country=US&limit=1`
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    results?: Array<{
+      trackName?: string;
+      longDescription?: string;
+      shortDescription?: string;
+      artworkUrl100?: string;
+      releaseDate?: string;
+    }>;
+  };
+  const first = data.results?.[0];
+  if (!first) return null;
+  const poster = first.artworkUrl100
+    ? first.artworkUrl100.replace('100x100bb', '600x600bb')
+    : null;
+  const yearMatch = first.releaseDate?.match(/^(\d{4})/);
+  return {
+    title: first.trackName || queryTitle,
+    poster_url: poster,
+    backdrop_url: null,
+    logo_url: null,
+    overview: first.longDescription || first.shortDescription || null,
+    genres: null,
+    year: yearMatch ? parseInt(yearMatch[1], 10) : null,
+  };
+}
+
+export async function fetchMovieMetadata(title: string, year: number | null = null) {
+  const settings = getSettings();
+  if (!settings.onlineMetadata) return null;
+  try {
+    let meta = null;
+    if (settings.tmdbApiKey) {
+      meta = await fetchTMDBMovie(title, year, settings.tmdbApiKey);
+    }
+    if (!meta) {
+      meta = await fetchIMDbAndCinemeta(title, year, 'movie');
+    }
+    if (!meta) {
+      meta = await fetchItunesMovie(title);
+    }
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+export async function enrichLibraryMetadata(
+  onProgress?: (progress: ScanProgress) => void
+): Promise<void> {
+  const settings = getSettings();
+  if (!settings.onlineMetadata) return;
+
+  const seriesList = getAllSeries().filter(
+    (s) =>
+      !s.backdrop_url ||
+      !s.poster_url ||
+      (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
+  );
+  const moviesList = [
+    ...getMovies().filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
+    ...getStreams().filter(
+      (s) => (!s.backdrop_url || !s.poster_url || !s.genres) && s.title !== 'Untitled Stream'
+    ),
+  ];
+  const total = seriesList.length + moviesList.length;
+  let processed = 0;
+
+  for (const s of seriesList) {
+    processed += 1;
+    onProgress?.({
+      status: 'metadata',
+      total,
+      processed,
+      currentFile: s.title,
+      message: `Fetching metadata for ${s.title}...`,
+    });
+
+    try {
+      let meta: Record<string, unknown> | null = null;
+      if (s.category === 'anime') {
+        meta = await fetchAniList(s.title);
+      } else if (settings.tmdbApiKey) {
+        meta = await fetchTMDBSeries(s.title, settings.tmdbApiKey);
+      }
+      if (!meta) {
+        // Prefer IMDb + Cinemeta for series so we get 16:9 landscape backdrops and title logos
+        const imdb = await fetchIMDbAndCinemeta(s.title, s.year, 'series');
+        if (imdb) {
+          meta = {
+            ...imdb,
+            total_episodes: null,
+            metadata_source: 'cinemeta',
+          };
+        }
+      }
+      if (!meta) {
+        meta = await fetchTVMaze(s.title);
+      }
+      if (!meta && s.category !== 'anime') {
+        meta = await fetchAniList(s.title);
+      }
+      if (meta) {
+        updateSeriesMetadata(s.id, meta as Parameters<typeof updateSeriesMetadata>[1]);
+      }
+    } catch {
+      // Offline or rate-limited; keep local metadata
+    }
+  }
+
+  for (const m of moviesList) {
+    processed += 1;
+    onProgress?.({
+      status: 'metadata',
+      total,
+      processed,
+      currentFile: m.title,
+      message: `Fetching metadata for ${m.title}...`,
+    });
+
+    try {
+      let meta = null;
+      if (settings.tmdbApiKey) {
+        meta = await fetchTMDBMovie(m.title, m.year, settings.tmdbApiKey);
+      }
+      if (!meta) {
+        meta = await fetchIMDbAndCinemeta(m.title, m.year, 'movie');
+      }
+      if (!meta) {
+        meta = await fetchItunesMovie(m.title);
+      }
+      if (meta) {
+        updateMovieMetadata(m.id, meta);
+      }
+    } catch {
+      // Offline or rate-limited
+    }
+  }
+}

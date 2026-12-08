@@ -1,0 +1,37 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { AppSettings, FolderCategory, MediaCategory, ScanProgress } from './types';
+
+contextBridge.exposeInMainWorld('bingeflix', {
+  getServerPort: (): Promise<number> => ipcRenderer.invoke('get-server-port'),
+  getLanInfo: (): Promise<{ port: number; urls: string[] }> => ipcRenderer.invoke('get-lan-info'),
+  getLibrary: (profileId = 1) => ipcRenderer.invoke('get-library', profileId),
+  getProfiles: () => ipcRenderer.invoke('get-profiles'),
+  createProfile: (name: string, avatarColor: string, isKids: boolean, pin: string | null) =>
+    ipcRenderer.invoke('create-profile', name, avatarColor, isKids, pin),
+  deleteProfile: (profileId: number) => ipcRenderer.invoke('delete-profile', profileId),
+  toggleMyList: (profileId: number, itemType: 'media' | 'series', itemId: number) =>
+    ipcRenderer.invoke('toggle-my-list', profileId, itemType, itemId),
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pick-folder'),
+  addFolderAndScan: (folderPath: string, category: FolderCategory) =>
+    ipcRenderer.invoke('add-folder-and-scan', folderPath, category),
+  removeFolder: (folderId: number) => ipcRenderer.invoke('remove-folder', folderId),
+  rescanLibrary: () => ipcRenderer.invoke('rescan-library'),
+  getSeriesDetails: (seriesId: number, profileId = 1) =>
+    ipcRenderer.invoke('get-series-details', seriesId, profileId),
+  getMediaById: (mediaId: number, profileId = 1) =>
+    ipcRenderer.invoke('get-media-by-id', mediaId, profileId),
+  updateProgress: (mediaId: number, position: number, duration: number, profileId = 1) =>
+    ipcRenderer.invoke('update-progress', mediaId, position, duration, profileId),
+  removeFromContinueWatching: (mediaId: number, profileId = 1) =>
+    ipcRenderer.invoke('remove-from-continue-watching', mediaId, profileId),
+  addStreamUrl: (title: string, url: string, category: MediaCategory) =>
+    ipcRenderer.invoke('add-stream-url', title, url, category),
+  deleteMedia: (mediaId: number) => ipcRenderer.invoke('delete-media', mediaId),
+  deleteSeries: (seriesId: number) => ipcRenderer.invoke('delete-series', seriesId),
+  saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke('save-settings', partial),
+  onScanProgress: (callback: (progress: ScanProgress) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: ScanProgress) => callback(progress);
+    ipcRenderer.on('scan-progress', listener);
+    return () => ipcRenderer.removeListener('scan-progress', listener);
+  },
+});

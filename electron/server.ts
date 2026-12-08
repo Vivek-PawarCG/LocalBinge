@@ -1,0 +1,613 @@
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { promisify } from 'node:util';
+import {
+  createProfile,
+  deleteMediaItem,
+  deleteProfile,
+  deleteSeries,
+  getAllSeries,
+  getContinueWatching,
+  getFolders,
+  getMediaById,
+  getMovies,
+  getMyList,
+  getProfiles,
+  getSeriesById,
+  getSeriesEpisodes,
+  getSettings,
+  getStreams,
+  removeWatchHistory,
+  saveSettings,
+  toggleMyList,
+  updateWatchProgress,
+  upsertMediaItem,
+} from './db';
+import { fetchMovieMetadata } from './metadata';
+import { SubtitleTrack } from './types';
+
+export function getLanIps(): string[] {
+  const nets = os.networkInterfaces();
+  const ips: string[] = [];
+  for (const iface of Object.values(nets)) {
+    if (!iface) continue;
+    for (const net of iface) {
+      if (net.family === 'IPv4' && !net.internal) {
+        ips.push(net.address);
+      }
+    }
+  }
+  return ips;
+}
+
+export function resolveStreamUrl(rawUrl: string): string {
+  const match =
+    rawUrl.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/) ||
+    rawUrl.match(/drive\.google\.com\/(?:open|uc)\?.*?\bid=([a-zA-Z0-9_-]+)/);
+  if (match && match[1]) {
+    return `https://drive.usercontent.google.com/download?id=${match[1]}&export=download&confirm=t`;
+  }
+  return rawUrl;
+}
+
+const execFileAsync = promisify(execFile);
+
+const MIME_TYPES: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json',
+};
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf-8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+const BROWSER_NATIVE_VIDEO_CODECS = new Set(['h264', 'avc1', 'hevc', 'h265', 'vp8', 'vp9', 'av1']);
+const BROWSER_NATIVE_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
+
+export function needsTranscoding(videoCodec: string | null, audioCodec: string | null, filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.avi' || ext === '.wmv' || ext === '.flv' || ext === '.ts') {
+    return true;
+  }
+  const v = (videoCodec || '').toLowerCase();
+  const a = (audioCodec || '').toLowerCase();
+  if (v && !BROWSER_NATIVE_VIDEO_CODECS.has(v)) return true;
+  if (a && !BROWSER_NATIVE_AUDIO_CODECS.has(a)) return true;
+  return false;
+}
+
+export function startMediaServer(options?: {
+  distDir?: string;
+  onRescan?: () => Promise<void>;
+}): Promise<{ port: number; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(async (req, res) => {
+      try {
+        const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+        const pathname = urlObj.pathname;
+
+        // CORS headers for Vite dev server & LAN browsers
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        // --- REST API for LAN / Web clients ---
+        if (pathname.startsWith('/api/')) {
+          const profileId = parseInt(urlObj.searchParams.get('profileId') || '1', 10) || 1;
+
+          if (pathname === '/api/library' && req.method === 'GET') {
+            return sendJson(res, 200, {
+              continueWatching: getContinueWatching(profileId, 20),
+              series: getAllSeries(profileId),
+              movies: getMovies(profileId),
+              streams: getStreams(profileId),
+              myList: getMyList(profileId),
+              profiles: getProfiles(),
+              folders: getFolders(),
+              settings: getSettings(),
+            });
+          }
+
+          if (pathname === '/api/profiles' && req.method === 'GET') {
+            return sendJson(res, 200, getProfiles());
+          }
+          if (pathname === '/api/profiles' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const created = createProfile(
+              String(body.name || 'User'),
+              String(body.avatarColor || '#e50914'),
+              Boolean(body.isKids),
+              body.pin ? String(body.pin) : null
+            );
+            return sendJson(res, 200, created);
+          }
+          const delProfileMatch = pathname.match(/^\/api\/profiles\/(\d+)$/);
+          if (delProfileMatch && req.method === 'DELETE') {
+            return sendJson(res, 200, { ok: deleteProfile(parseInt(delProfileMatch[1], 10)) });
+          }
+
+          const seriesMatch = pathname.match(/^\/api\/series\/(\d+)$/);
+          if (seriesMatch && req.method === 'GET') {
+            const sid = parseInt(seriesMatch[1], 10);
+            return sendJson(res, 200, {
+              series: getSeriesById(sid),
+              episodes: getSeriesEpisodes(sid, profileId),
+            });
+          }
+
+          const mediaMatch = pathname.match(/^\/api\/media\/(\d+)$/);
+          if (mediaMatch && req.method === 'GET') {
+            return sendJson(res, 200, getMediaById(parseInt(mediaMatch[1], 10), profileId));
+          }
+
+          if (pathname === '/api/progress' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            updateWatchProgress(
+              Number(body.mediaId),
+              Number(body.position || 0),
+              Number(body.duration || 0),
+              Number(body.profileId || profileId)
+            );
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (pathname === '/api/continue/remove' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            removeWatchHistory(Number(body.mediaId), Number(body.profileId || profileId));
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (pathname === '/api/my-list/toggle' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const added = toggleMyList(
+              Number(body.profileId || profileId),
+              body.itemType === 'series' ? 'series' : 'media',
+              Number(body.itemId)
+            );
+            return sendJson(res, 200, { added });
+          }
+
+          if (pathname === '/api/stream-url' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const cleanUrl = String(body.url || '').trim();
+            const finalTitle = String(body.title || '').trim() || 'Untitled Stream';
+            const meta =
+              finalTitle !== 'Untitled Stream' ? await fetchMovieMetadata(finalTitle, null) : null;
+            const item = upsertMediaItem({
+              series_id: null,
+              folder_id: null,
+              title: meta?.title || finalTitle,
+              file_path: `stream://${cleanUrl}`,
+              stream_url: cleanUrl,
+              media_type: 'stream',
+              category: (String(body.category || 'stream') as 'stream' | 'movie' | 'series' | 'anime'),
+              season_number: null,
+              episode_number: null,
+              duration: 0,
+              video_codec: null,
+              audio_codec: null,
+              width: null,
+              height: null,
+              thumbnail_path: null,
+              poster_url: meta?.poster_url ?? null,
+              backdrop_url: meta?.backdrop_url ?? null,
+              logo_url: meta?.logo_url ?? null,
+              overview: meta?.overview ?? null,
+              genres: meta?.genres ?? null,
+              year: meta?.year ?? null,
+              subtitles_json: '[]',
+            });
+            return sendJson(res, 200, item);
+          }
+
+          if (pathname === '/api/media/delete' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            deleteMediaItem(Number(body.mediaId));
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (pathname === '/api/series/delete' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            deleteSeries(Number(body.seriesId));
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (pathname === '/api/settings' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, saveSettings(body));
+          }
+
+          if (pathname === '/api/rescan' && req.method === 'POST') {
+            if (options?.onRescan) await options.onRescan();
+            return sendJson(res, 200, { ok: true });
+          }
+
+          return sendJson(res, 404, { error: 'Not found' });
+        }
+
+        // 1. Serve thumbnails: /thumb?path=...
+        if (pathname === '/thumb') {
+          const thumbPath = urlObj.searchParams.get('path');
+          if (!thumbPath || !fs.existsSync(thumbPath)) {
+            res.writeHead(404);
+            res.end('Not found');
+            return;
+          }
+          const ext = path.extname(thumbPath).toLowerCase();
+          res.writeHead(200, {
+            'Content-Type': MIME_TYPES[ext] || 'image/jpeg',
+            'Cache-Control': 'public, max-age=86400',
+          });
+          fs.createReadStream(thumbPath).pipe(res);
+          return;
+        }
+
+        // 2. Serve subtitles converted to WebVTT: /subtitle/:mediaId/:subId
+        const subMatch = pathname.match(/^\/subtitle\/(\d+)\/([^/]+)$/);
+        if (subMatch) {
+          const mediaId = parseInt(subMatch[1], 10);
+          const subId = decodeURIComponent(subMatch[2]);
+          const media = getMediaById(mediaId);
+          if (!media) {
+            res.writeHead(404);
+            res.end('Media not found');
+            return;
+          }
+
+          let tracks: SubtitleTrack[] = [];
+          try {
+            tracks = JSON.parse(media.subtitles_json);
+          } catch {
+            tracks = [];
+          }
+
+          const track = tracks.find((t) => t.id === subId);
+          if (!track) {
+            res.writeHead(404);
+            res.end('Subtitle not found');
+            return;
+          }
+
+          let vttContent = '';
+          if (track.source === 'external' && track.filePath && fs.existsSync(track.filePath)) {
+            if (path.extname(track.filePath).toLowerCase() === '.vtt') {
+              vttContent = fs.readFileSync(track.filePath, 'utf-8');
+            } else {
+              const { stdout } = await execFileAsync(
+                'ffmpeg',
+                ['-i', track.filePath, '-f', 'webvtt', 'pipe:1'],
+                { maxBuffer: 1024 * 1024 * 10, timeout: 15000 }
+              );
+              vttContent = stdout;
+            }
+          } else if (track.source === 'embedded' && track.streamIndex !== undefined) {
+            const { stdout } = await execFileAsync(
+              'ffmpeg',
+              ['-i', media.file_path, '-map', `0:${track.streamIndex}`, '-f', 'webvtt', 'pipe:1'],
+              { maxBuffer: 1024 * 1024 * 10, timeout: 25000 }
+            );
+            vttContent = stdout;
+          }
+
+          res.writeHead(200, {
+            'Content-Type': 'text/vtt; charset=utf-8',
+            'Cache-Control': 'public, max-age=3600',
+          });
+          res.end(vttContent);
+          return;
+        }
+
+        // 3. Stream video: /stream/:mediaId?start=0&transcode=auto
+        const streamMatch = pathname.match(/^\/stream\/(\d+)$/);
+        if (streamMatch) {
+          const mediaId = parseInt(streamMatch[1], 10);
+          const media = getMediaById(mediaId);
+          if (!media || !fs.existsSync(media.file_path)) {
+            res.writeHead(404);
+            res.end('Media file not found');
+            return;
+          }
+
+          const forceTranscode = urlObj.searchParams.get('transcode') === '1';
+          const burnSubParam = urlObj.searchParams.get('burnSub');
+          const burnSubIndex = burnSubParam !== null ? parseInt(burnSubParam, 10) : null;
+          const audioParam = urlObj.searchParams.get('audio');
+          const audioStreamIndex = audioParam !== null ? parseInt(audioParam, 10) : null;
+          const startSec = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
+          const shouldTranscode =
+            forceTranscode ||
+            burnSubIndex !== null ||
+            audioStreamIndex !== null ||
+            needsTranscoding(media.video_codec, media.audio_codec, media.file_path);
+
+          if (!shouldTranscode && startSec === 0) {
+            // Direct HTTP Range streaming (instant seeking!)
+            const stat = fs.statSync(media.file_path);
+            const fileSize = stat.size;
+            const ext = path.extname(media.file_path).toLowerCase();
+            const contentType = MIME_TYPES[ext] || 'video/mp4';
+            const range = req.headers.range;
+
+            if (range) {
+              const parts = range.replace(/bytes=/, '').split('-');
+              const start = parseInt(parts[0], 10);
+              const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+              const chunkSize = end - start + 1;
+
+              res.writeHead(206, {
+                'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+                'Accept-Ranges': 'bytes',
+                'Content-Length': chunkSize,
+                'Content-Type': contentType,
+              });
+              fs.createReadStream(media.file_path, {
+                start,
+                end,
+                highWaterMark: 1024 * 1024,
+              }).pipe(res);
+            } else {
+              res.writeHead(200, {
+                'Content-Length': fileSize,
+                'Content-Type': contentType,
+                'Accept-Ranges': 'bytes',
+              });
+              fs.createReadStream(media.file_path, { highWaterMark: 1024 * 1024 }).pipe(res);
+            }
+            return;
+          }
+
+          // FFmpeg live transmux/transcode to fragmented MP4 (low-latency tuned)
+          const vCodec = (media.video_codec || '').toLowerCase();
+          const aCodec = (media.audio_codec || '').toLowerCase();
+          const canCopyVideo = burnSubIndex === null && BROWSER_NATIVE_VIDEO_CODECS.has(vCodec);
+          const canCopyAudio = BROWSER_NATIVE_AUDIO_CODECS.has(aCodec);
+
+          const ffmpegArgs = [
+            '-fflags',
+            '+genpts+discardcorrupt',
+            '-analyzeduration',
+            '2000000',
+            '-probesize',
+            '5000000',
+            ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+            '-i',
+            media.file_path,
+            ...(burnSubIndex !== null && !Number.isNaN(burnSubIndex)
+              ? [
+                  '-filter_complex',
+                  `[0:v][0:${burnSubIndex}]overlay[v]`,
+                  '-map',
+                  '[v]',
+                  '-map',
+                  audioStreamIndex !== null && !Number.isNaN(audioStreamIndex)
+                    ? `0:${audioStreamIndex}`
+                    : '0:a:0?',
+                ]
+              : audioStreamIndex !== null && !Number.isNaN(audioStreamIndex)
+              ? ['-map', '0:v:0', '-map', `0:${audioStreamIndex}`]
+              : []),
+            '-c:v',
+            canCopyVideo ? 'copy' : 'libx264',
+            ...(canCopyVideo
+              ? []
+              : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
+            '-c:a',
+            canCopyAudio ? 'copy' : 'aac',
+            ...(canCopyAudio ? [] : ['-ac', '2', '-b:a', '192k']),
+            '-movflags',
+            'frag_keyframe+empty_moov+default_base_moof',
+            '-f',
+            'mp4',
+            'pipe:1',
+          ];
+
+          res.writeHead(200, {
+            'Content-Type': 'video/mp4',
+            'Cache-Control': 'no-cache',
+          });
+
+          const ff = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
+          ff.stdout.pipe(res);
+
+          req.on('close', () => {
+            ff.kill('SIGKILL');
+          });
+          return;
+        }
+
+        // 4. Proxy remote/Google Drive URLs: /proxy?url=...&start=0&vcodec=...&acodec=...
+        if (pathname === '/proxy') {
+          const rawUrl = urlObj.searchParams.get('url');
+          if (!rawUrl) {
+            res.writeHead(400);
+            res.end('Missing url');
+            return;
+          }
+          const targetUrl = resolveStreamUrl(rawUrl);
+          const startSec = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
+          const vCodec = (urlObj.searchParams.get('vcodec') || '').toLowerCase();
+          const aCodec = (urlObj.searchParams.get('acodec') || '').toLowerCase();
+
+          // Quick probe headers to detect filename extension (e.g., .mkv on Google Drive)
+          const headRes = await fetch(targetUrl, {
+            headers: { Range: 'bytes=0-1' },
+            redirect: 'follow',
+          });
+          const disp = headRes.headers.get('content-disposition') || '';
+          const upstreamType = headRes.headers.get('content-type') || '';
+          headRes.body?.cancel().catch(() => {});
+
+          const isMkvOrLegacy =
+            /\.mkv|\.avi|\.wmv|\.flv|\.ts/i.test(disp) ||
+            /\.mkv|\.avi|\.wmv|\.flv|\.ts/i.test(targetUrl) ||
+            upstreamType.includes('matroska');
+
+          if (isMkvOrLegacy || startSec > 0) {
+            const canCopyVideo = !vCodec || BROWSER_NATIVE_VIDEO_CODECS.has(vCodec);
+            const canCopyAudio = aCodec === 'aac' || aCodec === 'mp3';
+
+            const ffmpegArgs = [
+              '-fflags',
+              '+genpts+discardcorrupt',
+              '-analyzeduration',
+              '2000000',
+              '-probesize',
+              '5000000',
+              ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+              '-i',
+              targetUrl,
+              '-c:v',
+              canCopyVideo ? 'copy' : 'libx264',
+              ...(canCopyVideo
+                ? []
+                : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
+              '-c:a',
+              canCopyAudio ? 'copy' : 'aac',
+              ...(canCopyAudio ? [] : ['-ac', '2', '-b:a', '192k']),
+              '-movflags',
+              'frag_keyframe+empty_moov+default_base_moof',
+              '-f',
+              'mp4',
+              'pipe:1',
+            ];
+
+            res.writeHead(200, {
+              'Content-Type': 'video/mp4',
+              'Cache-Control': 'no-cache',
+            });
+
+            const ff = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
+            ff.stdout.pipe(res);
+
+            req.on('close', () => {
+              ff.kill('SIGKILL');
+            });
+            return;
+          }
+
+          // Direct HTTP Range proxy for MP4/WebM remote streams
+          const headers: Record<string, string> = {};
+          if (req.headers.range) {
+            headers.Range = req.headers.range;
+          }
+          const upstream = await fetch(targetUrl, { headers, redirect: 'follow' });
+          const contentType =
+            upstream.headers.get('content-type') &&
+            upstream.headers.get('content-type') !== 'application/octet-stream'
+              ? upstream.headers.get('content-type')!
+              : 'video/mp4';
+
+          const outHeaders: Record<string, string> = {
+            'Content-Type': contentType,
+            'Accept-Ranges': 'bytes',
+          };
+          const contentLength = upstream.headers.get('content-length');
+          if (contentLength) outHeaders['Content-Length'] = contentLength;
+          const contentRange = upstream.headers.get('content-range');
+          if (contentRange) outHeaders['Content-Range'] = contentRange;
+
+          res.writeHead(upstream.status, outHeaders);
+          if (upstream.body) {
+            Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+          } else {
+            res.end();
+          }
+          return;
+        }
+
+        // 5. Serve built React UI static files for LAN Web / TV / Phone browsers
+        if (options?.distDir && fs.existsSync(options.distDir)) {
+          const safeRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+          const candidate = path.join(options.distDir, safeRel);
+          if (
+            candidate.startsWith(path.resolve(options.distDir)) &&
+            fs.existsSync(candidate) &&
+            fs.statSync(candidate).isFile()
+          ) {
+            const ext = path.extname(candidate).toLowerCase();
+            res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+            fs.createReadStream(candidate).pipe(res);
+            return;
+          }
+          const indexHtml = path.join(options.distDir, 'index.html');
+          if (fs.existsSync(indexHtml)) {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            fs.createReadStream(indexHtml).pipe(res);
+            return;
+          }
+        }
+
+        res.writeHead(404);
+        res.end('Not found');
+      } catch (err) {
+        console.error('Media server error:', err);
+        if (!res.headersSent) {
+          res.writeHead(500);
+          res.end('Internal server error');
+        }
+      }
+    });
+
+    const onListening = () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        resolve({
+          port: addr.port,
+          close: () => server.close(),
+        });
+      } else {
+        reject(new Error('Failed to bind media server'));
+      }
+    };
+
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        server.listen(0, '0.0.0.0', onListening);
+      } else {
+        reject(err);
+      }
+    });
+
+    server.listen(48921, '0.0.0.0', onListening);
+  });
+}

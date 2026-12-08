@@ -1,0 +1,179 @@
+export type FolderCategory = 'auto' | 'movie' | 'series' | 'anime';
+export type MediaCategory = 'movie' | 'series' | 'anime' | 'stream';
+export type MediaType = 'movie' | 'episode' | 'stream';
+
+export interface LibraryFolder {
+  id: number;
+  path: string;
+  category: FolderCategory;
+  added_at: string;
+}
+
+export interface AudioTrack {
+  index: number;
+  label: string;
+  language: string;
+  codec: string;
+  channels?: number;
+}
+
+export interface Profile {
+  id: number;
+  name: string;
+  avatar_color: string;
+  is_kids: number;
+  pin: string | null;
+  created_at: string;
+}
+
+export interface MyListEntry {
+  profile_id: number;
+  item_type: 'media' | 'series';
+  item_id: number;
+  added_at: string;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  label: string;
+  language: string;
+  source: 'external' | 'embedded';
+  filePath?: string;
+  streamIndex?: number;
+  codec?: string;
+}
+
+export interface SeriesItem {
+  id: number;
+  title: string;
+  clean_title: string;
+  category: 'series' | 'anime';
+  poster_url: string | null;
+  backdrop_url: string | null;
+  logo_url?: string | null;
+  overview: string | null;
+  genres: string | null;
+  year: number | null;
+  rating: number | null;
+  total_episodes: number | null;
+  metadata_source: string | null;
+  updated_at: string;
+  episode_count?: number;
+  watched_count?: number;
+}
+
+export interface MediaItem {
+  id: number;
+  series_id: number | null;
+  folder_id: number | null;
+  title: string;
+  file_path: string;
+  stream_url: string | null;
+  media_type: MediaType;
+  category: MediaCategory;
+  season_number: number | null;
+  episode_number: number | null;
+  duration: number;
+  video_codec: string | null;
+  audio_codec: string | null;
+  width: number | null;
+  height: number | null;
+  thumbnail_path: string | null;
+  poster_url: string | null;
+  backdrop_url?: string | null;
+  logo_url?: string | null;
+  overview: string | null;
+  genres?: string | null;
+  year: number | null;
+  subtitles_json: string;
+  audio_tracks_json?: string;
+  added_at: string;
+  position?: number;
+  completed?: number;
+  last_watched_at?: string | null;
+  series_title?: string | null;
+  series_poster?: string | null;
+  series_backdrop?: string | null;
+  series_logo?: string | null;
+}
+
+export interface AppSettings {
+  tmdbApiKey: string;
+  onlineMetadata: boolean;
+  autoPlayNext: boolean;
+  defaultSubtitleLang: string;
+}
+
+export interface ScanProgress {
+  status: 'scanning' | 'probing' | 'metadata' | 'done' | 'error';
+  total: number;
+  processed: number;
+  currentFile?: string;
+  message?: string;
+}
+
+export interface LibraryData {
+  continueWatching: MediaItem[];
+  series: SeriesItem[];
+  movies: MediaItem[];
+  streams: MediaItem[];
+  myList: MyListEntry[];
+  profiles: Profile[];
+  folders: LibraryFolder[];
+  settings: AppSettings;
+}
+
+declare global {
+  interface Window {
+    bingeflix?: {
+      getServerPort: () => Promise<number>;
+      getLanInfo: () => Promise<{ port: number; urls: string[] }>;
+      getLibrary: (profileId?: number) => Promise<LibraryData>;
+      getProfiles: () => Promise<Profile[]>;
+      createProfile: (
+        name: string,
+        avatarColor: string,
+        isKids: boolean,
+        pin: string | null
+      ) => Promise<Profile>;
+      deleteProfile: (profileId: number) => Promise<boolean>;
+      toggleMyList: (
+        profileId: number,
+        itemType: 'media' | 'series',
+        itemId: number
+      ) => Promise<boolean>;
+      pickFolder: () => Promise<string | null>;
+      addFolderAndScan: (folderPath: string, category: FolderCategory) => Promise<boolean>;
+      removeFolder: (folderId: number) => Promise<boolean>;
+      rescanLibrary: () => Promise<boolean>;
+      getSeriesDetails: (
+        seriesId: number,
+        profileId?: number
+      ) => Promise<{ series: SeriesItem | null; episodes: MediaItem[] }>;
+      getMediaById: (mediaId: number, profileId?: number) => Promise<MediaItem | null>;
+      updateProgress: (
+        mediaId: number,
+        position: number,
+        duration: number,
+        profileId?: number
+      ) => Promise<boolean>;
+      removeFromContinueWatching: (mediaId: number, profileId?: number) => Promise<boolean>;
+      addStreamUrl: (title: string, url: string, category: MediaCategory) => Promise<MediaItem>;
+      deleteMedia: (mediaId: number) => Promise<boolean>;
+      deleteSeries: (seriesId: number) => Promise<boolean>;
+      saveSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
+      onScanProgress: (callback: (progress: ScanProgress) => void) => () => void;
+    };
+  }
+}
+
+export function formatTime(seconds: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = Math.floor(seconds % 60);
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
