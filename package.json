@@ -1,6 +1,6 @@
 {
   "name": "bingeflix",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Personal Netflix-style local media player with exact resume tracking, folder scanning, FFmpeg MKV/subtitle support, user profiles, and LAN streaming.",
   "main": "dist-electron/main.js",
   "scripts": {
