@@ -64,6 +64,7 @@ export function resolveStreamUrl(rawUrl: string): string {
 }
 
 const execFileAsync = promisify(execFile);
+const vttCache = new Map<string, string>();
 
 const MIME_TYPES: Record<string, string> = {
   '.mp4': 'video/mp4',
@@ -396,25 +397,31 @@ export function startMediaServer(options?: {
             return;
           }
 
-          let vttContent = '';
-          if (track.source === 'external' && track.filePath && fs.existsSync(track.filePath)) {
-            if (path.extname(track.filePath).toLowerCase() === '.vtt') {
-              vttContent = fs.readFileSync(track.filePath, 'utf-8');
-            } else {
+          const cacheKey = `${mediaId}:${subId}`;
+          let vttContent = vttCache.get(cacheKey) || '';
+          if (!vttContent) {
+            if (track.source === 'external' && track.filePath && fs.existsSync(track.filePath)) {
+              if (path.extname(track.filePath).toLowerCase() === '.vtt') {
+                vttContent = fs.readFileSync(track.filePath, 'utf-8');
+              } else {
+                const { stdout } = await execFileAsync(
+                  getFfmpegPath(),
+                  ['-i', track.filePath, '-f', 'webvtt', 'pipe:1'],
+                  { maxBuffer: 1024 * 1024 * 10, timeout: 15000 }
+                );
+                vttContent = stdout;
+              }
+            } else if (track.source === 'embedded' && track.streamIndex !== undefined) {
               const { stdout } = await execFileAsync(
                 getFfmpegPath(),
-                ['-i', track.filePath, '-f', 'webvtt', 'pipe:1'],
-                { maxBuffer: 1024 * 1024 * 10, timeout: 15000 }
+                ['-i', media.file_path, '-map', `0:${track.streamIndex}`, '-f', 'webvtt', 'pipe:1'],
+                { maxBuffer: 1024 * 1024 * 10, timeout: 25000 }
               );
               vttContent = stdout;
             }
-          } else if (track.source === 'embedded' && track.streamIndex !== undefined) {
-            const { stdout } = await execFileAsync(
-              getFfmpegPath(),
-              ['-i', media.file_path, '-map', `0:${track.streamIndex}`, '-f', 'webvtt', 'pipe:1'],
-              { maxBuffer: 1024 * 1024 * 10, timeout: 25000 }
-            );
-            vttContent = stdout;
+            if (vttContent) {
+              vttCache.set(cacheKey, vttContent);
+            }
           }
 
           res.writeHead(200, {

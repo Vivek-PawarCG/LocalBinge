@@ -289,64 +289,53 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.clearInterval(interval);
   }, [duration, saveCurrentProgress, streamOffset, transcoded]);
 
-  // Sync subtitle track selection & custom cue rendering
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    const tracks = video.textTracks;
-    let activeTrack: TextTrack | null = null;
-
-    for (let i = 0; i < tracks.length; i++) {
-      const track = tracks[i];
-      if (track.id === activeSubId) {
-        track.mode = 'hidden';
-        activeTrack = track;
-      } else {
-        track.mode = 'disabled';
-      }
-    }
-
-    const updateCues = () => {
-      if (!activeTrack || !activeTrack.activeCues) {
+  // Sync subtitle track selection & compute cues using actual stream-offset-aware time
+  const syncCuesAtTime = useCallback(
+    (actualTimeSec: number) => {
+      const video = videoRef.current;
+      if (!video || activeSubId === 'off') {
         setCueLines([]);
         return;
       }
+      const tracks = video.textTracks;
+      let activeTrack: TextTrack | null = null;
+      for (let i = 0; i < tracks.length; i++) {
+        const track = tracks[i];
+        if (track.id === activeSubId) {
+          if (track.mode !== 'hidden') track.mode = 'hidden';
+          activeTrack = track;
+        } else if (track.mode !== 'disabled') {
+          track.mode = 'disabled';
+        }
+      }
+      if (!activeTrack || !activeTrack.cues) {
+        setCueLines([]);
+        return;
+      }
+      const lookupTime = actualTimeSec - subOffsetSec;
       const lines: string[] = [];
-      for (let i = 0; i < activeTrack.activeCues.length; i++) {
-        const cue = activeTrack.activeCues[i] as VTTCue;
-        const clean = (cue.text || '')
-          .replace(/<[^>]+>/g, '')
-          .replace(/\{\\[^}]+\}/g, '')
-          .trim();
-        if (clean) {
-          lines.push(...clean.split('\n').map((l) => l.trim()).filter(Boolean));
+      for (let i = 0; i < activeTrack.cues.length; i++) {
+        const cue = activeTrack.cues[i] as VTTCue;
+        if (lookupTime >= cue.startTime && lookupTime <= cue.endTime) {
+          const clean = (cue.text || '')
+            .replace(/<[^>]+>/g, '')
+            .replace(/\{\\[^}]+\}/g, '')
+            .trim();
+          if (clean) {
+            lines.push(...clean.split('\n').map((l) => l.trim()).filter(Boolean));
+          }
         }
       }
       setCueLines(lines);
-    };
+    },
+    [activeSubId, subOffsetSec]
+  );
 
-    updateCues();
-    if (activeTrack) {
-      activeTrack.addEventListener('cuechange', updateCues);
-      return () => activeTrack?.removeEventListener('cuechange', updateCues);
-    }
-    setCueLines([]);
-  }, [activeSubId, subtitles]);
+  useEffect(() => {
+    syncCuesAtTime(currentTime);
+  }, [activeSubId, subtitles, subOffsetSec, currentTime, syncCuesAtTime]);
 
   const shiftSubtitles = (deltaSec: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    const tracks = video.textTracks;
-    for (let i = 0; i < tracks.length; i++) {
-      const track = tracks[i];
-      if (track.id === activeSubId && track.cues) {
-        for (let j = 0; j < track.cues.length; j++) {
-          const cue = track.cues[j] as VTTCue;
-          cue.startTime = Math.max(0, cue.startTime + deltaSec);
-          cue.endTime = Math.max(0.1, cue.endTime + deltaSec);
-        }
-      }
-    }
     setSubOffsetSec((prev) => Number((prev + deltaSec).toFixed(1)));
   };
 
