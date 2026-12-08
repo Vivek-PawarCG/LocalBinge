@@ -9,6 +9,8 @@ import {
   upsertMediaItem,
   upsertSeries,
 } from './db';
+import { enrichLibraryMetadata } from './metadata';
+import { isScanStopped, waitIfPaused } from './scanControl';
 import { parseMediaPath } from './scanner';
 import { FolderCategory, ScanProgress, TelegramDialogItem, TelegramStatus } from './types';
 
@@ -258,8 +260,63 @@ export async function scanTelegramChannel(
 
   const episodeByKey = new Map<string, TgCandidate>();
   const movieByKey = new Map<string, Map<number, TgCandidate>>();
+  const BATCH_SIZE = 100;
+  let pendingBatch: TgCandidate[] = [];
+  let added = 0;
 
-  for await (const msg of client.iterMessages(entity, { limit: 1500 })) {
+  const flushBatch = async () => {
+    if (pendingBatch.length === 0) return;
+    const batch = pendingBatch;
+    pendingBatch = [];
+
+    for (const item of batch) {
+      let seriesId: number | null = null;
+      if (item.parsed.mediaType === 'episode' && item.parsed.seriesTitle && item.parsed.cleanSeriesTitle) {
+        const series = upsertSeries({
+          title: item.parsed.seriesTitle,
+          cleanTitle: item.parsed.cleanSeriesTitle,
+          category: item.parsed.category === 'anime' ? 'anime' : 'series',
+        });
+        seriesId = series.id;
+      }
+
+      const tgUri = `tg://${normalized}/${item.msgId}`;
+      upsertMediaItem({
+        series_id: seriesId,
+        folder_id: null,
+        title: item.parsed.episodeTitle,
+        file_path: tgUri,
+        stream_url: tgUri,
+        media_type: item.parsed.mediaType,
+        category: item.parsed.category,
+        season_number: item.parsed.seasonNumber,
+        episode_number: item.parsed.episodeNumber,
+        duration: item.duration,
+        video_codec: item.videoCodec,
+        audio_codec: item.audioCodec,
+        width: item.width,
+        height: item.height,
+        thumbnail_path: null,
+        year: item.parsed.year,
+        subtitles_json: '[]',
+      });
+      added += 1;
+    }
+
+    // Notify UI immediately that this batch of media is in the DB, then fetch posters for it
+    onProgress?.({
+      status: 'metadata',
+      total: 0,
+      processed: 0,
+      message: `Added ${added} videos from ${channelTitle} — fetching posters...`,
+    });
+    await enrichLibraryMetadata(onProgress);
+  };
+
+  for await (const msg of client.iterMessages(entity)) {
+    if (isScanStopped()) break;
+    if (!(await waitIfPaused())) break;
+
     scannedMsgs += 1;
     if (!(msg.media instanceof Api.MessageMediaDocument)) continue;
     const doc = msg.media.document;
@@ -326,6 +383,7 @@ export async function scanTelegramChannel(
       const epKey = `${parsed.cleanSeriesTitle || parsed.seriesTitle || 'series'}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
       if (!episodeByKey.has(epKey)) {
         episodeByKey.set(epKey, candidate);
+        pendingBatch.push(candidate);
       }
     } else {
       const movieKey = `${parsed.episodeTitle.toLowerCase().trim()}::${parsed.year ?? ''}`;
@@ -335,68 +393,45 @@ export async function scanTelegramChannel(
         movieByKey.set(movieKey, qualityMap);
       }
       if (!qualityMap.has(quality)) {
-        qualityMap.set(quality, candidate);
+        // Keep at most 2 versions per movie, preferring 1080p & 720p
+        if (qualityMap.size < 2) {
+          qualityMap.set(quality, candidate);
+          pendingBatch.push(candidate);
+        } else {
+          const existingQualities = [...qualityMap.keys()];
+          const worstExisting = existingQualities.sort((a, b) => {
+            const idxA = MOVIE_QUALITY_PRIORITY.indexOf(a);
+            const idxB = MOVIE_QUALITY_PRIORITY.indexOf(b);
+            return (idxB === -1 ? 99 : idxB) - (idxA === -1 ? 99 : idxA);
+          })[0];
+          const newRank = MOVIE_QUALITY_PRIORITY.indexOf(quality);
+          const worstRank = MOVIE_QUALITY_PRIORITY.indexOf(worstExisting);
+          if ((newRank === -1 ? 99 : newRank) < (worstRank === -1 ? 99 : worstRank)) {
+            qualityMap.delete(worstExisting);
+            qualityMap.set(quality, candidate);
+            pendingBatch.push(candidate);
+          }
+        }
       }
     }
 
-    if (scannedMsgs % 50 === 0) {
+    if (scannedMsgs % 25 === 0) {
       onProgress?.({
         status: 'probing',
         total: 0,
-        processed: episodeByKey.size + movieByKey.size,
+        processed: added + pendingBatch.length,
         currentFile: fileName,
-        message: `Scanning ${channelTitle} (checked ${scannedMsgs} msgs)...`,
+        message: `Scanning ${channelTitle} (${added + pendingBatch.length} kept, ${scannedMsgs} msgs checked)...`,
       });
+    }
+
+    if (pendingBatch.length >= BATCH_SIZE) {
+      await flushBatch();
     }
   }
 
-  const selected: TgCandidate[] = [...episodeByKey.values()];
-  for (const qualityMap of movieByKey.values()) {
-    const sorted = [...qualityMap.entries()]
-      .sort((a, b) => {
-        const idxA = MOVIE_QUALITY_PRIORITY.indexOf(a[0]);
-        const idxB = MOVIE_QUALITY_PRIORITY.indexOf(b[0]);
-        return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
-      })
-      .slice(0, 2);
-    for (const [, cand] of sorted) {
-      selected.push(cand);
-    }
-  }
-
-  let added = 0;
-  for (const item of selected) {
-    let seriesId: number | null = null;
-    if (item.parsed.mediaType === 'episode' && item.parsed.seriesTitle && item.parsed.cleanSeriesTitle) {
-      const series = upsertSeries({
-        title: item.parsed.seriesTitle,
-        cleanTitle: item.parsed.cleanSeriesTitle,
-        category: item.parsed.category === 'anime' ? 'anime' : 'series',
-      });
-      seriesId = series.id;
-    }
-
-    const tgUri = `tg://${normalized}/${item.msgId}`;
-    upsertMediaItem({
-      series_id: seriesId,
-      folder_id: null,
-      title: item.parsed.episodeTitle,
-      file_path: tgUri,
-      stream_url: tgUri,
-      media_type: item.parsed.mediaType,
-      category: item.parsed.category,
-      season_number: item.parsed.seasonNumber,
-      episode_number: item.parsed.episodeNumber,
-      duration: item.duration,
-      video_codec: item.videoCodec,
-      audio_codec: item.audioCodec,
-      width: item.width,
-      height: item.height,
-      thumbnail_path: null,
-      year: item.parsed.year,
-      subtitles_json: '[]',
-    });
-    added += 1;
+  if (!isScanStopped()) {
+    await flushBatch();
   }
 
   return { added, title: channelTitle };

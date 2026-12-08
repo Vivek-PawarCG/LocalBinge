@@ -139,6 +139,7 @@ export interface ScanProgress {
   processed: number;
   currentFile?: string;
   message?: string;
+  paused?: boolean;
 }
 
 export interface WatchStats {

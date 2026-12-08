@@ -138,6 +138,7 @@ export interface ScanProgress {
   processed: number;
   currentFile?: string;
   message?: string;
+  paused?: boolean;
 }
 
 export interface WatchStats {
@@ -210,6 +211,9 @@ declare global {
       removeFolder: (folderId: number) => Promise<boolean>;
       rescanLibrary: () => Promise<boolean>;
       clearAndRescan: () => Promise<boolean>;
+      pauseScan: () => Promise<boolean>;
+      resumeScan: () => Promise<boolean>;
+      stopScan: () => Promise<boolean>;
       getSeriesDetails: (
         seriesId: number,
         profileId?: number

@@ -117,6 +117,21 @@ export const api = {
     return false;
   },
 
+  pauseScan: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.pauseScan();
+    return false;
+  },
+
+  resumeScan: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.resumeScan();
+    return false;
+  },
+
+  stopScan: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.stopScan();
+    return false;
+  },
+
   getSeriesDetails: async (
     seriesId: number,
     profileId: number

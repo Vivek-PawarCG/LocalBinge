@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { FolderPlus, Link as LinkIcon, RefreshCw, RotateCcw, Save, Send, Tv, X } from 'lucide-react';
+import { FolderPlus, Link as LinkIcon, Pause, Play, RefreshCw, RotateCcw, Save, Send, Square, Tv, X } from 'lucide-react';
 import { isElectron } from '../api';
-import { AppSettings } from '../types';
+import { AppSettings, ScanProgress } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -13,6 +13,10 @@ interface SettingsModalProps {
   onOpenTelegram: () => void;
   onRescan: () => void;
   onClearAndRescan: () => void;
+  scanProgress: ScanProgress | null;
+  onPauseScan: () => void;
+  onResumeScan: () => void;
+  onStopScan: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -25,6 +29,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenTelegram,
   onRescan,
   onClearAndRescan,
+  scanProgress,
+  onPauseScan,
+  onResumeScan,
+  onStopScan,
 }) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
   const [saving, setSaving] = useState(false);
@@ -142,6 +150,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           )}
         </div>
+
+        {scanProgress && scanProgress.status !== 'done' && (
+          <div
+            style={{
+              background: 'rgba(229,9,20,0.08)',
+              border: '1px solid rgba(229,9,20,0.35)',
+              borderRadius: 10,
+              padding: 12,
+              marginBottom: 16,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>
+                {scanProgress.paused
+                  ? 'Scan Paused'
+                  : scanProgress.status === 'metadata'
+                  ? 'Fetching Posters & Info'
+                  : 'Scanning Media'}
+              </span>
+              {scanProgress.total > 0 && (
+                <span style={{ fontSize: 12, color: '#b3b3b3' }}>
+                  {scanProgress.processed}/{scanProgress.total}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: '#b3b3b3', marginBottom: 10 }}>
+              {scanProgress.currentFile || scanProgress.message || 'Working...'}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {scanProgress.paused ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
+                  onClick={onResumeScan}
+                >
+                  <Play size={14} />
+                  <span>Resume Scan</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
+                  onClick={onPauseScan}
+                >
+                  <Pause size={14} />
+                  <span>Pause Scan</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                style={{
+                  flex: 1,
+                  justifyContent: 'center',
+                  padding: '8px 12px',
+                  borderColor: 'rgba(229,9,20,0.45)',
+                  color: '#ff6b72',
+                }}
+                onClick={onStopScan}
+              >
+                <Square size={13} />
+                <span>Stop Scan</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit}>
           <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

@@ -6,6 +6,7 @@ import {
   updateMovieMetadata,
   updateSeriesMetadata,
 } from './db';
+import { isScanStopped, waitIfPaused } from './scanControl';
 import { MetadataCandidate, OnlineSubtitle, ScanProgress } from './types';
 
 function stripHtml(html: string | null | undefined): string | null {
@@ -325,6 +326,9 @@ async function runWithConcurrency<T>(
   let index = 0;
   const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (index < items.length) {
+      if (isScanStopped()) break;
+      const canContinue = await waitIfPaused();
+      if (!canContinue) break;
       const current = items[index++];
       await worker(current);
     }

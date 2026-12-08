@@ -210,9 +210,22 @@ export const App: React.FC = () => {
 
   const handleRescan = async () => {
     if (!activeProfile) return;
-    setScanProgress({ status: 'scanning', total: 0, processed: 0, message: 'Rescanning...' });
+    setScanProgress({ status: 'scanning', total: 0, processed: 0, message: 'Rescanning...', paused: false });
     await api.rescanLibrary();
     await loadLibrary(activeProfile.id);
+  };
+
+  const handlePauseScan = async () => {
+    await api.pauseScan();
+  };
+
+  const handleResumeScan = async () => {
+    await api.resumeScan();
+  };
+
+  const handleStopScan = async () => {
+    await api.stopScan();
+    if (activeProfile) await loadLibrary(activeProfile.id);
   };
 
   const handleClearAndRescan = () => {
@@ -406,6 +419,10 @@ export const App: React.FC = () => {
         onOpenSettings={() => setShowSettingsModal(true)}
         onRescan={handleRescan}
         isScanning={isScanning}
+        scanProgress={scanProgress}
+        onPauseScan={handlePauseScan}
+        onResumeScan={handleResumeScan}
+        onStopScan={handleStopScan}
         scrolled={scrolled}
       />
 
@@ -857,6 +874,10 @@ export const App: React.FC = () => {
           onOpenTelegram={() => setShowTelegramModal(true)}
           onRescan={handleRescan}
           onClearAndRescan={handleClearAndRescan}
+          scanProgress={scanProgress}
+          onPauseScan={handlePauseScan}
+          onResumeScan={handleResumeScan}
+          onStopScan={handleStopScan}
         />
       )}
 
@@ -924,37 +945,6 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {scanProgress && (
-        <div className="scan-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-            <RefreshCw
-              size={15}
-              className={scanProgress.status !== 'done' ? 'spin' : ''}
-              color="#e50914"
-            />
-            <span style={{ fontSize: 13, fontWeight: 700 }}>
-              {scanProgress.status === 'done'
-                ? 'Library Updated'
-                : scanProgress.status === 'metadata'
-                ? 'Fetching Posters & Info'
-                : 'Scanning Media'}
-            </span>
-          </div>
-          <div
-            style={{
-              fontSize: 12,
-              color: '#b3b3b3',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              maxWidth: 280,
-            }}
-          >
-            {scanProgress.currentFile || scanProgress.message || 'Working...'}
-            {scanProgress.total > 0 ? ` (${scanProgress.processed}/${scanProgress.total})` : ''}
-          </div>
-        </div>
-      )}
     </div>
   );
 };

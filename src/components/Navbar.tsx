@@ -3,14 +3,17 @@ import {
   FolderPlus,
   Link as LinkIcon,
   Menu,
+  Pause,
+  Play,
   RefreshCw,
   Search,
   Settings,
+  Square,
   Tv,
   X,
 } from 'lucide-react';
 import { isElectron } from '../api';
-import { Profile } from '../types';
+import { Profile, ScanProgress } from '../types';
 
 export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'mylist' | 'streams' | 'stats';
 
@@ -27,6 +30,10 @@ interface NavbarProps {
   onOpenSettings: () => void;
   onRescan: () => void;
   isScanning: boolean;
+  scanProgress: ScanProgress | null;
+  onPauseScan: () => void;
+  onResumeScan: () => void;
+  onStopScan: () => void;
   scrolled: boolean;
 }
 
@@ -43,10 +50,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenSettings,
   onRescan,
   isScanning,
+  scanProgress,
+  onPauseScan,
+  onResumeScan,
+  onStopScan,
   scrolled,
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [scanMenuOpen, setScanMenuOpen] = useState(false);
 
   const tabs: Array<{ id: NavTab; label: string }> = [
     { id: 'home', label: 'Home' },
@@ -143,14 +155,111 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             )}
 
-            <button
-              className="icon-btn"
-              onClick={onRescan}
-              disabled={isScanning}
-              title="Rescan Library"
-            >
-              <RefreshCw size={15} className={isScanning ? 'spin' : ''} />
-            </button>
+            <div style={{ position: 'relative' }}>
+              <button
+                className="icon-btn"
+                onClick={() => {
+                  if (isScanning) {
+                    setScanMenuOpen((v) => !v);
+                  } else {
+                    onRescan();
+                  }
+                }}
+                title={isScanning ? 'Scan in progress — click to Pause or Stop' : 'Rescan Library'}
+              >
+                <RefreshCw
+                  size={15}
+                  className={isScanning && !scanProgress?.paused ? 'spin' : ''}
+                  color={isScanning ? '#e50914' : undefined}
+                />
+              </button>
+
+              {isScanning && scanMenuOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 10px)',
+                    right: 0,
+                    width: 280,
+                    background: '#181818',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    borderRadius: 10,
+                    padding: 14,
+                    boxShadow: '0 12px 32px rgba(0,0,0,0.75)',
+                    zIndex: 200,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>
+                      {scanProgress?.paused
+                        ? 'Scan Paused'
+                        : scanProgress?.status === 'metadata'
+                        ? 'Fetching Posters & Info'
+                        : 'Scanning Media'}
+                    </span>
+                    <button
+                      onClick={() => setScanMenuOpen(false)}
+                      style={{ background: 'none', border: 'none', color: '#999', cursor: 'pointer', padding: 2 }}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: '#b3b3b3',
+                      marginBottom: 12,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {scanProgress?.currentFile || scanProgress?.message || 'Working...'}
+                    {scanProgress && scanProgress.total > 0
+                      ? ` (${scanProgress.processed}/${scanProgress.total})`
+                      : ''}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    {scanProgress?.paused ? (
+                      <button
+                        className="icon-btn"
+                        style={{ flex: 1, justifyContent: 'center', padding: '7px 10px' }}
+                        onClick={onResumeScan}
+                      >
+                        <Play size={13} />
+                        <span>Resume</span>
+                      </button>
+                    ) : (
+                      <button
+                        className="icon-btn"
+                        style={{ flex: 1, justifyContent: 'center', padding: '7px 10px' }}
+                        onClick={onPauseScan}
+                      >
+                        <Pause size={13} />
+                        <span>Pause</span>
+                      </button>
+                    )}
+                    <button
+                      className="icon-btn"
+                      style={{
+                        flex: 1,
+                        justifyContent: 'center',
+                        padding: '7px 10px',
+                        borderColor: 'rgba(229,9,20,0.45)',
+                        color: '#ff6b72',
+                      }}
+                      onClick={() => {
+                        setScanMenuOpen(false);
+                        onStopScan();
+                      }}
+                    >
+                      <Square size={12} />
+                      <span>Stop</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <button className="icon-btn" onClick={onOpenSettings} title="Settings">
               <Settings size={15} />

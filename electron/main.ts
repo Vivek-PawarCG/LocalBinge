@@ -44,6 +44,14 @@ import {
   searchOnlineSubtitles,
 } from './metadata';
 import { refreshFolderWatchers, scanAllFolders } from './scanner';
+import {
+  isScanPaused,
+  isScanStopped,
+  pauseScan,
+  resetScanControl,
+  resumeScan,
+  stopScan,
+} from './scanControl';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
 import {
   getTelegramStatus,
@@ -64,9 +72,20 @@ let isQuitting = false;
 let mediaServerPort = 0;
 let closeMediaServer: (() => void) | null = null;
 
+let lastScanProgress: ScanProgress | null = null;
+
 function sendScanProgress(progress: ScanProgress) {
+  const enriched: ScanProgress = {
+    ...progress,
+    paused: progress.paused ?? isScanPaused(),
+  };
+  if (enriched.status === 'done') {
+    lastScanProgress = null;
+  } else {
+    lastScanProgress = enriched;
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('scan-progress', progress);
+    mainWindow.webContents.send('scan-progress', enriched);
   }
 }
 
@@ -167,9 +186,16 @@ app.whenReady().then(async () => {
   const runFullScan = async () => {
     if (isScanning) return;
     isScanning = true;
+    resetScanControl();
     try {
       await scanAllFolders(userDataDir, sendScanProgress);
-      await scanAllTelegramChannels(sendScanProgress);
+      if (!isScanStopped()) {
+        await scanAllTelegramChannels(sendScanProgress);
+      }
+      if (isScanStopped()) {
+        sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan stopped', paused: false });
+        return;
+      }
       // Notify UI that media items are ready immediately, then enrich posters in background
       sendScanProgress({ status: 'metadata', total: 1, processed: 0, message: 'Media ready — fetching posters...' });
       runMetadataEnrichmentInBackground('Scan complete');
@@ -426,8 +452,35 @@ app.whenReady().then(async () => {
   ipcMain.handle('tg-logout', () => logoutTelegram());
   ipcMain.handle('tg-get-channels', () => getTelegramChannels());
   ipcMain.handle('tg-list-dialogs', () => listJoinedTelegramDialogs());
+  ipcMain.handle('pause-scan', () => {
+    pauseScan();
+    if (lastScanProgress) {
+      sendScanProgress({ ...lastScanProgress, paused: true, message: 'Scan paused' });
+    }
+    return true;
+  });
+
+  ipcMain.handle('resume-scan', () => {
+    resumeScan();
+    if (lastScanProgress) {
+      sendScanProgress({ ...lastScanProgress, paused: false, message: 'Resuming scan...' });
+    }
+    return true;
+  });
+
+  ipcMain.handle('stop-scan', () => {
+    stopScan();
+    sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan stopped', paused: false });
+    return true;
+  });
+
   ipcMain.handle('tg-add-channel', async (_event, channel: string, category: FolderCategory) => {
+    resetScanControl();
     const res = await scanTelegramChannel(channel, category, sendScanProgress);
+    if (isScanStopped()) {
+      sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan stopped', paused: false });
+      return res;
+    }
     sendScanProgress({ status: 'metadata', total: 1, processed: 0, message: `Added ${res.added} videos — fetching posters...` });
     runMetadataEnrichmentInBackground(`Added ${res.added} videos from ${res.title}`);
     return res;
