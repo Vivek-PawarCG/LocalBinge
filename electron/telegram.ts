@@ -18,6 +18,33 @@ const bigInt = require('big-integer');
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.flv', '.wmv']);
 
+function isCombinedSeriesFile(fileName: string): boolean {
+  const norm = fileName.replace(/_/g, ' ');
+  if (/\b(combined|complete|pack|batch)\b/i.test(norm)) return true;
+  if (/S\d{1,2}\s*E\d{1,3}\s*[-–~]\s*E?\d{1,3}\b/i.test(norm)) return true;
+  if (/\bS\d{1,2}\s+\d{1,2}\s+\d{1,2}\b/i.test(norm)) return true;
+  if (/\bS\d{1,2}\b/i.test(norm) && !/S\d{1,2}\s*E\d{1,3}\b/i.test(norm)) return true;
+  return false;
+}
+
+function detectQualityBucket(fileName: string, height: number | null): number {
+  if (/2160p|4k/i.test(fileName)) return 2160;
+  if (/1080p/i.test(fileName)) return 1080;
+  if (/720p/i.test(fileName)) return 720;
+  if (/480p/i.test(fileName)) return 480;
+  if (/360p/i.test(fileName)) return 360;
+  if (height) {
+    if (height >= 2000) return 2160;
+    if (height >= 1000) return 1080;
+    if (height >= 700) return 720;
+    if (height >= 400) return 480;
+    if (height >= 300) return 360;
+  }
+  return 0;
+}
+
+const MOVIE_QUALITY_PRIORITY = [1080, 720, 2160, 480, 360, 0];
+
 let activeClient: TelegramClient | null = null;
 let pendingAuth: {
   client: TelegramClient;
@@ -215,8 +242,22 @@ export async function scanTelegramChannel(
     message: `Scanning Telegram: ${channelTitle}...`,
   });
 
-  let added = 0;
   let scannedMsgs = 0;
+
+  interface TgCandidate {
+    msgId: number;
+    fileName: string;
+    parsed: ReturnType<typeof parseMediaPath>;
+    quality: number;
+    duration: number;
+    width: number | null;
+    height: number | null;
+    videoCodec: string;
+    audioCodec: string;
+  }
+
+  const episodeByKey = new Map<string, TgCandidate>();
+  const movieByKey = new Map<string, Map<number, TgCandidate>>();
 
   for await (const msg of client.iterMessages(entity, { limit: 1500 })) {
     scannedMsgs += 1;
@@ -252,15 +293,10 @@ export async function scanTelegramChannel(
     const fakeRoot = channelTitle;
     const fakePath = path.join(fakeRoot, fileName);
     const parsed = parseMediaPath(fakePath, fakeRoot, category);
+    const quality = detectQualityBucket(fileName, height);
 
-    let seriesId: number | null = null;
-    if (parsed.mediaType === 'episode' && parsed.seriesTitle && parsed.cleanSeriesTitle) {
-      const series = upsertSeries({
-        title: parsed.seriesTitle,
-        cleanTitle: parsed.cleanSeriesTitle,
-        category: parsed.category === 'anime' ? 'anime' : 'series',
-      });
-      seriesId = series.id;
+    if (!height && quality > 0) {
+      height = quality;
     }
 
     const detectedVideoCodec = /x265|hevc|h\.?265/i.test(fileName) ? 'hevc' : 'h264';
@@ -269,44 +305,98 @@ export async function scanTelegramChannel(
       : /\bac3\b|\bdts\b/i.test(fileName)
       ? 'ac3'
       : 'aac';
-    if (!height) {
-      if (/2160p|4k/i.test(fileName)) height = 2160;
-      else if (/1080p/i.test(fileName)) height = 1080;
-      else if (/720p/i.test(fileName)) height = 720;
-      else if (/480p/i.test(fileName)) height = 480;
-    }
 
-    const tgUri = `tg://${normalized}/${msg.id}`;
-    upsertMediaItem({
-      series_id: seriesId,
-      folder_id: null,
-      title: parsed.episodeTitle,
-      file_path: tgUri,
-      stream_url: tgUri,
-      media_type: parsed.mediaType,
-      category: parsed.category,
-      season_number: parsed.seasonNumber,
-      episode_number: parsed.episodeNumber,
+    const candidate: TgCandidate = {
+      msgId: msg.id,
+      fileName,
+      parsed,
+      quality,
       duration,
-      video_codec: detectedVideoCodec,
-      audio_codec: detectedAudioCodec,
       width,
       height,
-      thumbnail_path: null,
-      year: parsed.year,
-      subtitles_json: '[]',
-    });
+      videoCodec: detectedVideoCodec,
+      audioCodec: detectedAudioCodec,
+    };
 
-    added += 1;
-    if (added % 5 === 0) {
+    if (parsed.mediaType === 'episode') {
+      // Eliminate combined/season-pack series files and strictly keep 720p only
+      if (isCombinedSeriesFile(fileName)) continue;
+      if (quality !== 720) continue;
+
+      const epKey = `${parsed.cleanSeriesTitle || parsed.seriesTitle || 'series'}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
+      if (!episodeByKey.has(epKey)) {
+        episodeByKey.set(epKey, candidate);
+      }
+    } else {
+      const movieKey = `${parsed.episodeTitle.toLowerCase().trim()}::${parsed.year ?? ''}`;
+      let qualityMap = movieByKey.get(movieKey);
+      if (!qualityMap) {
+        qualityMap = new Map<number, TgCandidate>();
+        movieByKey.set(movieKey, qualityMap);
+      }
+      if (!qualityMap.has(quality)) {
+        qualityMap.set(quality, candidate);
+      }
+    }
+
+    if (scannedMsgs % 50 === 0) {
       onProgress?.({
         status: 'probing',
         total: 0,
-        processed: added,
+        processed: episodeByKey.size + movieByKey.size,
         currentFile: fileName,
-        message: `Found ${added} videos in ${channelTitle} (checked ${scannedMsgs} msgs)...`,
+        message: `Scanning ${channelTitle} (checked ${scannedMsgs} msgs)...`,
       });
     }
+  }
+
+  const selected: TgCandidate[] = [...episodeByKey.values()];
+  for (const qualityMap of movieByKey.values()) {
+    const sorted = [...qualityMap.entries()]
+      .sort((a, b) => {
+        const idxA = MOVIE_QUALITY_PRIORITY.indexOf(a[0]);
+        const idxB = MOVIE_QUALITY_PRIORITY.indexOf(b[0]);
+        return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
+      })
+      .slice(0, 2);
+    for (const [, cand] of sorted) {
+      selected.push(cand);
+    }
+  }
+
+  let added = 0;
+  for (const item of selected) {
+    let seriesId: number | null = null;
+    if (item.parsed.mediaType === 'episode' && item.parsed.seriesTitle && item.parsed.cleanSeriesTitle) {
+      const series = upsertSeries({
+        title: item.parsed.seriesTitle,
+        cleanTitle: item.parsed.cleanSeriesTitle,
+        category: item.parsed.category === 'anime' ? 'anime' : 'series',
+      });
+      seriesId = series.id;
+    }
+
+    const tgUri = `tg://${normalized}/${item.msgId}`;
+    upsertMediaItem({
+      series_id: seriesId,
+      folder_id: null,
+      title: item.parsed.episodeTitle,
+      file_path: tgUri,
+      stream_url: tgUri,
+      media_type: item.parsed.mediaType,
+      category: item.parsed.category,
+      season_number: item.parsed.seasonNumber,
+      episode_number: item.parsed.episodeNumber,
+      duration: item.duration,
+      video_codec: item.videoCodec,
+      audio_codec: item.audioCodec,
+      width: item.width,
+      height: item.height,
+      thumbnail_path: null,
+      year: item.parsed.year,
+      subtitles_json: '[]',
+    });
+    added += 1;
   }
 
   return { added, title: channelTitle };
