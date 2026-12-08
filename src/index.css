@@ -482,11 +482,11 @@ select {
   top: 16px;
   height: 138px;
   width: 44px;
-  background: rgba(20, 20, 20, 0.65);
+  background: rgba(20, 20, 20, 0.75);
   border: none;
   color: white;
   cursor: pointer;
-  z-index: 15;
+  z-index: 45;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -499,7 +499,66 @@ select {
 }
 
 .row-arrow:hover {
-  background: rgba(20, 20, 20, 0.92);
+  background: rgba(20, 20, 20, 0.95);
+}
+
+/* Prevent underlying media cards from popping up while hovering scroll arrows */
+.row-scroller-wrap:has(.row-arrow:hover) .media-card:hover {
+  transform: none;
+  z-index: 1;
+  box-shadow: none;
+}
+
+.row-scroller-wrap:has(.row-arrow:hover) .media-card:hover .card-hover-drawer {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.row-see-more-btn {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #e5e5e5;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.row-see-more-btn:hover {
+  background: rgba(229, 9, 20, 0.18);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.see-more-card {
+  flex: 0 0 180px;
+  height: 138px;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e5e5e5;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.see-more-card:hover {
+  background: rgba(229, 9, 20, 0.15);
+  border-color: var(--accent);
+  color: #fff;
+  transform: scale(1.03);
 }
 
 .row-arrow.left {

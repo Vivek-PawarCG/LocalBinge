@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderPlus, Link as LinkIcon, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, FolderPlus, Link as LinkIcon, RefreshCw } from 'lucide-react';
 import { api, isElectron } from './api';
 import { FixMatchModal } from './components/FixMatchModal';
 import { HeroBanner } from './components/HeroBanner';
@@ -50,6 +50,9 @@ export const App: React.FC = () => {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [selectedGenre, setSelectedGenre] = useState<string | null>(null);
+  const [gridVisibleCount, setGridVisibleCount] = useState<number>(36);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [scrolled, setScrolled] = useState<boolean>(false);
 
@@ -416,11 +419,39 @@ export const App: React.FC = () => {
 
   const isScanning = Boolean(scanProgress && scanProgress.status !== 'done');
 
+  const HOME_ROW_LIMIT = 18;
+  const GRID_PAGE_SIZE = 36;
+
+  useEffect(() => {
+    setGridVisibleCount(GRID_PAGE_SIZE);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeTab, selectedGenre, searchQuery]);
+
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setGridVisibleCount((prev) => prev + GRID_PAGE_SIZE);
+        }
+      },
+      { rootMargin: '320px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeTab, selectedGenre, searchQuery, gridVisibleCount]);
+
+  const handleOpenCategoryTab = (tab: NavTab) => {
+    setSelectedGenre(null);
+    setActiveTab(tab);
+  };
+
   return (
     <div>
       <Navbar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleOpenCategoryTab}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         activeProfile={activeProfile}
@@ -537,6 +568,51 @@ export const App: React.FC = () => {
           seriesCount={library.series.length}
           onPlayMedia={(item) => handlePlayMedia(item)}
         />
+      ) : activeTab === 'home' && selectedGenre ? (
+        <div className="search-page">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 20 }}>
+            <button
+              className="icon-btn"
+              onClick={() => setSelectedGenre(null)}
+              style={{ padding: '7px 14px' }}
+            >
+              <ArrowLeft size={15} />
+              <span>Back</span>
+            </button>
+            <h1 style={{ fontSize: 26, fontWeight: 800 }}>{selectedGenre}</h1>
+            <span style={{ fontSize: 13, color: '#b3b3b3' }}>
+              {(genreRows.find(([g]) => g === selectedGenre)?.[1] || []).length} titles
+            </span>
+          </div>
+          <div className="media-grid" style={{ padding: 0 }}>
+            {(genreRows.find(([g]) => g === selectedGenre)?.[1] || [])
+              .slice(0, gridVisibleCount)
+              .map((entry) =>
+                entry.kind === 'series' ? (
+                  <MediaCard
+                    key={`gp-${selectedGenre}-s-${entry.item.id}`}
+                    series={entry.item}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('series', entry.item.id)}
+                    onClick={() => handleOpenSeries(entry.item.id)}
+                    onPlayDirect={() => handlePlaySeries(entry.item.id)}
+                    onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
+                    onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
+                  />
+                ) : (
+                  <MediaCard
+                    key={`gp-${selectedGenre}-m-${entry.item.id}`}
+                    media={entry.item}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('media', entry.item.id)}
+                    onClick={() => handlePlayMedia(entry.item)}
+                    onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                  />
+                )
+              )}
+          </div>
+          <div ref={loadMoreRef} style={{ height: 40 }} />
+        </div>
       ) : activeTab === 'home' ? (
         <>
           <HeroBanner
@@ -581,8 +657,12 @@ export const App: React.FC = () => {
             )}
 
             {myListItems.length > 0 && (
-              <MediaRow title="My List" count={myListItems.length}>
-                {myListItems.map((entry) =>
+              <MediaRow
+                title="My List"
+                count={myListItems.length}
+                onSeeMore={() => handleOpenCategoryTab('mylist')}
+              >
+                {myListItems.slice(0, HOME_ROW_LIMIT).map((entry) =>
                   entry.kind === 'series' ? (
                     <MediaCard
                       key={`ml-s-${entry.item.id}`}
@@ -609,8 +689,12 @@ export const App: React.FC = () => {
             )}
 
             {animeSeries.length > 0 && (
-              <MediaRow title="Anime" count={animeSeries.length}>
-                {animeSeries.map((s) => (
+              <MediaRow
+                title="Anime"
+                count={animeSeries.length}
+                onSeeMore={() => handleOpenCategoryTab('anime')}
+              >
+                {animeSeries.slice(0, HOME_ROW_LIMIT).map((s) => (
                   <MediaCard
                     key={s.id}
                     series={s}
@@ -638,8 +722,12 @@ export const App: React.FC = () => {
             )}
 
             {tvSeries.length > 0 && (
-              <MediaRow title="TV Series" count={tvSeries.length}>
-                {tvSeries.map((s) => (
+              <MediaRow
+                title="TV Series"
+                count={tvSeries.length}
+                onSeeMore={() => handleOpenCategoryTab('series')}
+              >
+                {tvSeries.slice(0, HOME_ROW_LIMIT).map((s) => (
                   <MediaCard
                     key={s.id}
                     series={s}
@@ -654,7 +742,7 @@ export const App: React.FC = () => {
                         targetType: 'series',
                         targetId: s.id,
                         initialTitle: s.title,
-                        kind: 'anime',
+                        kind: 'series',
                         initialBackdrop: s.backdrop_url,
                         initialPoster: s.poster_url,
                         initialLogo: s.logo_url,
@@ -667,8 +755,12 @@ export const App: React.FC = () => {
             )}
 
             {filteredMovies.length > 0 && (
-              <MediaRow title="Movies" count={filteredMovies.length}>
-                {filteredMovies.map((m) => (
+              <MediaRow
+                title="Movies"
+                count={filteredMovies.length}
+                onSeeMore={() => handleOpenCategoryTab('movies')}
+              >
+                {filteredMovies.slice(0, HOME_ROW_LIMIT).map((m) => (
                   <MediaCard
                     key={m.id}
                     media={m}
@@ -694,8 +786,13 @@ export const App: React.FC = () => {
             )}
 
             {genreRows.map(([genre, entries]) => (
-              <MediaRow key={genre} title={genre} count={entries.length}>
-                {entries.map((entry) =>
+              <MediaRow
+                key={genre}
+                title={genre}
+                count={entries.length}
+                onSeeMore={() => setSelectedGenre(genre)}
+              >
+                {entries.slice(0, HOME_ROW_LIMIT).map((entry) =>
                   entry.kind === 'series' ? (
                     <MediaCard
                       key={`g-${genre}-s-${entry.item.id}`}
@@ -722,8 +819,12 @@ export const App: React.FC = () => {
             ))}
 
             {filteredStreams.length > 0 && (
-              <MediaRow title="Stream URLs" count={filteredStreams.length}>
-                {filteredStreams.map((st) => (
+              <MediaRow
+                title="Stream URLs"
+                count={filteredStreams.length}
+                onSeeMore={() => handleOpenCategoryTab('streams')}
+              >
+                {filteredStreams.slice(0, HOME_ROW_LIMIT).map((st) => (
                   <MediaCard
                     key={st.id}
                     media={st}
@@ -740,84 +841,87 @@ export const App: React.FC = () => {
           </main>
         </>
       ) : (
-        <div className="media-grid">
-          {activeTab === 'series' &&
-            tvSeries.map((s) => (
-              <MediaCard
-                key={s.id}
-                series={s}
-                serverPort={serverPort}
-                inMyList={isInMyList('series', s.id)}
-                onClick={() => handleOpenSeries(s.id)}
-                onPlayDirect={() => handlePlaySeries(s.id)}
-                onOpenEpisodes={() => handleOpenSeries(s.id)}
-                onToggleMyList={() => handleToggleMyList('series', s.id)}
-                onDelete={() => handleDeleteSeries(s.id, s.title)}
-              />
-            ))}
-          {activeTab === 'anime' &&
-            animeSeries.map((s) => (
-              <MediaCard
-                key={s.id}
-                series={s}
-                serverPort={serverPort}
-                inMyList={isInMyList('series', s.id)}
-                onClick={() => handleOpenSeries(s.id)}
-                onPlayDirect={() => handlePlaySeries(s.id)}
-                onOpenEpisodes={() => handleOpenSeries(s.id)}
-                onToggleMyList={() => handleToggleMyList('series', s.id)}
-                onDelete={() => handleDeleteSeries(s.id, s.title)}
-              />
-            ))}
-          {activeTab === 'movies' &&
-            filteredMovies.map((m) => (
-              <MediaCard
-                key={m.id}
-                media={m}
-                serverPort={serverPort}
-                inMyList={isInMyList('media', m.id)}
-                onClick={() => handlePlayMedia(m)}
-                onToggleMyList={() => handleToggleMyList('media', m.id)}
-                onDelete={() => handleDeleteMedia(m.id, m.title)}
-              />
-            ))}
-          {activeTab === 'mylist' &&
-            myListItems.map((entry) =>
-              entry.kind === 'series' ? (
+        <>
+          <div className="media-grid">
+            {activeTab === 'series' &&
+              tvSeries.slice(0, gridVisibleCount).map((s) => (
                 <MediaCard
-                  key={`tab-ml-s-${entry.item.id}`}
-                  series={entry.item}
+                  key={s.id}
+                  series={s}
                   serverPort={serverPort}
-                  inMyList
-                  onClick={() => handleOpenSeries(entry.item.id)}
-                  onPlayDirect={() => handlePlaySeries(entry.item.id)}
-                  onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
-                  onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
+                  inMyList={isInMyList('series', s.id)}
+                  onClick={() => handleOpenSeries(s.id)}
+                  onPlayDirect={() => handlePlaySeries(s.id)}
+                  onOpenEpisodes={() => handleOpenSeries(s.id)}
+                  onToggleMyList={() => handleToggleMyList('series', s.id)}
+                  onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
-              ) : (
+              ))}
+            {activeTab === 'anime' &&
+              animeSeries.slice(0, gridVisibleCount).map((s) => (
                 <MediaCard
-                  key={`tab-ml-m-${entry.item.id}`}
-                  media={entry.item}
+                  key={s.id}
+                  series={s}
                   serverPort={serverPort}
-                  inMyList
-                  onClick={() => handlePlayMedia(entry.item)}
-                  onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                  inMyList={isInMyList('series', s.id)}
+                  onClick={() => handleOpenSeries(s.id)}
+                  onPlayDirect={() => handlePlaySeries(s.id)}
+                  onOpenEpisodes={() => handleOpenSeries(s.id)}
+                  onToggleMyList={() => handleToggleMyList('series', s.id)}
+                  onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
-              )
-            )}
-          {activeTab === 'streams' &&
-            filteredStreams.map((st) => (
-              <MediaCard
-                key={st.id}
-                media={st}
-                serverPort={serverPort}
-                inMyList={isInMyList('media', st.id)}
-                onClick={() => handlePlayMedia(st)}
-                onToggleMyList={() => handleToggleMyList('media', st.id)}
-                onDelete={() => handleDeleteMedia(st.id, st.title)}
-              />
-            ))}
-        </div>
+              ))}
+            {activeTab === 'movies' &&
+              filteredMovies.slice(0, gridVisibleCount).map((m) => (
+                <MediaCard
+                  key={m.id}
+                  media={m}
+                  serverPort={serverPort}
+                  inMyList={isInMyList('media', m.id)}
+                  onClick={() => handlePlayMedia(m)}
+                  onToggleMyList={() => handleToggleMyList('media', m.id)}
+                  onDelete={() => handleDeleteMedia(m.id, m.title)}
+                />
+              ))}
+            {activeTab === 'mylist' &&
+              myListItems.slice(0, gridVisibleCount).map((entry) =>
+                entry.kind === 'series' ? (
+                  <MediaCard
+                    key={`tab-ml-s-${entry.item.id}`}
+                    series={entry.item}
+                    serverPort={serverPort}
+                    inMyList
+                    onClick={() => handleOpenSeries(entry.item.id)}
+                    onPlayDirect={() => handlePlaySeries(entry.item.id)}
+                    onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
+                    onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
+                  />
+                ) : (
+                  <MediaCard
+                    key={`tab-ml-m-${entry.item.id}`}
+                    media={entry.item}
+                    serverPort={serverPort}
+                    inMyList
+                    onClick={() => handlePlayMedia(entry.item)}
+                    onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                  />
+                )
+              )}
+            {activeTab === 'streams' &&
+              filteredStreams.slice(0, gridVisibleCount).map((st) => (
+                <MediaCard
+                  key={st.id}
+                  media={st}
+                  serverPort={serverPort}
+                  inMyList={isInMyList('media', st.id)}
+                  onClick={() => handlePlayMedia(st)}
+                  onToggleMyList={() => handleToggleMyList('media', st.id)}
+                  onDelete={() => handleDeleteMedia(st.id, st.title)}
+                />
+              ))}
+          </div>
+          <div ref={loadMoreRef} style={{ height: 40 }} />
+        </>
       )}
 
       {selectedSeries && (
