@@ -383,18 +383,47 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     [duration, transcoded]
   );
 
-  const toggleFullscreen = useCallback(() => {
+  const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
+    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (!el) return;
     if (!document.fullscreenElement) {
-      el.requestFullscreen().catch(() => {});
+      try {
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+          await (
+            screen.orientation as unknown as { lock?: (o: string) => Promise<void> }
+          )?.lock?.('landscape')?.catch(() => {});
+        } else if (video?.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+        }
+      } catch {
+        if (video?.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+        }
+      }
     } else {
-      document.exitFullscreen().catch(() => {});
+      try {
+        (screen.orientation as unknown as { unlock?: () => void })?.unlock?.();
+        await document.exitFullscreen();
+      } catch {
+        // Ignore
+      }
     }
   }, []);
 
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFs = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
+        try {
+          (screen.orientation as unknown as { unlock?: () => void })?.unlock?.();
+        } catch {
+          // Ignore
+        }
+      }
+    };
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
