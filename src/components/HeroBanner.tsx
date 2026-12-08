@@ -29,6 +29,10 @@ function shuffleArray<T>(arr: T[]): T[] {
   return copy;
 }
 
+// Keep hero selection constant per app launch (survives tab switches and background poster refreshes)
+let sessionHeroKeys: Array<{ kind: 'series' | 'movie'; id: number }> | null = null;
+let sessionContinueId: number | null = null;
+
 export const HeroBanner: React.FC<HeroBannerProps> = ({
   continueWatching,
   series,
@@ -42,16 +46,46 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 }) => {
   const origin = getMediaOrigin(serverPort);
   const slides = useMemo<HeroSlide[]>(() => {
-    const pool: HeroSlide[] = [
-      ...series.map((s): HeroSlide => ({ kind: 'series', item: s })),
-      ...movies.map((m): HeroSlide => ({ kind: 'movie', item: m })),
-    ];
-    const shuffled = shuffleArray(pool).slice(0, 6);
-    if (continueWatching.length > 0) {
-      // Put the most recent continue-watching item first, followed by random shows/movies
-      return [{ kind: 'continue' as const, item: continueWatching[0] }, ...shuffled].slice(0, 7);
+    const seriesById = new Map(series.map((s) => [s.id, s]));
+    const moviesById = new Map(movies.map((m) => [m.id, m]));
+
+    if (series.length === 0 && movies.length === 0 && continueWatching.length === 0) {
+      sessionHeroKeys = null;
+      sessionContinueId = null;
+      return [];
     }
-    return shuffled;
+
+    if (!sessionHeroKeys || sessionHeroKeys.length === 0) {
+      const pool: Array<{ kind: 'series' | 'movie'; id: number }> = [
+        ...series.map((s) => ({ kind: 'series' as const, id: s.id })),
+        ...movies.map((m) => ({ kind: 'movie' as const, id: m.id })),
+      ];
+      if (pool.length > 0) {
+        sessionHeroKeys = shuffleArray(pool).slice(0, 6);
+      }
+    }
+
+    if (sessionContinueId === null && continueWatching.length > 0) {
+      sessionContinueId = continueWatching[0].id;
+    }
+
+    const resolved: HeroSlide[] = [];
+    if (sessionContinueId !== null) {
+      const cw = continueWatching.find((c) => c.id === sessionContinueId);
+      if (cw) resolved.push({ kind: 'continue', item: cw });
+    }
+
+    for (const key of sessionHeroKeys || []) {
+      if (key.kind === 'series') {
+        const s = seriesById.get(key.id);
+        if (s) resolved.push({ kind: 'series', item: s });
+      } else {
+        const m = moviesById.get(key.id);
+        if (m) resolved.push({ kind: 'movie', item: m });
+      }
+    }
+
+    return resolved.slice(0, 7);
   }, [continueWatching, series, movies]);
 
   const [activeIndex, setActiveIndex] = useState(0);
