@@ -1305,6 +1305,227 @@ select {
   box-shadow: 0 16px 38px rgba(0, 0, 0, 0.85);
 }
 
+/* Mobile & Tablet Responsive Layout */
+@media (max-width: 768px) {
+  .navbar {
+    height: auto;
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: rgba(14, 14, 14, 0.95);
+  }
+
+  .navbar-left {
+    width: 100%;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .brand-logo {
+    font-size: 20px;
+  }
+
+  .nav-links {
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .nav-links::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-link {
+    flex-shrink: 0;
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+
+  .navbar-right {
+    width: 100%;
+    gap: 6px;
+    justify-content: space-between;
+  }
+
+  .search-box {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 10px;
+  }
+
+  .search-box input {
+    width: 100%;
+    font-size: 13px;
+  }
+
+  .icon-btn {
+    padding: 6px 9px;
+  }
+
+  .hero {
+    margin: 126px 14px 18px;
+    height: 52vh;
+    min-height: 340px;
+    max-height: 440px;
+    padding: 0 16px 24px;
+    border-radius: 12px;
+  }
+
+  .hero-title {
+    font-size: 26px;
+  }
+
+  .hero-overview {
+    font-size: 13px;
+    -webkit-line-clamp: 2;
+    margin-bottom: 14px;
+  }
+
+  .hero-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .btn-play,
+  .btn-secondary {
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+
+  .hero-arrow {
+    display: none;
+  }
+
+  .hero-dots {
+    bottom: 12px;
+    right: 16px;
+  }
+
+  .row-header {
+    padding: 0 14px;
+  }
+
+  .row-title {
+    font-size: 16px;
+  }
+
+  .row-scroller {
+    padding: 8px 14px 16px;
+    margin-bottom: 0;
+    gap: 10px;
+  }
+
+  .row-arrow {
+    display: none;
+  }
+
+  .media-row {
+    margin-bottom: 16px;
+  }
+
+  .media-card {
+    width: 168px;
+  }
+
+  .media-card:hover {
+    transform: none;
+    box-shadow: none;
+    border-radius: 5px;
+  }
+
+  .card-hover-drawer {
+    display: none;
+  }
+
+  .card-remove-btn {
+    opacity: 0.9;
+  }
+
+  .media-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+    padding: 134px 14px 40px;
+  }
+
+  .search-page {
+    padding: 134px 14px 40px;
+  }
+
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .series-hero {
+    height: 230px;
+    padding: 18px 16px;
+  }
+
+  .series-body {
+    padding: 12px 16px 24px;
+  }
+
+  .episode-row {
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .episode-thumb {
+    width: 110px;
+  }
+
+  .profile-gate-logo {
+    position: static;
+    margin-bottom: 18px;
+  }
+
+  .profile-grid {
+    gap: 18px;
+  }
+
+  .profile-tile,
+  .profile-avatar {
+    width: 104px;
+  }
+
+  .profile-avatar {
+    height: 104px;
+    font-size: 40px;
+  }
+
+  .player-top-bar {
+    padding: 12px 14px;
+  }
+
+  .player-bottom-bar {
+    padding: 14px 14px 16px;
+  }
+
+  .controls-left,
+  .controls-right {
+    gap: 6px;
+  }
+
+  .controls-left input[type='range'] {
+    display: none;
+  }
+
+  .player-skip-intro {
+    right: 14px;
+    bottom: 92px;
+    padding: 8px 14px;
+    font-size: 12.5px;
+  }
+
+  .player-up-next {
+    left: 14px;
+    right: 14px;
+    width: auto;
+    bottom: 92px;
+  }
+}
+
 /* Empty State */
 .empty-state {
   min-height: 75vh;
