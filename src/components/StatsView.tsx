@@ -7,10 +7,18 @@ import { MediaCard } from './MediaCard';
 interface StatsViewProps {
   profile: Profile;
   serverPort: number;
+  moviesCount: number;
+  seriesCount: number;
   onPlayMedia: (item: MediaItem) => void;
 }
 
-export const StatsView: React.FC<StatsViewProps> = ({ profile, serverPort, onPlayMedia }) => {
+export const StatsView: React.FC<StatsViewProps> = ({
+  profile,
+  serverPort,
+  moviesCount,
+  seriesCount,
+  onPlayMedia,
+}) => {
   const [stats, setStats] = useState<WatchStats | null>(null);
 
   useEffect(() => {
@@ -46,6 +54,16 @@ export const StatsView: React.FC<StatsViewProps> = ({ profile, serverPort, onPla
       </div>
 
       <div className="stats-grid">
+        <div className="stat-card">
+          <Film size={22} color="#46d369" />
+          <div className="stat-value">{moviesCount}</div>
+          <div className="stat-label">Movies Available</div>
+        </div>
+        <div className="stat-card">
+          <Tv size={22} color="#46d369" />
+          <div className="stat-value">{seriesCount}</div>
+          <div className="stat-label">Series Available</div>
+        </div>
         <div className="stat-card">
           <Clock size={22} color="#e50914" />
           <div className="stat-value">{hours}h</div>

@@ -214,6 +214,7 @@ declare global {
       pauseScan: () => Promise<boolean>;
       resumeScan: () => Promise<boolean>;
       stopScan: () => Promise<boolean>;
+      fetchAllPosters: () => Promise<boolean>;
       getSeriesDetails: (
         seriesId: number,
         profileId?: number

@@ -132,6 +132,11 @@ export const api = {
     return false;
   },
 
+  fetchAllPosters: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.fetchAllPosters();
+    return false;
+  },
+
   getSeriesDetails: async (
     seriesId: number,
     profileId: number

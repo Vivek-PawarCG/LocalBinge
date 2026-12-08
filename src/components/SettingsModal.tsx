@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderPlus, Link as LinkIcon, Pause, Play, RefreshCw, RotateCcw, Save, Send, Square, Tv, X } from 'lucide-react';
+import { FolderPlus, Image as ImageIcon, Link as LinkIcon, Pause, Play, RefreshCw, RotateCcw, Save, Send, Square, Tv, X } from 'lucide-react';
 import { isElectron } from '../api';
 import { AppSettings, ScanProgress } from '../types';
 
@@ -13,6 +13,7 @@ interface SettingsModalProps {
   onOpenTelegram: () => void;
   onRescan: () => void;
   onClearAndRescan: () => void;
+  onFetchAllPosters: () => void;
   scanProgress: ScanProgress | null;
   onPauseScan: () => void;
   onResumeScan: () => void;
@@ -29,6 +30,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenTelegram,
   onRescan,
   onClearAndRescan,
+  onFetchAllPosters,
   scanProgress,
   onPauseScan,
   onResumeScan,
@@ -136,18 +138,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>Rescan Library</span>
           </button>
           {isElectron() && (
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ justifyContent: 'center', padding: '10px 12px', gridColumn: '1 / -1' }}
-              onClick={() => {
-                onClose();
-                onClearAndRescan();
-              }}
-            >
-              <RotateCcw size={15} color="#ff6b72" />
-              <span>Clear &amp; Re-Fetch All Metadata</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ justifyContent: 'center', padding: '10px 12px', gridColumn: '1 / -1' }}
+                onClick={() => {
+                  onClose();
+                  onFetchAllPosters();
+                }}
+              >
+                <ImageIcon size={15} color="#46d369" />
+                <span>Fetch / Update All Posters</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ justifyContent: 'center', padding: '10px 12px', gridColumn: '1 / -1' }}
+                onClick={() => {
+                  onClose();
+                  onClearAndRescan();
+                }}
+              >
+                <RotateCcw size={15} color="#ff6b72" />
+                <span>Clear &amp; Re-Fetch All Metadata</span>
+              </button>
+            </>
           )}
         </div>
 

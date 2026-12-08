@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('bingeflix', {
   pauseScan: () => ipcRenderer.invoke('pause-scan'),
   resumeScan: () => ipcRenderer.invoke('resume-scan'),
   stopScan: () => ipcRenderer.invoke('stop-scan'),
+  fetchAllPosters: () => ipcRenderer.invoke('fetch-all-posters'),
   getSeriesDetails: (seriesId: number, profileId = 1) =>
     ipcRenderer.invoke('get-series-details', seriesId, profileId),
   getMediaById: (mediaId: number, profileId = 1) =>

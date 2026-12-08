@@ -228,6 +228,18 @@ export const App: React.FC = () => {
     if (activeProfile) await loadLibrary(activeProfile.id);
   };
 
+  const handleFetchAllPosters = async () => {
+    if (!activeProfile) return;
+    setScanProgress({
+      status: 'metadata',
+      total: 0,
+      processed: 0,
+      message: 'Updating posters & info for all media...',
+      paused: false,
+    });
+    await api.fetchAllPosters();
+  };
+
   const handleClearAndRescan = () => {
     if (!activeProfile) return;
     setConfirmModal({
@@ -521,6 +533,8 @@ export const App: React.FC = () => {
         <StatsView
           profile={activeProfile}
           serverPort={serverPort}
+          moviesCount={library.movies.length}
+          seriesCount={library.series.length}
           onPlayMedia={(item) => handlePlayMedia(item)}
         />
       ) : activeTab === 'home' ? (
@@ -874,6 +888,7 @@ export const App: React.FC = () => {
           onOpenTelegram={() => setShowTelegramModal(true)}
           onRescan={handleRescan}
           onClearAndRescan={handleClearAndRescan}
+          onFetchAllPosters={handleFetchAllPosters}
           scanProgress={scanProgress}
           onPauseScan={handlePauseScan}
           onResumeScan={handleResumeScan}

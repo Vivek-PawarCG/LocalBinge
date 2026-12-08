@@ -339,7 +339,8 @@ async function runWithConcurrency<T>(
 let isEnrichingMetadata = false;
 
 export async function enrichLibraryMetadata(
-  onProgress?: (progress: ScanProgress) => void
+  onProgress?: (progress: ScanProgress) => void,
+  forceAll = false
 ): Promise<void> {
   if (isEnrichingMetadata) return;
   const settings = getSettings();
@@ -347,18 +348,23 @@ export async function enrichLibraryMetadata(
 
   isEnrichingMetadata = true;
   try {
-    const seriesList = getAllSeries().filter(
-      (s) =>
-        !s.backdrop_url ||
-        !s.poster_url ||
-        (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
-    );
-    const moviesList = [
-      ...getMovies().filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
-      ...getStreams().filter(
-        (s) => (!s.backdrop_url || !s.poster_url || !s.genres) && s.title !== 'Untitled Stream'
-      ),
-    ];
+    const allSeries = getAllSeries();
+    const seriesList = forceAll
+      ? allSeries
+      : allSeries.filter(
+          (s) =>
+            !s.backdrop_url ||
+            !s.poster_url ||
+            (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
+        );
+    const allMovies = getMovies();
+    const allStreams = getStreams().filter((s) => s.title !== 'Untitled Stream');
+    const moviesList = forceAll
+      ? [...allMovies, ...allStreams]
+      : [
+          ...allMovies.filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
+          ...allStreams.filter((s) => !s.backdrop_url || !s.poster_url || !s.genres),
+        ];
     const total = seriesList.length + moviesList.length;
     if (total === 0) return;
 

@@ -175,8 +175,8 @@ app.whenReady().then(async () => {
   await initDatabase(userDataDir);
 
   let isScanning = false;
-  const runMetadataEnrichmentInBackground = (doneMessage = 'Scan complete') => {
-    void enrichLibraryMetadata(sendScanProgress)
+  const runMetadataEnrichmentInBackground = (doneMessage = 'Scan complete', forceAll = false) => {
+    void enrichLibraryMetadata(sendScanProgress, forceAll)
       .catch(() => {})
       .finally(() => {
         sendScanProgress({ status: 'done', total: 1, processed: 1, message: doneMessage });
@@ -216,9 +216,6 @@ app.whenReady().then(async () => {
   refreshFolderWatchers(() => {
     runFullScan();
   });
-
-  // Fill in any missing backdrops/posters in background on startup
-  enrichLibraryMetadata(sendScanProgress).catch(() => {});
 
   ipcMain.handle('get-server-port', () => mediaServerPort);
 
@@ -471,6 +468,19 @@ app.whenReady().then(async () => {
   ipcMain.handle('stop-scan', () => {
     stopScan();
     sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan stopped', paused: false });
+    return true;
+  });
+
+  ipcMain.handle('fetch-all-posters', () => {
+    resetScanControl();
+    sendScanProgress({
+      status: 'metadata',
+      total: 0,
+      processed: 0,
+      message: 'Updating posters & info for all media...',
+      paused: false,
+    });
+    runMetadataEnrichmentInBackground('Posters updated', true);
     return true;
   });
 
