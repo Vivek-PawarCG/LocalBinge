@@ -26,6 +26,17 @@ jobs:
       - name: Build renderer & Electron
         run: npm run build
 
+      - name: Download FFmpeg & FFprobe binaries for Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp" -Force
+          $binDir = Get-ChildItem -Path "ffmpeg_tmp" -Directory | Select-Object -First 1
+          Copy-Item "$($binDir.FullName)\bin\ffmpeg.exe" -Destination "bin\ffmpeg.exe" -Force
+          Copy-Item "$($binDir.FullName)\bin\ffprobe.exe" -Destination "bin\ffprobe.exe" -Force
+          Remove-Item "ffmpeg.zip", "ffmpeg_tmp" -Recurse -Force
+
       - name: Package Windows Installer & Portable EXE
         run: npx --yes electron-builder --win --publish never
 

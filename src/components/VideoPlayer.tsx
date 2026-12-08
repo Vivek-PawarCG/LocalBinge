@@ -11,13 +11,15 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Scan,
+  Search,
   SkipForward,
   Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { api, getMediaOrigin } from '../api';
-import { AudioTrack, MediaItem, SubtitleTrack, formatTime } from '../types';
+import { AudioTrack, MediaItem, OnlineSubtitle, SubtitleTrack, formatTime } from '../types';
 
 interface VideoPlayerProps {
   media: MediaItem;
@@ -90,10 +92,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [media.subtitles_json]);
 
-  const [customSubs, setCustomSubs] = useState<Array<SubtitleTrack & { blobUrl: string }>>([]);
+  const [customSubs, setCustomSubs] = useState<Array<SubtitleTrack & { blobUrl?: string }>>([]);
+  const [extraServerSubs, setExtraServerSubs] = useState<SubtitleTrack[]>([]);
   const subtitles = useMemo<Array<SubtitleTrack & { blobUrl?: string }>>(
-    () => [...embeddedSubtitles, ...customSubs],
-    [embeddedSubtitles, customSubs]
+    () => [
+      ...embeddedSubtitles,
+      ...extraServerSubs.filter((es) => !embeddedSubtitles.some((em) => em.id === es.id)),
+      ...customSubs,
+    ],
+    [embeddedSubtitles, extraServerSubs, customSubs]
   );
 
   const audioTracks = useMemo<AudioTrack[]>(() => {
@@ -109,8 +116,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [activeSubId, setActiveSubId] = useState<string>(firstTextSub ? firstTextSub.id : 'off');
   const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
   const [activeAudioIdx, setActiveAudioIdx] = useState<number | null>(null);
+  const [quality, setQuality] = useState<'original' | '720' | '480'>('original');
+  const [coverFit, setCoverFit] = useState<boolean>(false);
+  const [tapRipple, setTapRipple] = useState<'left' | 'right' | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+
   const [showSubMenu, setShowSubMenu] = useState<boolean>(false);
   const [showAudioMenu, setShowAudioMenu] = useState<boolean>(false);
+  const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
+  const [onlineSubs, setOnlineSubs] = useState<OnlineSubtitle[] | null>(null);
+  const [searchingSubs, setSearchingSubs] = useState<boolean>(false);
   const [cueLines, setCueLines] = useState<string[]>([]);
   const [upNextDismissed, setUpNextDismissed] = useState<boolean>(false);
 
@@ -125,8 +140,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       forceTranscode ||
       Boolean(activeImageSub) ||
       activeAudioIdx !== null ||
+      quality !== 'original' ||
       isTranscodedFormat(media),
-    [forceTranscode, activeImageSub, activeAudioIdx, media]
+    [forceTranscode, activeImageSub, activeAudioIdx, quality, media]
   );
 
   const initialPos =
@@ -159,7 +175,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       media.position && media.position > 5 && !media.completed ? Math.floor(media.position) : 0;
     setForceTranscode(false);
     setActiveAudioIdx(null);
+    setQuality('original');
     setCustomSubs([]);
+    setExtraServerSubs([]);
+    setOnlineSubs(null);
     setSubOffsetSec(0);
     setUpNextDismissed(false);
     setStreamOffset(isTranscodedFormat(media) ? startPos : 0);
@@ -200,6 +219,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           start: String(streamOffset),
           vcodec: media.video_codec || '',
           acodec: media.audio_codec || '',
+          quality,
         });
         video.src = `${origin}/proxy?${params.toString()}`;
         video.onloadedmetadata = () => {
@@ -226,8 +246,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ? `&burnSub=${activeImageSub.streamIndex}`
           : '';
       const audioParam = activeAudioIdx !== null ? `&audio=${activeAudioIdx}` : '';
+      const qualityParam = quality !== 'original' ? `&quality=${quality}` : '';
       const src = transcoded
-        ? `${origin}/stream/${media.id}?start=${streamOffset}&transcode=1${burnParam}${audioParam}`
+        ? `${origin}/stream/${media.id}?start=${streamOffset}&transcode=1${burnParam}${audioParam}${qualityParam}`
         : `${origin}/stream/${media.id}`;
       video.src = src;
       video.onloadedmetadata = () => {
@@ -245,7 +266,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (hls) hls.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media.id, media.stream_url, media.media_type, origin, transcoded, streamOffset, activeImageSub, activeAudioIdx]);
+  }, [media.id, media.stream_url, media.media_type, origin, transcoded, streamOffset, activeImageSub, activeAudioIdx, quality]);
 
   // Periodic progress save every 3 seconds
   useEffect(() => {
@@ -468,6 +489,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }, 3000);
   };
 
+  const handleVideoTouchEnd = (e: React.TouchEvent<HTMLVideoElement>) => {
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const width = window.innerWidth || 1;
+    const side: 'left' | 'right' = touch.clientX < width / 2 ? 'left' : 'right';
+    const now = Date.now();
+    if (lastTapRef.current && now - lastTapRef.current.time < 300 && lastTapRef.current.side === side) {
+      lastTapRef.current = null;
+      seekTo(currentTime + (side === 'right' ? 10 : -10));
+      setTapRipple(side);
+      window.setTimeout(() => setTapRipple(null), 650);
+    } else {
+      lastTapRef.current = { time: now, side };
+    }
+  };
+
+  const handleSearchOnlineSubs = async () => {
+    setSearchingSubs(true);
+    try {
+      const title = media.series_title || media.title;
+      const list = await api.searchOnlineSubtitles(
+        title,
+        media.season_number,
+        media.episode_number
+      );
+      setOnlineSubs(list);
+    } finally {
+      setSearchingSubs(false);
+    }
+  };
+
+  const handleAttachOnlineSub = async (sub: OnlineSubtitle) => {
+    const updated = await api.attachOnlineSubtitle(
+      media.id,
+      sub.url,
+      sub.lang,
+      `Online (${sub.lang}): ${sub.fileName}`
+    );
+    setExtraServerSubs(updated);
+    const newest = updated[updated.length - 1];
+    if (newest) setActiveSubId(newest.id);
+    setOnlineSubs(null);
+    setShowSubMenu(false);
+    setToast(`Attached ${sub.lang.toUpperCase()} subtitle`);
+  };
+
   const displayTitle =
     media.media_type === 'episode'
       ? `${media.series_title || ''} • S${String(media.season_number ?? 1).padStart(
@@ -488,6 +555,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onClick={() => {
         setShowSubMenu(false);
         setShowAudioMenu(false);
+        setShowQualityMenu(false);
       }}
     >
       <input
@@ -501,9 +569,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       <video
         ref={videoRef}
         className="player-video"
+        style={{ objectFit: coverFit ? 'cover' : 'contain' }}
         crossOrigin="anonymous"
         muted={isMuted}
         onClick={togglePlay}
+        onTouchEnd={handleVideoTouchEnd}
         onLoadStart={() => setIsBuffering(true)}
         onWaiting={() => setIsBuffering(true)}
         onSeeking={() => setIsBuffering(true)}
@@ -619,6 +689,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
+      {tapRipple && (
+        <div className={`player-tap-ripple ${tapRipple}`}>
+          {tapRipple === 'left' ? '-10s' : '+10s'}
+        </div>
+      )}
+
       {isBuffering && (
         <div className="player-buffering">
           <div className="player-spinner" />
@@ -725,6 +801,66 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             >
               <span style={{ fontSize: 13, fontWeight: 600 }}>{playbackRate}x</span>
             </button>
+
+            <button
+              className="player-btn"
+              onClick={() => setCoverFit((c) => !c)}
+              title={coverFit ? 'Fit Screen' : 'Fill Screen (Zoom)'}
+            >
+              <Scan size={18} color={coverFit ? '#e50914' : 'white'} />
+            </button>
+
+            <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+              <button
+                className="player-btn"
+                onClick={() => {
+                  setShowQualityMenu((q) => !q);
+                  setShowAudioMenu(false);
+                  setShowSubMenu(false);
+                }}
+                title="Stream Quality"
+              >
+                <span style={{ fontSize: 12, fontWeight: 700, color: quality !== 'original' ? '#e50914' : 'white' }}>
+                  {quality === 'original' ? 'HD' : `${quality}p`}
+                </span>
+              </button>
+              {showQualityMenu && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    bottom: 42,
+                    right: 0,
+                    background: '#1c1c1c',
+                    border: '1px solid rgba(255,255,255,0.15)',
+                    borderRadius: 8,
+                    padding: 6,
+                    minWidth: 130,
+                    zIndex: 20,
+                  }}
+                >
+                  {(['original', '720', '480'] as const).map((qOpt) => (
+                    <div
+                      key={qOpt}
+                      style={{
+                        padding: '6px 10px',
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        borderRadius: 4,
+                        background: quality === qOpt ? '#e50914' : 'transparent',
+                      }}
+                      onClick={() => {
+                        setStreamOffset(Math.floor(currentTime));
+                        setIsBuffering(true);
+                        setQuality(qOpt);
+                        setShowQualityMenu(false);
+                      }}
+                    >
+                      {qOpt === 'original' ? 'Original' : `${qOpt}p (Data Saver)`}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {audioTracks.length > 1 && (
               <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
@@ -875,6 +1011,59 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       width: '100%',
                       justifyContent: 'center',
                       marginTop: 8,
+                      fontSize: 12,
+                      padding: '6px 8px',
+                    }}
+                    onClick={handleSearchOnlineSubs}
+                    disabled={searchingSubs}
+                  >
+                    <Search size={13} />
+                    <span>{searchingSubs ? 'Searching...' : 'Search Online Subtitles'}</span>
+                  </button>
+
+                  {onlineSubs && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        maxHeight: 150,
+                        overflowY: 'auto',
+                        borderTop: '1px solid rgba(255,255,255,0.12)',
+                        paddingTop: 6,
+                      }}
+                    >
+                      {onlineSubs.length === 0 ? (
+                        <div style={{ fontSize: 11, color: '#999', padding: 4 }}>
+                          No online subtitles found.
+                        </div>
+                      ) : (
+                        onlineSubs.map((os) => (
+                          <div
+                            key={os.id}
+                            style={{
+                              padding: '5px 8px',
+                              fontSize: 11.5,
+                              cursor: 'pointer',
+                              borderRadius: 4,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                            onClick={() => handleAttachOnlineSub(os)}
+                            title={os.fileName}
+                          >
+                            [{os.lang.toUpperCase()}] {os.fileName}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    className="icon-btn"
+                    style={{
+                      width: '100%',
+                      justifyContent: 'center',
+                      marginTop: 6,
                       fontSize: 12,
                       padding: '6px 8px',
                     }}

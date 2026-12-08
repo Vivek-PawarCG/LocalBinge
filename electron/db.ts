@@ -10,6 +10,7 @@ import {
   MyListEntry,
   Profile,
   SeriesItem,
+  SubtitleTrack,
 } from './types';
 
 let db: SqlJsDatabase | null = null;
@@ -539,6 +540,25 @@ export function deleteSeries(seriesId: number): void {
   saveDatabase();
 }
 
+export function addSubtitleToMedia(mediaId: number, track: SubtitleTrack): SubtitleTrack[] {
+  const media = getMediaById(mediaId);
+  if (!media) return [];
+  let current: SubtitleTrack[] = [];
+  try {
+    current = JSON.parse(media.subtitles_json || '[]');
+  } catch {
+    current = [];
+  }
+  const filtered = current.filter((t) => t.id !== track.id);
+  const updated = [...filtered, track];
+  execute('UPDATE media_items SET subtitles_json = ? WHERE id = ?', [
+    JSON.stringify(updated),
+    mediaId,
+  ]);
+  saveDatabase();
+  return updated;
+}
+
 export function removeMissingFilesForFolder(folderId: number, existingPaths: Set<string>): void {
   const rows = queryAll<{ id: number; file_path: string }>(
     'SELECT id, file_path FROM media_items WHERE folder_id = ?',
@@ -674,6 +694,7 @@ export function getSettings(): AppSettings {
     tmdbApiKey: map.get('tmdbApiKey') ?? '',
     onlineMetadata: map.get('onlineMetadata') !== 'false',
     autoPlayNext: map.get('autoPlayNext') !== 'false',
+    minimizeToTray: map.get('minimizeToTray') !== 'false',
     defaultSubtitleLang: map.get('defaultSubtitleLang') ?? 'en',
   };
 }

@@ -43,6 +43,26 @@ export interface SubtitleTrack {
   codec?: string;
 }
 
+export interface MetadataCandidate {
+  id: string;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  logo_url: string | null;
+  overview: string | null;
+  genres: string | null;
+  rating: number | null;
+  source: string;
+}
+
+export interface OnlineSubtitle {
+  id: string;
+  url: string;
+  lang: string;
+  fileName: string;
+}
+
 export interface SeriesItem {
   id: number;
   title: string;
@@ -101,6 +121,7 @@ export interface AppSettings {
   tmdbApiKey: string;
   onlineMetadata: boolean;
   autoPlayNext: boolean;
+  minimizeToTray: boolean;
   defaultSubtitleLang: string;
 }
 
@@ -162,6 +183,26 @@ declare global {
       deleteMedia: (mediaId: number) => Promise<boolean>;
       deleteSeries: (seriesId: number) => Promise<boolean>;
       saveSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
+      searchFixMatch: (
+        query: string,
+        kind: 'movie' | 'series' | 'anime'
+      ) => Promise<MetadataCandidate[]>;
+      applyFixMatch: (
+        targetType: 'media' | 'series',
+        targetId: number,
+        meta: Record<string, unknown>
+      ) => Promise<boolean>;
+      searchOnlineSubtitles: (
+        query: string,
+        season?: number | null,
+        episode?: number | null
+      ) => Promise<OnlineSubtitle[]>;
+      attachOnlineSubtitle: (
+        mediaId: number,
+        url: string,
+        lang: string,
+        label: string
+      ) => Promise<SubtitleTrack[]>;
       onScanProgress: (callback: (progress: ScanProgress) => void) => () => void;
     };
   }

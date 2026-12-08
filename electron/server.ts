@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import {
+  addSubtitleToMedia,
   createProfile,
   deleteMediaItem,
   deleteProfile,
@@ -24,10 +25,17 @@ import {
   removeWatchHistory,
   saveSettings,
   toggleMyList,
+  updateMovieMetadata,
+  updateSeriesMetadata,
   updateWatchProgress,
   upsertMediaItem,
 } from './db';
-import { fetchMovieMetadata } from './metadata';
+import { getFfmpegPath } from './ffmpegPath';
+import {
+  fetchMovieMetadata,
+  searchMetadataCandidates,
+  searchOnlineSubtitles,
+} from './metadata';
 import { SubtitleTrack } from './types';
 
 export function getLanIps(): string[] {
@@ -112,6 +120,7 @@ export function needsTranscoding(videoCodec: string | null, audioCodec: string |
 
 export function startMediaServer(options?: {
   distDir?: string;
+  userDataDir?: string;
   onRescan?: () => Promise<void>;
 }): Promise<{ port: number; close: () => void }> {
   return new Promise((resolve, reject) => {
@@ -262,6 +271,80 @@ export function startMediaServer(options?: {
             return sendJson(res, 200, { ok: true });
           }
 
+          if (pathname === '/api/fix-match/search' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const candidates = await searchMetadataCandidates(
+              String(body.query || ''),
+              (String(body.kind || 'movie') as 'movie' | 'series' | 'anime')
+            );
+            return sendJson(res, 200, candidates);
+          }
+
+          if (pathname === '/api/fix-match/apply' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const targetType = String(body.targetType || 'media');
+            const targetId = Number(body.targetId);
+            const meta = (body.meta || {}) as Record<string, unknown>;
+            if (targetType === 'series') {
+              updateSeriesMetadata(targetId, {
+                title: meta.title ? String(meta.title) : undefined,
+                poster_url: (meta.poster_url as string | null) ?? null,
+                backdrop_url: (meta.backdrop_url as string | null) ?? null,
+                logo_url: (meta.logo_url as string | null) ?? null,
+                overview: (meta.overview as string | null) ?? null,
+                genres: (meta.genres as string | null) ?? null,
+                year: meta.year ? Number(meta.year) : null,
+                rating: meta.rating ? Number(meta.rating) : null,
+                metadata_source: 'manual',
+              });
+            } else {
+              updateMovieMetadata(targetId, {
+                title: meta.title ? String(meta.title) : undefined,
+                poster_url: (meta.poster_url as string | null) ?? null,
+                backdrop_url: (meta.backdrop_url as string | null) ?? null,
+                logo_url: (meta.logo_url as string | null) ?? null,
+                overview: (meta.overview as string | null) ?? null,
+                genres: (meta.genres as string | null) ?? null,
+                year: meta.year ? Number(meta.year) : null,
+              });
+            }
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (pathname === '/api/subtitles/search' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const subs = await searchOnlineSubtitles(
+              String(body.query || ''),
+              body.season != null ? Number(body.season) : null,
+              body.episode != null ? Number(body.episode) : null
+            );
+            return sendJson(res, 200, subs);
+          }
+
+          if (pathname === '/api/subtitles/attach' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const mediaId = Number(body.mediaId);
+            const subUrl = String(body.url || '');
+            const lang = String(body.lang || 'eng');
+            const label = String(body.label || 'Downloaded Subtitle');
+            const subsDir = path.join(options?.userDataDir || process.cwd(), 'subtitles');
+            fs.mkdirSync(subsDir, { recursive: true });
+            const r = await fetch(subUrl);
+            if (!r.ok) return sendJson(res, 502, { error: 'Failed to download subtitle' });
+            const text = await r.text();
+            const filePath = path.join(subsDir, `media_${mediaId}_${Date.now()}.srt`);
+            fs.writeFileSync(filePath, text, 'utf-8');
+            const tracks = addSubtitleToMedia(mediaId, {
+              id: `dl-${Date.now()}`,
+              label,
+              language: lang,
+              source: 'external',
+              filePath,
+              codec: 'srt',
+            });
+            return sendJson(res, 200, tracks);
+          }
+
           return sendJson(res, 404, { error: 'Not found' });
         }
 
@@ -314,7 +397,7 @@ export function startMediaServer(options?: {
               vttContent = fs.readFileSync(track.filePath, 'utf-8');
             } else {
               const { stdout } = await execFileAsync(
-                'ffmpeg',
+                getFfmpegPath(),
                 ['-i', track.filePath, '-f', 'webvtt', 'pipe:1'],
                 { maxBuffer: 1024 * 1024 * 10, timeout: 15000 }
               );
@@ -322,7 +405,7 @@ export function startMediaServer(options?: {
             }
           } else if (track.source === 'embedded' && track.streamIndex !== undefined) {
             const { stdout } = await execFileAsync(
-              'ffmpeg',
+              getFfmpegPath(),
               ['-i', media.file_path, '-map', `0:${track.streamIndex}`, '-f', 'webvtt', 'pipe:1'],
               { maxBuffer: 1024 * 1024 * 10, timeout: 25000 }
             );
@@ -353,11 +436,14 @@ export function startMediaServer(options?: {
           const burnSubIndex = burnSubParam !== null ? parseInt(burnSubParam, 10) : null;
           const audioParam = urlObj.searchParams.get('audio');
           const audioStreamIndex = audioParam !== null ? parseInt(audioParam, 10) : null;
+          const qualityParam = urlObj.searchParams.get('quality') || 'original';
+          const targetHeight = qualityParam === '720' ? 720 : qualityParam === '480' ? 480 : null;
           const startSec = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
           const shouldTranscode =
             forceTranscode ||
             burnSubIndex !== null ||
             audioStreamIndex !== null ||
+            targetHeight !== null ||
             needsTranscoding(media.video_codec, media.audio_codec, media.file_path);
 
           if (!shouldTranscode && startSec === 0) {
@@ -399,7 +485,8 @@ export function startMediaServer(options?: {
           // FFmpeg live transmux/transcode to fragmented MP4 (low-latency tuned)
           const vCodec = (media.video_codec || '').toLowerCase();
           const aCodec = (media.audio_codec || '').toLowerCase();
-          const canCopyVideo = burnSubIndex === null && BROWSER_NATIVE_VIDEO_CODECS.has(vCodec);
+          const canCopyVideo =
+            burnSubIndex === null && targetHeight === null && BROWSER_NATIVE_VIDEO_CODECS.has(vCodec);
           const canCopyAudio = BROWSER_NATIVE_AUDIO_CODECS.has(aCodec);
 
           const ffmpegArgs = [
@@ -415,7 +502,9 @@ export function startMediaServer(options?: {
             ...(burnSubIndex !== null && !Number.isNaN(burnSubIndex)
               ? [
                   '-filter_complex',
-                  `[0:v][0:${burnSubIndex}]overlay[v]`,
+                  targetHeight
+                    ? `[0:v][0:${burnSubIndex}]overlay,scale=-2:${targetHeight}[v]`
+                    : `[0:v][0:${burnSubIndex}]overlay[v]`,
                   '-map',
                   '[v]',
                   '-map',
@@ -424,13 +513,21 @@ export function startMediaServer(options?: {
                     : '0:a:0?',
                 ]
               : audioStreamIndex !== null && !Number.isNaN(audioStreamIndex)
-              ? ['-map', '0:v:0', '-map', `0:${audioStreamIndex}`]
+              ? [
+                  '-map',
+                  '0:v:0',
+                  '-map',
+                  `0:${audioStreamIndex}`,
+                  ...(targetHeight ? ['-vf', `scale=-2:${targetHeight}`] : []),
+                ]
+              : targetHeight
+              ? ['-vf', `scale=-2:${targetHeight}`]
               : []),
             '-c:v',
             canCopyVideo ? 'copy' : 'libx264',
             ...(canCopyVideo
               ? []
-              : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
+              : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', targetHeight ? '24' : '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
             '-c:a',
             canCopyAudio ? 'copy' : 'aac',
             ...(canCopyAudio ? [] : ['-ac', '2', '-b:a', '192k']),
@@ -446,7 +543,7 @@ export function startMediaServer(options?: {
             'Cache-Control': 'no-cache',
           });
 
-          const ff = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
+          const ff = spawn(getFfmpegPath(), ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
           ff.stdout.pipe(res);
 
           req.on('close', () => {
@@ -467,6 +564,8 @@ export function startMediaServer(options?: {
           const startSec = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
           const vCodec = (urlObj.searchParams.get('vcodec') || '').toLowerCase();
           const aCodec = (urlObj.searchParams.get('acodec') || '').toLowerCase();
+          const qualityParam = urlObj.searchParams.get('quality') || 'original';
+          const targetHeight = qualityParam === '720' ? 720 : qualityParam === '480' ? 480 : null;
 
           // Quick probe headers to detect filename extension (e.g., .mkv on Google Drive)
           const headRes = await fetch(targetUrl, {
@@ -482,8 +581,9 @@ export function startMediaServer(options?: {
             /\.mkv|\.avi|\.wmv|\.flv|\.ts/i.test(targetUrl) ||
             upstreamType.includes('matroska');
 
-          if (isMkvOrLegacy || startSec > 0) {
-            const canCopyVideo = !vCodec || BROWSER_NATIVE_VIDEO_CODECS.has(vCodec);
+          if (isMkvOrLegacy || startSec > 0 || targetHeight !== null) {
+            const canCopyVideo =
+              targetHeight === null && (!vCodec || BROWSER_NATIVE_VIDEO_CODECS.has(vCodec));
             const canCopyAudio = aCodec === 'aac' || aCodec === 'mp3';
 
             const ffmpegArgs = [
@@ -496,11 +596,12 @@ export function startMediaServer(options?: {
               ...(startSec > 0 ? ['-ss', String(startSec)] : []),
               '-i',
               targetUrl,
+              ...(targetHeight ? ['-vf', `scale=-2:${targetHeight}`] : []),
               '-c:v',
               canCopyVideo ? 'copy' : 'libx264',
               ...(canCopyVideo
                 ? []
-                : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
+                : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', targetHeight ? '24' : '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
               '-c:a',
               canCopyAudio ? 'copy' : 'aac',
               ...(canCopyAudio ? [] : ['-ac', '2', '-b:a', '192k']),
@@ -516,7 +617,7 @@ export function startMediaServer(options?: {
               'Cache-Control': 'no-cache',
             });
 
-            const ff = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
+            const ff = spawn(getFfmpegPath(), ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
             ff.stdout.pipe(res);
 
             req.on('close', () => {

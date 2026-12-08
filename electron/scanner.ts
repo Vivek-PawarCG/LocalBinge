@@ -10,6 +10,7 @@ import {
   upsertMediaItem,
   upsertSeries,
 } from './db';
+import { getFfmpegPath, getFfprobePath } from './ffmpegPath';
 import { AudioTrack, FolderCategory, MediaCategory, MediaType, ScanProgress, SubtitleTrack } from './types';
 
 const execFileAsync = promisify(execFile);
@@ -281,7 +282,7 @@ interface ProbeResult {
 async function probeMedia(filePath: string): Promise<ProbeResult> {
   try {
     const { stdout } = await execFileAsync(
-      'ffprobe',
+      getFfprobePath(),
       ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
       { timeout: 15000, maxBuffer: 1024 * 1024 * 5 }
     );
@@ -361,7 +362,7 @@ async function generateThumbnail(
   const seekSec = duration > 20 ? Math.min(Math.floor(duration * 0.25), 600) : 2;
   try {
     await execFileAsync(
-      'ffmpeg',
+      getFfmpegPath(),
       [
         '-y',
         '-ss',
@@ -528,4 +529,36 @@ export async function scanAllFolders(
   });
 
   return { totalScanned: totalFiles };
+}
+
+const activeWatchers: fs.FSWatcher[] = [];
+let watchDebounce: NodeJS.Timeout | null = null;
+
+export function refreshFolderWatchers(onChange: () => void): void {
+  while (activeWatchers.length > 0) {
+    const w = activeWatchers.pop();
+    try {
+      w?.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+
+  for (const folder of getFolders()) {
+    if (!fs.existsSync(folder.path)) continue;
+    try {
+      const watcher = fs.watch(folder.path, { recursive: true }, (_event, filename) => {
+        if (!filename) return;
+        const ext = path.extname(filename).toLowerCase();
+        if (!VIDEO_EXTENSIONS.has(ext) && !SUBTITLE_EXTENSIONS.has(ext)) return;
+        if (watchDebounce) clearTimeout(watchDebounce);
+        watchDebounce = setTimeout(() => {
+          onChange();
+        }, 3500);
+      });
+      activeWatchers.push(watcher);
+    } catch {
+      // Ignore unwatchable path
+    }
+  }
 }

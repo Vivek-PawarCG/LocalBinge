@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FolderPlus, Link as LinkIcon, RefreshCw } from 'lucide-react';
 import { api, isElectron } from './api';
+import { FixMatchModal } from './components/FixMatchModal';
 import { HeroBanner } from './components/HeroBanner';
 import { LanModal } from './components/LanModal';
 import { LibraryModal } from './components/LibraryModal';
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
       tmdbApiKey: '',
       onlineMetadata: true,
       autoPlayNext: true,
+      minimizeToTray: true,
       defaultSubtitleLang: 'en',
     },
   });
@@ -64,6 +66,15 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [fixMatchTarget, setFixMatchTarget] = useState<{
+    targetType: 'media' | 'series';
+    targetId: number;
+    initialTitle: string;
+    kind: 'movie' | 'series' | 'anime';
+    initialBackdrop?: string | null;
+    initialPoster?: string | null;
+    initialLogo?: string | null;
+  } | null>(null);
   const [confirmModal, setConfirmModal] = useState<{
     title: string;
     message: string;
@@ -540,6 +551,17 @@ export const App: React.FC = () => {
                     onPlayDirect={() => handlePlaySeries(s.id)}
                     onOpenEpisodes={() => handleOpenSeries(s.id)}
                     onToggleMyList={() => handleToggleMyList('series', s.id)}
+                    onFixMatch={() =>
+                      setFixMatchTarget({
+                        targetType: 'series',
+                        targetId: s.id,
+                        initialTitle: s.title,
+                        kind: 'anime',
+                        initialBackdrop: s.backdrop_url,
+                        initialPoster: s.poster_url,
+                        initialLogo: s.logo_url,
+                      })
+                    }
                     onDelete={() => handleDeleteSeries(s.id, s.title)}
                   />
                 ))}
@@ -558,6 +580,17 @@ export const App: React.FC = () => {
                     onPlayDirect={() => handlePlaySeries(s.id)}
                     onOpenEpisodes={() => handleOpenSeries(s.id)}
                     onToggleMyList={() => handleToggleMyList('series', s.id)}
+                    onFixMatch={() =>
+                      setFixMatchTarget({
+                        targetType: 'series',
+                        targetId: s.id,
+                        initialTitle: s.title,
+                        kind: 'anime',
+                        initialBackdrop: s.backdrop_url,
+                        initialPoster: s.poster_url,
+                        initialLogo: s.logo_url,
+                      })
+                    }
                     onDelete={() => handleDeleteSeries(s.id, s.title)}
                   />
                 ))}
@@ -574,6 +607,17 @@ export const App: React.FC = () => {
                     inMyList={isInMyList('media', m.id)}
                     onClick={() => handlePlayMedia(m)}
                     onToggleMyList={() => handleToggleMyList('media', m.id)}
+                    onFixMatch={() =>
+                      setFixMatchTarget({
+                        targetType: 'media',
+                        targetId: m.id,
+                        initialTitle: m.title,
+                        kind: 'movie',
+                        initialBackdrop: m.backdrop_url,
+                        initialPoster: m.poster_url,
+                        initialLogo: m.logo_url,
+                      })
+                    }
                     onDelete={() => handleDeleteMedia(m.id, m.title)}
                   />
                 ))}
@@ -717,6 +761,33 @@ export const App: React.FC = () => {
             setSelectedSeries(null);
             handlePlayMedia(ep, queue);
           }}
+          onFixMatch={() => {
+            const s = selectedSeries.series;
+            setSelectedSeries(null);
+            setFixMatchTarget({
+              targetType: 'series',
+              targetId: s.id,
+              initialTitle: s.title,
+              kind: s.category,
+              initialBackdrop: s.backdrop_url,
+              initialPoster: s.poster_url,
+              initialLogo: s.logo_url,
+            });
+          }}
+        />
+      )}
+
+      {fixMatchTarget && (
+        <FixMatchModal
+          targetType={fixMatchTarget.targetType}
+          targetId={fixMatchTarget.targetId}
+          initialTitle={fixMatchTarget.initialTitle}
+          kind={fixMatchTarget.kind}
+          initialBackdrop={fixMatchTarget.initialBackdrop}
+          initialPoster={fixMatchTarget.initialPoster}
+          initialLogo={fixMatchTarget.initialLogo}
+          onClose={() => setFixMatchTarget(null)}
+          onApplied={() => loadLibrary(activeProfile.id)}
         />
       )}
 

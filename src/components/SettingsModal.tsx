@@ -138,6 +138,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
+          {isElectron() && (
+            <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <input
+                id="minimizeToTray"
+                type="checkbox"
+                style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                checked={form.minimizeToTray}
+                onChange={(e) => setForm({ ...form, minimizeToTray: e.target.checked })}
+              />
+              <label htmlFor="minimizeToTray" style={{ fontSize: 14, cursor: 'pointer' }}>
+                Minimize to System Tray on close (keeps Phone/TV server running)
+              </label>
+            </div>
+          )}
+
           <div className="form-group">
             <label className="form-label">Optional TMDB API Key (for richer Movie/TV posters)</label>
             <input

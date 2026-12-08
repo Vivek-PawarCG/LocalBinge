@@ -6,7 +6,7 @@ import {
   updateMovieMetadata,
   updateSeriesMetadata,
 } from './db';
-import { ScanProgress } from './types';
+import { MetadataCandidate, OnlineSubtitle, ScanProgress } from './types';
 
 function stripHtml(html: string | null | undefined): string | null {
   if (!html) return null;
@@ -401,5 +401,201 @@ export async function enrichLibraryMetadata(
     } catch {
       // Offline or rate-limited
     }
+  }
+}
+
+export async function searchMetadataCandidates(
+  queryTitle: string,
+  kind: 'movie' | 'series' | 'anime'
+): Promise<MetadataCandidate[]> {
+  const results: MetadataCandidate[] = [];
+  const q = queryTitle.trim();
+  if (!q) return results;
+
+  try {
+    if (kind === 'anime') {
+      const gql = `
+        query ($search: String) {
+          Page(perPage: 6) {
+            media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
+              id
+              title { english romaji }
+              description(asHtml: false)
+              coverImage { extraLarge large }
+              bannerImage
+              genres
+              seasonYear
+              averageScore
+            }
+          }
+        }
+      `;
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query: gql, variables: { search: q } }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          data?: {
+            Page?: {
+              media?: Array<{
+                id: number;
+                title?: { english?: string; romaji?: string };
+                description?: string;
+                coverImage?: { extraLarge?: string; large?: string };
+                bannerImage?: string;
+                genres?: string[];
+                seasonYear?: number;
+                averageScore?: number;
+              }>;
+            };
+          };
+        };
+        for (const m of json.data?.Page?.media || []) {
+          results.push({
+            id: `anilist-${m.id}`,
+            title: m.title?.english || m.title?.romaji || q,
+            year: m.seasonYear ?? null,
+            poster_url: m.coverImage?.extraLarge || m.coverImage?.large || null,
+            backdrop_url: m.bannerImage || m.coverImage?.extraLarge || null,
+            logo_url: null,
+            overview: stripHtml(m.description),
+            genres: Array.isArray(m.genres) ? m.genres.slice(0, 3).join(', ') : null,
+            rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null,
+            source: 'anilist',
+          });
+        }
+      }
+    }
+
+    const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
+    const imdbRes = await fetch(
+      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
+    );
+    if (imdbRes.ok) {
+      const imdbJson = (await imdbRes.json()) as {
+        d?: Array<{
+          id?: string;
+          l?: string;
+          y?: number;
+          qid?: string;
+          i?: { imageUrl?: string };
+        }>;
+      };
+      const items = (imdbJson.d || []).filter((it) => it.id && it.id.startsWith('tt') && it.i?.imageUrl).slice(0, 5);
+      const cinemetaType = kind === 'movie' ? 'movie' : 'series';
+
+      await Promise.all(
+        items.map(async (it) => {
+          const poster = it.i?.imageUrl
+            ? it.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_UX500_.jpg')
+            : null;
+          let candidate: MetadataCandidate = {
+            id: it.id!,
+            title: it.l || q,
+            year: it.y ?? null,
+            poster_url: poster,
+            backdrop_url: null,
+            logo_url: null,
+            overview: null,
+            genres: null,
+            rating: null,
+            source: 'imdb',
+          };
+          try {
+            const cRes = await fetch(`https://v3-cinemeta.strem.io/meta/${cinemetaType}/${it.id}.json`);
+            if (cRes.ok) {
+              const cJson = (await cRes.json()) as {
+                meta?: {
+                  name?: string;
+                  background?: string;
+                  logo?: string;
+                  description?: string;
+                  genres?: string[];
+                  imdbRating?: string | number;
+                };
+              };
+              const cm = cJson.meta;
+              if (cm) {
+                candidate = {
+                  ...candidate,
+                  title: cm.name || candidate.title,
+                  backdrop_url: cm.background || null,
+                  logo_url: cm.logo || null,
+                  overview: cm.description || null,
+                  genres: Array.isArray(cm.genres) ? cm.genres.slice(0, 3).join(', ') : null,
+                  rating: cm.imdbRating ? parseFloat(String(cm.imdbRating)) || null : null,
+                  source: 'cinemeta',
+                };
+              }
+            }
+          } catch {
+            // Ignore Cinemeta miss
+          }
+          results.push(candidate);
+        })
+      );
+    }
+  } catch {
+    // Offline
+  }
+
+  return results;
+}
+
+export async function searchOnlineSubtitles(
+  queryTitle: string,
+  season?: number | null,
+  episode?: number | null
+): Promise<OnlineSubtitle[]> {
+  const q = queryTitle
+    .replace(/\b(?:19|20)\d{2}\b.*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!q) return [];
+
+  try {
+    const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
+    const imdbRes = await fetch(
+      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
+    );
+    if (!imdbRes.ok) return [];
+    const imdbJson = (await imdbRes.json()) as {
+      d?: Array<{ id?: string; qid?: string }>;
+    };
+    const isSeries = season != null && episode != null;
+    const match =
+      (imdbJson.d || []).find(
+        (it) =>
+          it.id?.startsWith('tt') &&
+          (isSeries
+            ? it.qid === 'tvSeries' || it.qid === 'tvMiniSeries'
+            : it.qid === 'movie' || it.qid === 'tvMovie')
+      ) || (imdbJson.d || []).find((it) => it.id?.startsWith('tt'));
+
+    if (!match?.id) return [];
+
+    const subUrl = isSeries
+      ? `https://opensubtitles-v3.strem.io/subtitles/series/${match.id}:${season}:${episode}.json`
+      : `https://opensubtitles-v3.strem.io/subtitles/movie/${match.id}.json`;
+
+    const sRes = await fetch(subUrl);
+    if (!sRes.ok) return [];
+    const sJson = (await sRes.json()) as {
+      subtitles?: Array<{ id?: string; url?: string; lang?: string; subtitleFileName?: string }>;
+    };
+
+    return (sJson.subtitles || [])
+      .filter((s) => s.url && s.id)
+      .slice(0, 20)
+      .map((s) => ({
+        id: String(s.id),
+        url: String(s.url),
+        lang: String(s.lang || 'eng'),
+        fileName: String(s.subtitleFileName || `${s.lang || 'sub'}.srt`),
+      }));
+  } catch {
+    return [];
   }
 }

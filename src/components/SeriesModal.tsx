@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Play, X } from 'lucide-react';
+import { CheckCircle2, Play, Wand2, X } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
 
@@ -9,6 +9,7 @@ interface SeriesModalProps {
   serverPort: number;
   onClose: () => void;
   onPlayEpisode: (episode: MediaItem, queue: MediaItem[]) => void;
+  onFixMatch?: () => void;
 }
 
 export const SeriesModal: React.FC<SeriesModalProps> = ({
@@ -17,6 +18,7 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
   serverPort,
   onClose,
   onPlayEpisode,
+  onFixMatch,
 }) => {
   const seasons = useMemo(() => {
     const set = new Set<number>();
@@ -92,24 +94,32 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                 {series.overview}
               </p>
             )}
-            {resumeTarget && (
-              <button
-                className="btn-play"
-                onClick={() => onPlayEpisode(resumeTarget, episodes)}
-              >
-                <Play size={16} fill="black" />
-                <span>
-                  {(resumeTarget.position ?? 0) > 5 && !resumeTarget.completed
-                    ? `Resume S${String(resumeTarget.season_number ?? 1).padStart(
-                        2,
-                        '0'
-                      )}E${String(resumeTarget.episode_number ?? 1).padStart(2, '0')}`
-                    : `Play S${String(resumeTarget.season_number ?? 1).padStart(2, '0')}E${String(
-                        resumeTarget.episode_number ?? 1
-                      ).padStart(2, '0')}`}
-                </span>
-              </button>
-            )}
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {resumeTarget && (
+                <button
+                  className="btn-play"
+                  onClick={() => onPlayEpisode(resumeTarget, episodes)}
+                >
+                  <Play size={16} fill="black" />
+                  <span>
+                    {(resumeTarget.position ?? 0) > 5 && !resumeTarget.completed
+                      ? `Resume S${String(resumeTarget.season_number ?? 1).padStart(
+                          2,
+                          '0'
+                        )}E${String(resumeTarget.episode_number ?? 1).padStart(2, '0')}`
+                      : `Play S${String(resumeTarget.season_number ?? 1).padStart(2, '0')}E${String(
+                          resumeTarget.episode_number ?? 1
+                        ).padStart(2, '0')}`}
+                  </span>
+                </button>
+              )}
+              {onFixMatch && (
+                <button className="btn-secondary" onClick={onFixMatch}>
+                  <Wand2 size={16} />
+                  <span>Fix Match</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

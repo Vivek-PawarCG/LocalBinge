@@ -4,9 +4,12 @@ import {
   LibraryData,
   MediaCategory,
   MediaItem,
+  MetadataCandidate,
+  OnlineSubtitle,
   Profile,
   ScanProgress,
   SeriesItem,
+  SubtitleTrack,
 } from './types';
 
 export const isElectron = () => Boolean(window.bingeflix);
@@ -179,5 +182,54 @@ export const api = {
   onScanProgress: (callback: (progress: ScanProgress) => void) => {
     if (window.bingeflix) return window.bingeflix.onScanProgress(callback);
     return () => {};
+  },
+
+  searchFixMatch: async (
+    query: string,
+    kind: 'movie' | 'series' | 'anime'
+  ): Promise<MetadataCandidate[]> => {
+    if (window.bingeflix) return window.bingeflix.searchFixMatch(query, kind);
+    return apiFetch<MetadataCandidate[]>('/api/fix-match/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, kind }),
+    });
+  },
+
+  applyFixMatch: async (
+    targetType: 'media' | 'series',
+    targetId: number,
+    meta: Record<string, unknown>
+  ): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.applyFixMatch(targetType, targetId, meta);
+    await apiFetch('/api/fix-match/apply', {
+      method: 'POST',
+      body: JSON.stringify({ targetType, targetId, meta }),
+    });
+    return true;
+  },
+
+  searchOnlineSubtitles: async (
+    query: string,
+    season?: number | null,
+    episode?: number | null
+  ): Promise<OnlineSubtitle[]> => {
+    if (window.bingeflix) return window.bingeflix.searchOnlineSubtitles(query, season, episode);
+    return apiFetch<OnlineSubtitle[]>('/api/subtitles/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, season, episode }),
+    });
+  },
+
+  attachOnlineSubtitle: async (
+    mediaId: number,
+    url: string,
+    lang: string,
+    label: string
+  ): Promise<SubtitleTrack[]> => {
+    if (window.bingeflix) return window.bingeflix.attachOnlineSubtitle(mediaId, url, lang, label);
+    return apiFetch<SubtitleTrack[]>('/api/subtitles/attach', {
+      method: 'POST',
+      body: JSON.stringify({ mediaId, url, lang, label }),
+    });
   },
 };

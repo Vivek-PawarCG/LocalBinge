@@ -1,9 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   addFolder,
+  addSubtitleToMedia,
   createProfile,
   deleteMediaItem,
   deleteProfile,
@@ -24,17 +26,27 @@ import {
   removeWatchHistory,
   saveSettings,
   toggleMyList,
+  updateMovieMetadata,
+  updateSeriesMetadata,
   updateWatchProgress,
   upsertMediaItem,
 } from './db';
-import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
-import { scanAllFolders } from './scanner';
+import { getFfprobePath } from './ffmpegPath';
+import {
+  enrichLibraryMetadata,
+  fetchMovieMetadata,
+  searchMetadataCandidates,
+  searchOnlineSubtitles,
+} from './metadata';
+import { refreshFolderWatchers, scanAllFolders } from './scanner';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
 import { AppSettings, FolderCategory, MediaCategory, ScanProgress } from './types';
 
 const execFileAsync = promisify(execFile);
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
 let mediaServerPort = 0;
 let closeMediaServer: (() => void) | null = null;
 
@@ -67,22 +79,80 @@ async function createWindow() {
   } else {
     await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
   }
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && getSettings().minimizeToTray && tray) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+}
+
+function setupTray(onRescan: () => Promise<void>) {
+  const iconPath = path.join(__dirname, '../assets/logo.png');
+  const icon = fs.existsSync(iconPath)
+    ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
+    : nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.setToolTip('BingeFlix — Local Media Server Running');
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Open BingeFlix',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        } else {
+          createWindow();
+        }
+      },
+    },
+    {
+      label: 'Rescan Library',
+      click: () => {
+        onRescan();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit BingeFlix',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+  tray.on('double-click', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
 }
 
 app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData');
   await initDatabase(userDataDir);
 
+  const runFullScan = async () => {
+    await scanAllFolders(userDataDir, sendScanProgress);
+    await enrichLibraryMetadata(sendScanProgress);
+    sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
+  };
+
   const server = await startMediaServer({
     distDir: path.join(__dirname, '../dist'),
-    onRescan: async () => {
-      await scanAllFolders(userDataDir, sendScanProgress);
-      await enrichLibraryMetadata(sendScanProgress);
-      sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
-    },
+    userDataDir,
+    onRescan: runFullScan,
   });
   mediaServerPort = server.port;
   closeMediaServer = server.close;
+
+  setupTray(runFullScan);
+  refreshFolderWatchers(() => {
+    runFullScan();
+  });
 
   ipcMain.handle('get-server-port', () => mediaServerPort);
 
@@ -128,21 +198,19 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('add-folder-and-scan', async (_event, folderPath: string, category: FolderCategory) => {
     addFolder(folderPath, category);
-    await scanAllFolders(userDataDir, sendScanProgress);
-    await enrichLibraryMetadata(sendScanProgress);
-    sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Library updated' });
+    refreshFolderWatchers(() => runFullScan());
+    await runFullScan();
     return true;
   });
 
   ipcMain.handle('remove-folder', (_event, folderId: number) => {
     removeFolder(folderId);
+    refreshFolderWatchers(() => runFullScan());
     return true;
   });
 
   ipcMain.handle('rescan-library', async () => {
-    await scanAllFolders(userDataDir, sendScanProgress);
-    await enrichLibraryMetadata(sendScanProgress);
-    sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan complete' });
+    await runFullScan();
     return true;
   });
 
@@ -177,7 +245,7 @@ app.whenReady().then(async () => {
 
     try {
       const { stdout } = await execFileAsync(
-        'ffprobe',
+        getFfprobePath(),
         ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', resolved],
         { timeout: 15000, maxBuffer: 1024 * 1024 * 2 }
       );
@@ -236,6 +304,69 @@ app.whenReady().then(async () => {
     return saveSettings(partial);
   });
 
+  ipcMain.handle(
+    'search-fix-match',
+    (_event, query: string, kind: 'movie' | 'series' | 'anime') =>
+      searchMetadataCandidates(query, kind)
+  );
+
+  ipcMain.handle(
+    'apply-fix-match',
+    (_event, targetType: 'media' | 'series', targetId: number, meta: Record<string, unknown>) => {
+      if (targetType === 'series') {
+        updateSeriesMetadata(targetId, {
+          title: meta.title ? String(meta.title) : undefined,
+          poster_url: (meta.poster_url as string | null) ?? null,
+          backdrop_url: (meta.backdrop_url as string | null) ?? null,
+          logo_url: (meta.logo_url as string | null) ?? null,
+          overview: (meta.overview as string | null) ?? null,
+          genres: (meta.genres as string | null) ?? null,
+          year: meta.year ? Number(meta.year) : null,
+          rating: meta.rating ? Number(meta.rating) : null,
+          metadata_source: 'manual',
+        });
+      } else {
+        updateMovieMetadata(targetId, {
+          title: meta.title ? String(meta.title) : undefined,
+          poster_url: (meta.poster_url as string | null) ?? null,
+          backdrop_url: (meta.backdrop_url as string | null) ?? null,
+          logo_url: (meta.logo_url as string | null) ?? null,
+          overview: (meta.overview as string | null) ?? null,
+          genres: (meta.genres as string | null) ?? null,
+          year: meta.year ? Number(meta.year) : null,
+        });
+      }
+      return true;
+    }
+  );
+
+  ipcMain.handle(
+    'search-online-subtitles',
+    (_event, query: string, season?: number | null, episode?: number | null) =>
+      searchOnlineSubtitles(query, season, episode)
+  );
+
+  ipcMain.handle(
+    'attach-online-subtitle',
+    async (_event, mediaId: number, url: string, lang: string, label: string) => {
+      const subsDir = path.join(userDataDir, 'subtitles');
+      fs.mkdirSync(subsDir, { recursive: true });
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('Failed to download subtitle');
+      const text = await r.text();
+      const filePath = path.join(subsDir, `media_${mediaId}_${Date.now()}.srt`);
+      fs.writeFileSync(filePath, text, 'utf-8');
+      return addSubtitleToMedia(mediaId, {
+        id: `dl-${Date.now()}`,
+        label,
+        language: lang,
+        source: 'external',
+        filePath,
+        codec: 'srt',
+      });
+    }
+  );
+
   await createWindow();
 
   app.on('activate', () => {
@@ -245,9 +376,15 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on('window-all-closed', () => {
-  closeMediaServer?.();
-  if (process.platform !== 'darwin') {
-    app.quit();
+  if (isQuitting) {
+    closeMediaServer?.();
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
   }
 });

@@ -29,6 +29,14 @@ contextBridge.exposeInMainWorld('bingeflix', {
   deleteMedia: (mediaId: number) => ipcRenderer.invoke('delete-media', mediaId),
   deleteSeries: (seriesId: number) => ipcRenderer.invoke('delete-series', seriesId),
   saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke('save-settings', partial),
+  searchFixMatch: (query: string, kind: 'movie' | 'series' | 'anime') =>
+    ipcRenderer.invoke('search-fix-match', query, kind),
+  applyFixMatch: (targetType: 'media' | 'series', targetId: number, meta: Record<string, unknown>) =>
+    ipcRenderer.invoke('apply-fix-match', targetType, targetId, meta),
+  searchOnlineSubtitles: (query: string, season?: number | null, episode?: number | null) =>
+    ipcRenderer.invoke('search-online-subtitles', query, season, episode),
+  attachOnlineSubtitle: (mediaId: number, url: string, lang: string, label: string) =>
+    ipcRenderer.invoke('attach-online-subtitle', mediaId, url, lang, label),
   onScanProgress: (callback: (progress: ScanProgress) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, progress: ScanProgress) => callback(progress);
     ipcRenderer.on('scan-progress', listener);

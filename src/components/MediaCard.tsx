@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, ChevronDown, Film, ListVideo, Play, Plus, Trash2, Tv, X } from 'lucide-react';
+import { Check, ChevronDown, Film, ListVideo, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
 
@@ -13,6 +13,7 @@ interface MediaCardProps {
   onPlayDirect?: () => void;
   onOpenEpisodes?: () => void;
   onToggleMyList?: () => void;
+  onFixMatch?: () => void;
   onRemoveContinue?: () => void;
   onDelete?: () => void;
 }
@@ -27,6 +28,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   onPlayDirect,
   onOpenEpisodes,
   onToggleMyList,
+  onFixMatch,
   onRemoveContinue,
   onDelete,
 }) => {
@@ -98,7 +100,17 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   }
 
   return (
-    <div className="media-card" onClick={onClick}>
+    <div
+      className="media-card"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+    >
       <div className="card-thumb">
         {imageUrl ? (
           <img className="card-bg-img" src={imageUrl} alt={title} loading="lazy" />
@@ -187,6 +199,20 @@ export const MediaCard: React.FC<MediaCardProps> = ({
               }}
             >
               {inMyList ? <Check size={13} color="#46d369" /> : <Plus size={13} />}
+            </button>
+          )}
+
+          {onFixMatch && (
+            <button
+              className="card-action-btn"
+              title="Fix Match / Custom Artwork"
+              aria-label="Fix Match / Custom Artwork"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFixMatch();
+              }}
+            >
+              <Wand2 size={13} />
             </button>
           )}
 

@@ -43,6 +43,26 @@ export interface SubtitleTrack {
   codec?: string;
 }
 
+export interface MetadataCandidate {
+  id: string;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  logo_url: string | null;
+  overview: string | null;
+  genres: string | null;
+  rating: number | null;
+  source: string;
+}
+
+export interface OnlineSubtitle {
+  id: string;
+  url: string;
+  lang: string;
+  fileName: string;
+}
+
 export interface SeriesItem {
   id: number;
   title: string;
@@ -102,6 +122,7 @@ export interface AppSettings {
   tmdbApiKey: string;
   onlineMetadata: boolean;
   autoPlayNext: boolean;
+  minimizeToTray: boolean;
   defaultSubtitleLang: string;
 }
 
