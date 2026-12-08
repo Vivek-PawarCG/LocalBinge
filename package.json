@@ -1,6 +1,7 @@
 {
   "name": "localbinge",
   "version": "0.0.4",
+  "author": "Vivek Pawar <pawarkris0090@gmail.com>",
   "description": "Personal Netflix-style local media player with exact resume tracking, folder scanning, FFmpeg MKV/subtitle support, user profiles, watch stats, and LAN streaming.",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -56,7 +57,8 @@
         "deb"
       ],
       "icon": "assets/logo.png",
-      "category": "AudioVideo"
+      "category": "AudioVideo",
+      "maintainer": "Vivek Pawar <pawarkris0090@gmail.com>"
     }
   },
   "dependencies": {
