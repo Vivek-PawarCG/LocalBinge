@@ -59,6 +59,7 @@ import {
   logoutTelegram,
   scanAllTelegramChannels,
   scanTelegramChannel,
+  searchAndFetchTelegramChannels,
   sendTelegramCode,
   signInTelegram,
 } from './telegram';
@@ -499,6 +500,9 @@ app.whenReady().then(async () => {
     removeTelegramChannel(id, channel);
     return true;
   });
+  ipcMain.handle('tg-search-channels', (_event, query: string) =>
+    searchAndFetchTelegramChannels(query)
+  );
 
   ipcMain.handle('get-app-version', () => app.getVersion());
 

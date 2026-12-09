@@ -68,4 +68,5 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('tg-add-channel', channel, category),
   tgRemoveChannel: (id: number, channel: string) =>
     ipcRenderer.invoke('tg-remove-channel', id, channel),
+  tgSearchChannels: (query: string) => ipcRenderer.invoke('tg-search-channels', query),
 });

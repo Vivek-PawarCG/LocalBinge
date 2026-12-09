@@ -323,4 +323,8 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.tgRemoveChannel(id, channel);
     return false;
   },
+  tgSearchChannels: async (query: string): Promise<{ added: number; matched: number }> => {
+    if (window.bingeflix) return window.bingeflix.tgSearchChannels(query);
+    return { added: 0, matched: 0 };
+  },
 };

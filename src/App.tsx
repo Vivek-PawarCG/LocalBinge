@@ -54,6 +54,8 @@ export const App: React.FC = () => {
   const [gridVisibleCount, setGridVisibleCount] = useState<number>(36);
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [tgSearching, setTgSearching] = useState<boolean>(false);
+  const [tgSearchNote, setTgSearchNote] = useState<string>('');
   const [scrolled, setScrolled] = useState<boolean>(false);
 
   const [showLibraryModal, setShowLibraryModal] = useState<boolean>(false);
@@ -418,6 +420,39 @@ export const App: React.FC = () => {
     return () => observer.disconnect();
   }, [activeTab, selectedGenre, searchQuery, gridVisibleCount, activeProfile]);
 
+  useEffect(() => {
+    const qTrim = searchQuery.trim();
+    setTgSearchNote('');
+    if (!activeProfile || !isElectron() || qTrim.length < 3) {
+      setTgSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setTgSearching(true);
+      try {
+        const res = await api.tgSearchChannels(qTrim);
+        if (cancelled) return;
+        if (res.added > 0) {
+          await loadLibrary(activeProfile.id);
+          if (!cancelled) {
+            setTgSearchNote(`Fetched ${res.added} new item${res.added === 1 ? '' : 's'} from Telegram`);
+          }
+        }
+      } catch {
+        // Ignore offline/search errors
+      } finally {
+        if (!cancelled) setTgSearching(false);
+      }
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, activeProfile, loadLibrary]);
+
   if (!activeProfile) {
     return (
       <ProfileGate
@@ -496,6 +531,12 @@ export const App: React.FC = () => {
         </div>
       ) : q ? (
         <div className="search-page">
+          {(tgSearching || tgSearchNote) && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, fontSize: 12, color: '#b3b3b3' }}>
+              {tgSearching && <RefreshCw size={13} className="spin" color="#e50914" />}
+              <span>{tgSearching ? `Searching Telegram channels for "${searchQuery.trim()}"...` : tgSearchNote}</span>
+            </div>
+          )}
           {searchExploreTags.length > 0 && (
             <div className="search-explore-bar">
               <span className="search-explore-label">More to explore:</span>

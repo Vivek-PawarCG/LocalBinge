@@ -454,6 +454,172 @@ export async function scanAllTelegramChannels(
   }
 }
 
+export async function searchAndFetchTelegramChannels(
+  query: string
+): Promise<{ added: number; matched: number }> {
+  const q = query.trim();
+  if (q.length < 2) return { added: 0, matched: 0 };
+
+  const channels = getTelegramChannels();
+  if (channels.length === 0) return { added: 0, matched: 0 };
+  const status = await getTelegramStatus();
+  if (!status.authorized) return { added: 0, matched: 0 };
+
+  const client = await getClient();
+  let totalAdded = 0;
+  let totalMatched = 0;
+
+  for (const ch of channels) {
+    try {
+      const entity = await resolveTelegramEntity(client, ch.channel);
+      const channelTitle = ch.title || ch.channel;
+
+      const episodeByKey = new Map<string, {
+        msgId: number;
+        parsed: ReturnType<typeof parseMediaPath>;
+        duration: number;
+        width: number | null;
+        height: number | null;
+        videoCodec: string;
+        audioCodec: string;
+      }>();
+      const movieByKey = new Map<string, Map<number, {
+        msgId: number;
+        parsed: ReturnType<typeof parseMediaPath>;
+        duration: number;
+        width: number | null;
+        height: number | null;
+        videoCodec: string;
+        audioCodec: string;
+      }>>();
+
+      for await (const msg of client.iterMessages(entity, { search: q, limit: 100 })) {
+        if (!(msg.media instanceof Api.MessageMediaDocument)) continue;
+        const doc = msg.media.document;
+        if (!(doc instanceof Api.Document)) continue;
+
+        const mime = (doc.mimeType || '').toLowerCase();
+        let fileName = '';
+        let duration = 0;
+        let width: number | null = null;
+        let height: number | null = null;
+
+        for (const attr of doc.attributes) {
+          if (attr instanceof Api.DocumentAttributeFilename) {
+            fileName = attr.fileName;
+          } else if (attr instanceof Api.DocumentAttributeVideo) {
+            duration = attr.duration || 0;
+            width = attr.w || null;
+            height = attr.h || null;
+          }
+        }
+
+        if (!fileName) {
+          const captionFirst = (msg.message || '').split('\n')[0].trim();
+          fileName = captionFirst ? `${captionFirst}.mp4` : `tg_${msg.id}.mp4`;
+        }
+
+        const ext = path.extname(fileName).toLowerCase();
+        const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
+        if (!isVideo) continue;
+
+        totalMatched += 1;
+        const fakeRoot = channelTitle;
+        const fakePath = path.join(fakeRoot, fileName);
+        const parsed = parseMediaPath(fakePath, fakeRoot, ch.category);
+        const quality = detectQualityBucket(fileName, height);
+        if (!height && quality > 0) height = quality;
+
+        const videoCodec = /x265|hevc|h\.?265/i.test(fileName) ? 'hevc' : 'h264';
+        const audioCodec = /ddp|eac3|dd\+/i.test(fileName)
+          ? 'eac3'
+          : /\bac3\b|\bdts\b/i.test(fileName)
+          ? 'ac3'
+          : 'aac';
+
+        const cand = { msgId: msg.id, parsed, duration, width, height, videoCodec, audioCodec };
+
+        if (parsed.mediaType === 'episode') {
+          if (isCombinedSeriesFile(fileName) || quality !== 720) continue;
+          const epKey = `${parsed.cleanSeriesTitle || parsed.seriesTitle || 'series'}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
+          if (!episodeByKey.has(epKey)) episodeByKey.set(epKey, cand);
+        } else {
+          const movieKey = `${parsed.episodeTitle.toLowerCase().trim()}::${parsed.year ?? ''}`;
+          let qualityMap = movieByKey.get(movieKey);
+          if (!qualityMap) {
+            qualityMap = new Map();
+            movieByKey.set(movieKey, qualityMap);
+          }
+          if (!qualityMap.has(quality)) {
+            if (qualityMap.size < 2) {
+              qualityMap.set(quality, cand);
+            } else {
+              const worstExisting = [...qualityMap.keys()].sort((a, b) => {
+                const idxA = MOVIE_QUALITY_PRIORITY.indexOf(a);
+                const idxB = MOVIE_QUALITY_PRIORITY.indexOf(b);
+                return (idxB === -1 ? 99 : idxB) - (idxA === -1 ? 99 : idxA);
+              })[0];
+              const newRank = MOVIE_QUALITY_PRIORITY.indexOf(quality);
+              const worstRank = MOVIE_QUALITY_PRIORITY.indexOf(worstExisting);
+              if ((newRank === -1 ? 99 : newRank) < (worstRank === -1 ? 99 : worstRank)) {
+                qualityMap.delete(worstExisting);
+                qualityMap.set(quality, cand);
+              }
+            }
+          }
+        }
+      }
+
+      const toInsert = [...episodeByKey.values()];
+      for (const qualityMap of movieByKey.values()) {
+        for (const cand of qualityMap.values()) toInsert.push(cand);
+      }
+
+      for (const item of toInsert) {
+        let seriesId: number | null = null;
+        if (item.parsed.mediaType === 'episode' && item.parsed.seriesTitle && item.parsed.cleanSeriesTitle) {
+          const series = upsertSeries({
+            title: item.parsed.seriesTitle,
+            cleanTitle: item.parsed.cleanSeriesTitle,
+            category: item.parsed.category === 'anime' ? 'anime' : 'series',
+          });
+          seriesId = series.id;
+        }
+
+        const tgUri = `tg://${ch.channel}/${item.msgId}`;
+        upsertMediaItem({
+          series_id: seriesId,
+          folder_id: null,
+          title: item.parsed.episodeTitle,
+          file_path: tgUri,
+          stream_url: tgUri,
+          media_type: item.parsed.mediaType,
+          category: item.parsed.category,
+          season_number: item.parsed.seasonNumber,
+          episode_number: item.parsed.episodeNumber,
+          duration: item.duration,
+          video_codec: item.videoCodec,
+          audio_codec: item.audioCodec,
+          width: item.width,
+          height: item.height,
+          thumbnail_path: null,
+          year: item.parsed.year,
+          subtitles_json: '[]',
+        });
+        totalAdded += 1;
+      }
+    } catch {
+      // Skip unreachable channel
+    }
+  }
+
+  if (totalAdded > 0) {
+    await enrichLibraryMetadata(undefined, false).catch(() => {});
+  }
+
+  return { added: totalAdded, matched: totalMatched };
+}
+
 export interface TelegramMediaDescriptor {
   media: Api.MessageMediaDocument;
   totalSize: number;

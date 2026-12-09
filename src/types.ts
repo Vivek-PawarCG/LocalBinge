@@ -277,6 +277,7 @@ declare global {
         category: FolderCategory
       ) => Promise<{ added: number; title: string }>;
       tgRemoveChannel: (id: number, channel: string) => Promise<boolean>;
+      tgSearchChannels: (query: string) => Promise<{ added: number; matched: number }>;
     };
   }
 }
