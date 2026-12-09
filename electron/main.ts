@@ -500,6 +500,51 @@ app.whenReady().then(async () => {
     return true;
   });
 
+  ipcMain.handle('get-app-version', () => app.getVersion());
+
+  ipcMain.handle('check-for-updates', async () => {
+    if (!app.isPackaged) {
+      const devStatus: UpdateStatus = {
+        status: 'not-available',
+        version: app.getVersion(),
+        message: 'Running in development mode. Install a packaged release to check GitHub updates.',
+      };
+      sendUpdateStatus(devStatus);
+      return devStatus;
+    }
+    try {
+      sendUpdateStatus({ status: 'checking', version: app.getVersion(), message: 'Checking for updates...' });
+      const res = await autoUpdater.checkForUpdates();
+      const latestVer = res?.updateInfo?.version;
+      if (latestVer && latestVer !== app.getVersion()) {
+        const status: UpdateStatus = { status: 'available', version: latestVer };
+        sendUpdateStatus(status);
+        return status;
+      }
+      const upToDate: UpdateStatus = {
+        status: 'not-available',
+        version: app.getVersion(),
+        message: `You're up to date (v${app.getVersion()}).`,
+      };
+      sendUpdateStatus(upToDate);
+      return upToDate;
+    } catch (err) {
+      const errStatus: UpdateStatus = {
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Failed to check for updates.',
+      };
+      sendUpdateStatus(errStatus);
+      return errStatus;
+    }
+  });
+
+  ipcMain.handle('download-update', async () => {
+    if (!app.isPackaged) return false;
+    sendUpdateStatus({ status: 'downloading', percent: 0, message: 'Starting download...' });
+    await autoUpdater.downloadUpdate();
+    return true;
+  });
+
   ipcMain.handle('install-update', () => {
     isQuitting = true;
     autoUpdater.quitAndInstall();
@@ -508,14 +553,37 @@ app.whenReady().then(async () => {
   await createWindow();
 
   if (app.isPackaged) {
-    autoUpdater.autoDownload = true;
+    autoUpdater.autoDownload = false;
+    autoUpdater.on('checking-for-update', () => {
+      sendUpdateStatus({ status: 'checking', version: app.getVersion(), message: 'Checking for updates...' });
+    });
     autoUpdater.on('update-available', (info) => {
       sendUpdateStatus({ status: 'available', version: info.version });
+    });
+    autoUpdater.on('update-not-available', () => {
+      sendUpdateStatus({
+        status: 'not-available',
+        version: app.getVersion(),
+        message: `You're up to date (v${app.getVersion()}).`,
+      });
+    });
+    autoUpdater.on('download-progress', (progress) => {
+      sendUpdateStatus({
+        status: 'downloading',
+        percent: Math.round(progress.percent || 0),
+        message: `Downloading update (${Math.round(progress.percent || 0)}%)...`,
+      });
     });
     autoUpdater.on('update-downloaded', (info) => {
       sendUpdateStatus({ status: 'downloaded', version: info.version });
     });
-    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    autoUpdater.on('error', (err) => {
+      sendUpdateStatus({
+        status: 'error',
+        message: err?.message || 'Update check failed.',
+      });
+    });
+    autoUpdater.checkForUpdates().catch(() => {});
   }
 
   app.on('activate', () => {

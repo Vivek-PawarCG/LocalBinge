@@ -268,6 +268,21 @@ export const api = {
     return apiFetch<WatchStats>(`/api/stats?profileId=${profileId}`);
   },
 
+  getAppVersion: async (): Promise<string> => {
+    if (window.bingeflix) return window.bingeflix.getAppVersion();
+    return 'web';
+  },
+
+  checkForUpdates: async (): Promise<UpdateStatus> => {
+    if (window.bingeflix) return window.bingeflix.checkForUpdates();
+    return { status: 'not-available', message: 'Updates are only available in the desktop app.' };
+  },
+
+  downloadUpdate: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.downloadUpdate();
+    return false;
+  },
+
   installUpdate: async (): Promise<void> => {
     if (window.bingeflix) return window.bingeflix.installUpdate();
   },

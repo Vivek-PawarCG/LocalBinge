@@ -48,6 +48,9 @@ contextBridge.exposeInMainWorld('bingeflix', {
     return () => ipcRenderer.removeListener('scan-progress', listener);
   },
   getWatchStats: (profileId = 1) => ipcRenderer.invoke('get-watch-stats', profileId),
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  downloadUpdate: () => ipcRenderer.invoke('download-update'),
   installUpdate: () => ipcRenderer.invoke('install-update'),
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => callback(status);

@@ -152,8 +152,9 @@ export interface WatchStats {
 }
 
 export interface UpdateStatus {
-  status: 'available' | 'downloaded' | 'error';
+  status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
   version?: string;
+  percent?: number;
   message?: string;
 }
 

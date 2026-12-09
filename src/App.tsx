@@ -994,6 +994,7 @@ export const App: React.FC = () => {
           onClearAndRescan={handleClearAndRescan}
           onFetchAllPosters={handleFetchAllPosters}
           scanProgress={scanProgress}
+          updateStatus={updateStatus}
           onPauseScan={handlePauseScan}
           onResumeScan={handleResumeScan}
           onStopScan={handleStopScan}
@@ -1049,20 +1050,30 @@ export const App: React.FC = () => {
         />
       )}
 
-      {updateStatus && (
-        <div className="update-banner">
-          <span style={{ fontSize: 13, fontWeight: 600 }}>
-            {updateStatus.status === 'downloaded'
-              ? `LocalBinge v${updateStatus.version} is ready!`
-              : `Downloading LocalBinge v${updateStatus.version}...`}
-          </span>
-          {updateStatus.status === 'downloaded' && (
-            <button className="icon-btn primary" onClick={() => api.installUpdate()}>
-              Restart &amp; Update
-            </button>
-          )}
-        </div>
-      )}
+      {updateStatus &&
+        (updateStatus.status === 'available' ||
+          updateStatus.status === 'downloading' ||
+          updateStatus.status === 'downloaded') && (
+          <div className="update-banner">
+            <span style={{ fontSize: 13, fontWeight: 600 }}>
+              {updateStatus.status === 'downloaded'
+                ? `LocalBinge v${updateStatus.version} is ready!`
+                : updateStatus.status === 'downloading'
+                ? `Downloading update${updateStatus.percent !== undefined ? ` (${updateStatus.percent}%)` : '...'}`
+                : `LocalBinge v${updateStatus.version} is available`}
+            </span>
+            {updateStatus.status === 'available' && (
+              <button className="icon-btn primary" onClick={() => api.downloadUpdate()}>
+                Download Update
+              </button>
+            )}
+            {updateStatus.status === 'downloaded' && (
+              <button className="icon-btn primary" onClick={() => api.installUpdate()}>
+                Restart &amp; Update
+              </button>
+            )}
+          </div>
+        )}
 
     </div>
   );

@@ -1,7 +1,22 @@
-import React, { useState } from 'react';
-import { FolderPlus, Image as ImageIcon, Link as LinkIcon, Pause, Play, RefreshCw, RotateCcw, Save, Send, Square, Tv, X } from 'lucide-react';
-import { isElectron } from '../api';
-import { AppSettings, ScanProgress } from '../types';
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FolderPlus,
+  Image as ImageIcon,
+  Link as LinkIcon,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Send,
+  Square,
+  Tv,
+  X,
+} from 'lucide-react';
+import { api, isElectron } from '../api';
+import { AppSettings, ScanProgress, UpdateStatus } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -15,6 +30,7 @@ interface SettingsModalProps {
   onClearAndRescan: () => void;
   onFetchAllPosters: () => void;
   scanProgress: ScanProgress | null;
+  updateStatus: UpdateStatus | null;
   onPauseScan: () => void;
   onResumeScan: () => void;
   onStopScan: () => void;
@@ -32,12 +48,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClearAndRescan,
   onFetchAllPosters,
   scanProgress,
+  updateStatus,
   onPauseScan,
   onResumeScan,
   onStopScan,
 }) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
   const [saving, setSaving] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    if (isElectron()) {
+      api.getAppVersion().then(setAppVersion).catch(() => {});
+    }
+  }, []);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      await api.checkForUpdates();
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -298,6 +332,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>{saving ? 'Saving...' : 'Save Settings'}</span>
           </button>
         </form>
+
+        {isElectron() && (
+          <div
+            style={{
+              marginTop: 20,
+              padding: 14,
+              borderRadius: 10,
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.1)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>App Updates</span>
+              {appVersion && (
+                <span style={{ fontSize: 12, color: '#b3b3b3' }}>Current: v{appVersion}</span>
+              )}
+            </div>
+
+            {updateStatus && (
+              <div style={{ fontSize: 12, color: updateStatus.status === 'error' ? '#ff6b72' : '#d4d4d4', marginBottom: 10 }}>
+                {updateStatus.status === 'available'
+                  ? `New version v${updateStatus.version} is available.`
+                  : updateStatus.status === 'downloaded'
+                  ? `LocalBinge v${updateStatus.version} is downloaded and ready to install.`
+                  : updateStatus.status === 'downloading'
+                  ? `Downloading update... ${updateStatus.percent ?? 0}%`
+                  : updateStatus.message || 'Ready'}
+              </div>
+            )}
+
+            {updateStatus?.status === 'downloading' && (
+              <div style={{ height: 6, background: '#262626', borderRadius: 999, overflow: 'hidden', marginBottom: 10 }}>
+                <div
+                  style={{
+                    width: `${updateStatus.percent ?? 0}%`,
+                    height: '100%',
+                    background: '#e50914',
+                    transition: 'width 0.2s ease',
+                  }}
+                />
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ flex: 1, justifyContent: 'center', padding: '9px 12px' }}
+                disabled={checkingUpdate || updateStatus?.status === 'checking' || updateStatus?.status === 'downloading'}
+                onClick={handleCheckUpdates}
+              >
+                <RefreshCw size={14} className={checkingUpdate || updateStatus?.status === 'checking' ? 'spin' : ''} />
+                <span>{checkingUpdate || updateStatus?.status === 'checking' ? 'Checking...' : 'Check for Updates'}</span>
+              </button>
+
+              {updateStatus?.status === 'available' && (
+                <button
+                  type="button"
+                  className="icon-btn primary"
+                  style={{ flex: 1, justifyContent: 'center', padding: '9px 12px' }}
+                  onClick={() => api.downloadUpdate()}
+                >
+                  <Download size={14} />
+                  <span>Download Update</span>
+                </button>
+              )}
+
+              {updateStatus?.status === 'downloaded' && (
+                <button
+                  type="button"
+                  className="icon-btn primary"
+                  style={{ flex: 1, justifyContent: 'center', padding: '9px 12px' }}
+                  onClick={() => api.installUpdate()}
+                >
+                  <CheckCircle2 size={14} />
+                  <span>Restart &amp; Install</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

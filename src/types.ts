@@ -151,8 +151,9 @@ export interface WatchStats {
 }
 
 export interface UpdateStatus {
-  status: 'available' | 'downloaded' | 'error';
+  status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
   version?: string;
+  percent?: number;
   message?: string;
 }
 
@@ -253,6 +254,9 @@ declare global {
       ) => Promise<SubtitleTrack[]>;
       onScanProgress: (callback: (progress: ScanProgress) => void) => () => void;
       getWatchStats: (profileId?: number) => Promise<WatchStats>;
+      getAppVersion: () => Promise<string>;
+      checkForUpdates: () => Promise<UpdateStatus>;
+      downloadUpdate: () => Promise<boolean>;
       installUpdate: () => Promise<void>;
       onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
       tgStatus: () => Promise<TelegramStatus>;
