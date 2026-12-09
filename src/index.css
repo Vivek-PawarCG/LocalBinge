@@ -600,6 +600,12 @@ select {
   border-radius: 6px 6px 0 0;
 }
 
+.media-card:focus-visible {
+  outline: 2px solid #e50914;
+  outline-offset: 3px;
+  z-index: 25;
+}
+
 .card-thumb {
   position: relative;
   width: 100%;

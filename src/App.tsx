@@ -1,20 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, FolderPlus, Link as LinkIcon, RefreshCw } from 'lucide-react';
 import { api, isElectron } from './api';
-import { FixMatchModal } from './components/FixMatchModal';
 import { HeroBanner } from './components/HeroBanner';
-import { LanModal } from './components/LanModal';
-import { LibraryModal } from './components/LibraryModal';
 import { MediaCard } from './components/MediaCard';
 import { MediaRow } from './components/MediaRow';
 import { Navbar, NavTab } from './components/Navbar';
 import { ProfileGate } from './components/ProfileGate';
-import { SeriesModal } from './components/SeriesModal';
-import { SettingsModal } from './components/SettingsModal';
-import { StatsView } from './components/StatsView';
-import { StreamUrlModal } from './components/StreamUrlModal';
-import { TelegramModal } from './components/TelegramModal';
-import { VideoPlayer } from './components/VideoPlayer';
+import { groupMoviesByTitle } from './utils/movieGrouping';
+
+const FixMatchModal = lazy(() => import('./components/FixMatchModal').then((m) => ({ default: m.FixMatchModal })));
+const LanModal = lazy(() => import('./components/LanModal').then((m) => ({ default: m.LanModal })));
+const LibraryModal = lazy(() => import('./components/LibraryModal').then((m) => ({ default: m.LibraryModal })));
+const SeriesModal = lazy(() => import('./components/SeriesModal').then((m) => ({ default: m.SeriesModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
+const StreamUrlModal = lazy(() => import('./components/StreamUrlModal').then((m) => ({ default: m.StreamUrlModal })));
+const TelegramModal = lazy(() => import('./components/TelegramModal').then((m) => ({ default: m.TelegramModal })));
+const VideoPlayer = lazy(() => import('./components/VideoPlayer').then((m) => ({ default: m.VideoPlayer })));
 import {
   AppSettings,
   FolderCategory,
@@ -56,6 +58,8 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [tgSearching, setTgSearching] = useState<boolean>(false);
   const [tgSearchNote, setTgSearchNote] = useState<string>('');
+  const [ephemeralMovies, setEphemeralMovies] = useState<MediaItem[]>([]);
+  const [ephemeralSeries, setEphemeralSeries] = useState<Array<{ series: SeriesItem; episodes: MediaItem[] }>>([]);
   const [scrolled, setScrolled] = useState<boolean>(false);
 
   const [showLibraryModal, setShowLibraryModal] = useState<boolean>(false);
@@ -134,19 +138,41 @@ export const App: React.FC = () => {
 
   const handleOpenSeries = async (seriesId: number) => {
     if (!activeProfile) return;
+    if (seriesId < 0) {
+      const eph = ephemeralSeries.find((e) => e.series.id === seriesId);
+      if (eph) {
+        setSelectedSeries(eph);
+      }
+      return;
+    }
     const details = await api.getSeriesDetails(seriesId, activeProfile.id);
     if (details.series) {
       setSelectedSeries({ series: details.series, episodes: details.episodes });
     }
   };
 
+  const commitIfEphemeral = async (item: MediaItem): Promise<MediaItem> => {
+    if (item.id > 0 || !activeProfile) return item;
+    const saved = await api.commitEphemeralMedia(item);
+    await loadLibrary(activeProfile.id);
+    return saved;
+  };
+
   const handlePlayMedia = async (item: MediaItem, queue: MediaItem[] = []) => {
     if (!activeProfile) return;
-    const fresh = await api.getMediaById(item.id, activeProfile.id);
-    const target = fresh || item;
+    let target = item;
+    if (item.id < 0) {
+      target = await commitIfEphemeral(item);
+    } else {
+      const fresh = await api.getMediaById(item.id, activeProfile.id);
+      if (fresh) target = { ...fresh, versions: item.versions };
+    }
     if (target.media_type === 'episode' && target.series_id && queue.length === 0) {
       const details = await api.getSeriesDetails(target.series_id, activeProfile.id);
       setPlayerState({ media: target, queue: details.episodes });
+    } else if (queue.some((qItem) => qItem.id < 0)) {
+      const committedQueue = await Promise.all(queue.map((qItem) => commitIfEphemeral(qItem)));
+      setPlayerState({ media: target, queue: committedQueue });
     } else {
       setPlayerState({ media: target, queue });
     }
@@ -154,6 +180,13 @@ export const App: React.FC = () => {
 
   const handlePlaySeries = async (seriesId: number) => {
     if (!activeProfile) return;
+    if (seriesId < 0) {
+      const eph = ephemeralSeries.find((e) => e.series.id === seriesId);
+      if (eph && eph.episodes.length > 0) {
+        await handlePlayMedia(eph.episodes[0], eph.episodes);
+      }
+      return;
+    }
     const details = await api.getSeriesDetails(seriesId, activeProfile.id);
     const episodes = details.episodes;
     if (episodes.length === 0) return;
@@ -170,9 +203,23 @@ export const App: React.FC = () => {
     await loadLibrary(activeProfile.id);
   };
 
-  const handleToggleMyList = async (itemType: 'media' | 'series', itemId: number) => {
+  const handleToggleMyList = async (itemType: 'media' | 'series', itemId: number, ephMedia?: MediaItem) => {
     if (!activeProfile) return;
-    await api.toggleMyList(activeProfile.id, itemType, itemId);
+    let targetId = itemId;
+    if (itemId < 0) {
+      if (itemType === 'media' && ephMedia) {
+        const saved = await commitIfEphemeral(ephMedia);
+        targetId = saved.id;
+      } else if (itemType === 'series') {
+        const eph = ephemeralSeries.find((e) => e.series.id === itemId);
+        if (eph && eph.episodes[0]) {
+          const savedEp = await commitIfEphemeral(eph.episodes[0]);
+          if (savedEp.series_id) targetId = savedEp.series_id;
+        }
+      }
+    }
+    if (targetId <= 0) return;
+    await api.toggleMyList(activeProfile.id, itemType, targetId);
     await loadLibrary(activeProfile.id);
   };
 
@@ -302,19 +349,18 @@ export const App: React.FC = () => {
   const tvSeries = useMemo(() => visibleSeries.filter((s) => s.category === 'series'), [visibleSeries]);
   const animeSeries = useMemo(() => visibleSeries.filter((s) => s.category === 'anime'), [visibleSeries]);
 
-  const filteredMovies = useMemo(
-    () =>
-      library.movies.filter((m) => {
-        if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
-        return (
-          !q ||
-          m.title.toLowerCase().includes(q) ||
-          (m.genres || '').toLowerCase().includes(q) ||
-          (m.overview || '').toLowerCase().includes(q)
-        );
-      }),
-    [library.movies, isKids, q]
-  );
+  const filteredMovies = useMemo(() => {
+    const raw = library.movies.filter((m) => {
+      if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
+      return (
+        !q ||
+        m.title.toLowerCase().includes(q) ||
+        (m.genres || '').toLowerCase().includes(q) ||
+        (m.overview || '').toLowerCase().includes(q)
+      );
+    });
+    return groupMoviesByTitle(raw);
+  }, [library.movies, isKids, q]);
 
   const filteredStreams = useMemo(
     () =>
@@ -423,6 +469,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     const qTrim = searchQuery.trim();
     setTgSearchNote('');
+    setEphemeralMovies([]);
+    setEphemeralSeries([]);
     if (!activeProfile || !isElectron() || qTrim.length < 3) {
       setTgSearching(false);
       return;
@@ -434,7 +482,12 @@ export const App: React.FC = () => {
       try {
         const res = await api.tgSearchChannels(qTrim);
         if (cancelled) return;
-        if (res.added > 0) {
+        if (res.ephemeralMovies?.length || res.ephemeralSeries?.length) {
+          setEphemeralMovies(groupMoviesByTitle(res.ephemeralMovies || []));
+          setEphemeralSeries(res.ephemeralSeries || []);
+          const totalEph = (res.ephemeralMovies?.length || 0) + (res.ephemeralSeries?.length || 0);
+          setTgSearchNote(`Found ${totalEph} result${totalEph === 1 ? '' : 's'} on Telegram (click Play or + to save)`);
+        } else if (res.added > 0) {
           await loadLibrary(activeProfile.id);
           if (!cancelled) {
             setTgSearchNote(`Fetched ${res.added} new item${res.added === 1 ? '' : 's'} from Telegram`);
@@ -452,6 +505,96 @@ export const App: React.FC = () => {
       window.clearTimeout(timer);
     };
   }, [searchQuery, activeProfile, loadLibrary]);
+
+  // Keyboard & TV remote spatial navigation across media cards
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        playerState ||
+        selectedSeries ||
+        showSettingsModal ||
+        showLibraryModal ||
+        showStreamModal ||
+        showLanModal ||
+        showTelegramModal ||
+        fixMatchTarget ||
+        confirmModal
+      ) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        if (e.key === 'Escape') activeEl?.blur();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (searchQuery) setSearchQuery('');
+        else if (selectedGenre) setSelectedGenre(null);
+        return;
+      }
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      const cards = Array.from(document.querySelectorAll<HTMLElement>('.media-card'));
+      if (cards.length === 0) return;
+
+      const curIdx = activeEl ? cards.indexOf(activeEl) : -1;
+      if (curIdx === -1) {
+        e.preventDefault();
+        cards[0].focus();
+        cards[0].scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+        return;
+      }
+
+      e.preventDefault();
+      if (e.key === 'ArrowRight') {
+        const next = cards[Math.min(cards.length - 1, curIdx + 1)];
+        next.focus();
+        next.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      } else if (e.key === 'ArrowLeft') {
+        const prev = cards[Math.max(0, curIdx - 1)];
+        prev.focus();
+        prev.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      } else {
+        const curRect = cards[curIdx].getBoundingClientRect();
+        const curCx = curRect.left + curRect.width / 2;
+        const curCy = curRect.top + curRect.height / 2;
+        const goingDown = e.key === 'ArrowDown';
+        let best: HTMLElement | null = null;
+        let bestScore = Infinity;
+        for (const c of cards) {
+          if (c === cards[curIdx]) continue;
+          const r = c.getBoundingClientRect();
+          const cy = r.top + r.height / 2;
+          const dy = cy - curCy;
+          if (goingDown ? dy <= 20 : dy >= -20) continue;
+          const cx = r.left + r.width / 2;
+          const score = Math.abs(dy) * 2 + Math.abs(cx - curCx);
+          if (score < bestScore) {
+            bestScore = score;
+            best = c;
+          }
+        }
+        if (best) {
+          best.focus();
+          best.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    playerState,
+    selectedSeries,
+    showSettingsModal,
+    showLibraryModal,
+    showStreamModal,
+    showLanModal,
+    showTelegramModal,
+    fixMatchTarget,
+    confirmModal,
+    searchQuery,
+    selectedGenre,
+  ]);
 
   if (!activeProfile) {
     return (
@@ -529,7 +672,9 @@ export const App: React.FC = () => {
 
           {visibleSeries.length === 0 &&
           filteredMovies.length === 0 &&
-          filteredStreams.length === 0 ? (
+          filteredStreams.length === 0 &&
+          ephemeralSeries.length === 0 &&
+          ephemeralMovies.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '72px 24px', color: '#9e9e9e' }}>
               <p style={{ fontSize: 16, marginBottom: 8 }}>
                 Your search for &quot;{searchQuery}&quot; did not have any matches.
@@ -538,6 +683,28 @@ export const App: React.FC = () => {
             </div>
           ) : (
             <div className="media-grid" style={{ padding: 0 }}>
+              {ephemeralSeries.map((entry) => (
+                <MediaCard
+                  key={`eph-s-${entry.series.id}`}
+                  series={entry.series}
+                  serverPort={serverPort}
+                  inMyList={false}
+                  onClick={() => handleOpenSeries(entry.series.id)}
+                  onPlayDirect={() => handlePlaySeries(entry.series.id)}
+                  onOpenEpisodes={() => handleOpenSeries(entry.series.id)}
+                  onToggleMyList={() => handleToggleMyList('series', entry.series.id)}
+                />
+              ))}
+              {ephemeralMovies.map((m) => (
+                <MediaCard
+                  key={`eph-m-${m.id}`}
+                  media={m}
+                  serverPort={serverPort}
+                  inMyList={false}
+                  onClick={() => handlePlayMedia(m)}
+                  onToggleMyList={() => handleToggleMyList('media', m.id, m)}
+                />
+              ))}
               {visibleSeries.map((s) => (
                 <MediaCard
                   key={`sr-s-${s.id}`}
@@ -623,13 +790,15 @@ export const App: React.FC = () => {
           </div>
         </div>
       ) : activeTab === 'stats' ? (
-        <StatsView
-          profile={activeProfile}
-          serverPort={serverPort}
-          moviesCount={library.movies.length}
-          seriesCount={library.series.length}
-          onPlayMedia={(item) => handlePlayMedia(item)}
-        />
+        <Suspense fallback={null}>
+          <StatsView
+            profile={activeProfile}
+            serverPort={serverPort}
+            moviesCount={library.movies.length}
+            seriesCount={library.series.length}
+            onPlayMedia={(item) => handlePlayMedia(item)}
+          />
+        </Suspense>
       ) : activeTab === 'home' && selectedGenre ? (
         <div className="search-page">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 20 }}>
@@ -1019,6 +1188,7 @@ export const App: React.FC = () => {
         </>
       )}
 
+      <Suspense fallback={null}>
       {selectedSeries && (
         <SeriesModal
           series={selectedSeries.series}
@@ -1144,6 +1314,7 @@ export const App: React.FC = () => {
           onProgressSaved={() => loadLibrary(activeProfile.id)}
         />
       )}
+      </Suspense>
 
       {updateStatus &&
         (updateStatus.status === 'available' ||

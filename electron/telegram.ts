@@ -3,16 +3,17 @@ import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import {
   addTelegramChannel,
+  getSettings,
   getTelegramChannels,
   getTelegramConfig,
   saveTelegramConfig,
   upsertMediaItem,
   upsertSeries,
 } from './db';
-import { enrichLibraryMetadata } from './metadata';
+import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
 import { isScanStopped, waitIfPaused } from './scanControl';
 import { parseMediaPath } from './scanner';
-import { FolderCategory, ScanProgress, TelegramDialogItem, TelegramStatus } from './types';
+import { FolderCategory, MediaItem, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -20,7 +21,7 @@ const bigInt = require('big-integer');
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.flv', '.wmv']);
 
-function isCombinedSeriesFile(fileName: string): boolean {
+export function isCombinedSeriesFile(fileName: string): boolean {
   const norm = fileName.replace(/_/g, ' ');
   if (/\b(combined|complete|pack|batch)\b/i.test(norm)) return true;
   if (/S\d{1,2}\s*E\d{1,3}\s*[-–~]\s*E?\d{1,3}\b/i.test(norm)) return true;
@@ -29,7 +30,7 @@ function isCombinedSeriesFile(fileName: string): boolean {
   return false;
 }
 
-function detectQualityBucket(fileName: string, height: number | null): number {
+export function detectQualityBucket(fileName: string, height: number | null): number {
   if (/2160p|4k/i.test(fileName)) return 2160;
   if (/1080p/i.test(fileName)) return 1080;
   if (/720p/i.test(fileName)) return 720;
@@ -375,10 +376,15 @@ export async function scanTelegramChannel(
       audioCodec: detectedAudioCodec,
     };
 
+    const settings = getSettings();
+    const seriesPref = settings.tgSeriesQuality || '720';
+    const include4k = settings.tgInclude4kMovies !== false;
+
     if (parsed.mediaType === 'episode') {
-      // Eliminate combined/season-pack series files and strictly keep 720p only
+      // Eliminate combined/season-pack series files and respect quality preference
       if (isCombinedSeriesFile(fileName)) continue;
-      if (quality !== 720) continue;
+      if (seriesPref === '720' && quality !== 720) continue;
+      if (seriesPref === '1080' && quality !== 1080) continue;
 
       const epKey = `${parsed.cleanSeriesTitle || parsed.seriesTitle || 'series'}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
       if (!episodeByKey.has(epKey)) {
@@ -386,6 +392,7 @@ export async function scanTelegramChannel(
         pendingBatch.push(candidate);
       }
     } else {
+      if (!include4k && quality === 2160) continue;
       const movieKey = `${parsed.episodeTitle.toLowerCase().trim()}::${parsed.year ?? ''}`;
       let qualityMap = movieByKey.get(movieKey);
       if (!qualityMap) {
@@ -456,7 +463,12 @@ export async function scanAllTelegramChannels(
 
 export async function searchAndFetchTelegramChannels(
   query: string
-): Promise<{ added: number; matched: number }> {
+): Promise<{
+  added: number;
+  matched: number;
+  ephemeralMovies?: MediaItem[];
+  ephemeralSeries?: Array<{ series: SeriesItem; episodes: MediaItem[] }>;
+}> {
   const q = query.trim();
   if (q.length < 2) return { added: 0, matched: 0 };
 
@@ -465,9 +477,17 @@ export async function searchAndFetchTelegramChannels(
   const status = await getTelegramStatus();
   if (!status.authorized) return { added: 0, matched: 0 };
 
+  const settings = getSettings();
+  const isEphemeral = settings.ephemeralSearch !== false;
+  const seriesPref = settings.tgSeriesQuality || '720';
+  const include4k = settings.tgInclude4kMovies !== false;
+
   const client = await getClient();
   let totalAdded = 0;
   let totalMatched = 0;
+  let nextTempId = -1;
+  const ephemeralMovies: MediaItem[] = [];
+  const ephemeralSeriesMap = new Map<string, { series: SeriesItem; episodes: MediaItem[] }>();
 
   for (const ch of channels) {
     try {
@@ -540,10 +560,13 @@ export async function searchAndFetchTelegramChannels(
         const cand = { msgId: msg.id, parsed, duration, width, height, videoCodec, audioCodec };
 
         if (parsed.mediaType === 'episode') {
-          if (isCombinedSeriesFile(fileName) || quality !== 720) continue;
+          if (isCombinedSeriesFile(fileName)) continue;
+          if (seriesPref === '720' && quality !== 720) continue;
+          if (seriesPref === '1080' && quality !== 1080) continue;
           const epKey = `${parsed.cleanSeriesTitle || parsed.seriesTitle || 'series'}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
           if (!episodeByKey.has(epKey)) episodeByKey.set(epKey, cand);
         } else {
+          if (!include4k && quality === 2160) continue;
           const movieKey = `${parsed.episodeTitle.toLowerCase().trim()}::${parsed.year ?? ''}`;
           let qualityMap = movieByKey.get(movieKey);
           if (!qualityMap) {
@@ -575,7 +598,74 @@ export async function searchAndFetchTelegramChannels(
         for (const cand of qualityMap.values()) toInsert.push(cand);
       }
 
+      const now = new Date().toISOString();
       for (const item of toInsert) {
+        const tgUri = `tg://${ch.channel}/${item.msgId}`;
+        if (isEphemeral) {
+          const tempMedia: MediaItem = {
+            id: nextTempId--,
+            series_id: null,
+            folder_id: null,
+            title: item.parsed.episodeTitle,
+            file_path: tgUri,
+            stream_url: tgUri,
+            media_type: item.parsed.mediaType,
+            category: item.parsed.category,
+            season_number: item.parsed.seasonNumber,
+            episode_number: item.parsed.episodeNumber,
+            duration: item.duration,
+            video_codec: item.videoCodec,
+            audio_codec: item.audioCodec,
+            width: item.width,
+            height: item.height,
+            thumbnail_path: null,
+            poster_url: null,
+            backdrop_url: null,
+            logo_url: null,
+            overview: null,
+            genres: null,
+            year: item.parsed.year,
+            subtitles_json: '[]',
+            added_at: now,
+            series_title: item.parsed.seriesTitle,
+          };
+
+          if (item.parsed.mediaType === 'episode' && item.parsed.seriesTitle && item.parsed.cleanSeriesTitle) {
+            const sKey = item.parsed.cleanSeriesTitle;
+            let resolvedEntry = ephemeralSeriesMap.get(sKey);
+            if (!resolvedEntry) {
+              const tempSeriesId = nextTempId--;
+              resolvedEntry = {
+                series: {
+                  id: tempSeriesId,
+                  title: item.parsed.seriesTitle,
+                  clean_title: item.parsed.cleanSeriesTitle,
+                  category: item.parsed.category === 'anime' ? 'anime' : 'series',
+                  poster_url: null,
+                  backdrop_url: null,
+                  logo_url: null,
+                  overview: null,
+                  genres: null,
+                  year: item.parsed.year,
+                  rating: null,
+                  total_episodes: null,
+                  metadata_source: null,
+                  updated_at: now,
+                  episode_count: 0,
+                },
+                episodes: [],
+              };
+              ephemeralSeriesMap.set(sKey, resolvedEntry);
+            }
+            tempMedia.series_id = resolvedEntry.series.id;
+            resolvedEntry.episodes.push(tempMedia);
+            resolvedEntry.series.episode_count = resolvedEntry.episodes.length;
+          } else {
+            ephemeralMovies.push(tempMedia);
+          }
+          continue;
+        }
+
         let seriesId: number | null = null;
         if (item.parsed.mediaType === 'episode' && item.parsed.seriesTitle && item.parsed.cleanSeriesTitle) {
           const series = upsertSeries({
@@ -586,7 +676,6 @@ export async function searchAndFetchTelegramChannels(
           seriesId = series.id;
         }
 
-        const tgUri = `tg://${ch.channel}/${item.msgId}`;
         upsertMediaItem({
           series_id: seriesId,
           folder_id: null,
@@ -613,11 +702,97 @@ export async function searchAndFetchTelegramChannels(
     }
   }
 
+  if (isEphemeral) {
+    // Enrich transient movies/series posters in memory without touching DB
+    const metaCache = new Map<string, Promise<Awaited<ReturnType<typeof fetchMovieMetadata>>>>();
+    await Promise.all(
+      ephemeralMovies.slice(0, 12).map(async (m) => {
+        const key = `${m.title.toLowerCase()}::${m.year ?? ''}`;
+        let p = metaCache.get(key);
+        if (!p) {
+          p = fetchMovieMetadata(m.title, m.year).catch(() => null);
+          metaCache.set(key, p);
+        }
+        const meta = await p;
+        if (meta) {
+          m.poster_url = meta.poster_url;
+          m.backdrop_url = meta.backdrop_url;
+          m.logo_url = meta.logo_url;
+          m.overview = meta.overview;
+          m.genres = meta.genres;
+          if (meta.year) m.year = meta.year;
+        }
+      })
+    );
+
+    const ephemeralSeries = Array.from(ephemeralSeriesMap.values());
+    await Promise.all(
+      ephemeralSeries.slice(0, 6).map(async (entry) => {
+        const meta = await fetchMovieMetadata(entry.series.title, entry.series.year).catch(() => null);
+        if (meta) {
+          entry.series.poster_url = meta.poster_url;
+          entry.series.backdrop_url = meta.backdrop_url;
+          entry.series.logo_url = meta.logo_url;
+          entry.series.overview = meta.overview;
+          entry.series.genres = meta.genres;
+        }
+      })
+    );
+
+    return { added: 0, matched: totalMatched, ephemeralMovies, ephemeralSeries };
+  }
+
   if (totalAdded > 0) {
     await enrichLibraryMetadata(undefined, false).catch(() => {});
   }
 
   return { added: totalAdded, matched: totalMatched };
+}
+
+export function commitEphemeralMedia(item: MediaItem): MediaItem {
+  if (item.id > 0) return item;
+  let seriesId: number | null = null;
+  if (item.media_type === 'episode' && item.series_title) {
+    const series = upsertSeries({
+      title: item.series_title,
+      cleanTitle: item.series_title.toLowerCase(),
+      category: item.category === 'anime' ? 'anime' : 'series',
+    });
+    seriesId = series.id;
+  }
+
+  const saved = upsertMediaItem({
+    series_id: seriesId,
+    folder_id: null,
+    title: item.title,
+    file_path: item.file_path,
+    stream_url: item.stream_url || item.file_path,
+    media_type: item.media_type,
+    category: item.category,
+    season_number: item.season_number,
+    episode_number: item.episode_number,
+    duration: item.duration,
+    video_codec: item.video_codec,
+    audio_codec: item.audio_codec,
+    width: item.width,
+    height: item.height,
+    thumbnail_path: item.thumbnail_path,
+    poster_url: item.poster_url,
+    backdrop_url: item.backdrop_url,
+    logo_url: item.logo_url,
+    overview: item.overview,
+    genres: item.genres,
+    year: item.year,
+    subtitles_json: item.subtitles_json || '[]',
+  });
+
+  if (item.versions && item.versions.length > 1) {
+    const savedVersions = item.versions.map((v) =>
+      v.id === item.id ? saved : commitEphemeralMedia({ ...v, versions: undefined })
+    );
+    return { ...saved, versions: savedVersions };
+  }
+  return saved;
 }
 
 export interface TelegramMediaDescriptor {

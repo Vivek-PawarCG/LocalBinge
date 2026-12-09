@@ -1,6 +1,6 @@
 {
   "name": "localbinge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "Vivek Pawar <pawarkris0090@gmail.com>",
   "description": "Personal Netflix-style local media player with exact resume tracking, folder scanning, FFmpeg MKV/subtitle support, user profiles, watch stats, and LAN streaming.",
   "main": "dist-electron/main.js",
@@ -9,6 +9,7 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:renderer": "vite build",
     "build": "npm run build:renderer && npm run build:electron",
+    "test": "vitest run",
     "start": "npm run build && electron .",
     "package:win": "npm run build && npx electron-builder --win --publish never"
   },
@@ -86,6 +87,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.1",
     "typescript": "^5.7.2",
-    "vite": "^6.0.6"
+    "vite": "^6.0.6",
+    "vitest": "^5.1.2"
   }
 }

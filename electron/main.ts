@@ -44,6 +44,7 @@ import {
   searchOnlineSubtitles,
 } from './metadata';
 import { refreshFolderWatchers, scanAllFolders } from './scanner';
+import { scrobbleIfCompleted } from './scrobble';
 import {
   isScanPaused,
   isScanStopped,
@@ -53,7 +54,9 @@ import {
   stopScan,
 } from './scanControl';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
+import { isTeraBoxUrl, resolveTeraBoxShare } from './terabox';
 import {
+  commitEphemeralMedia,
   getTelegramStatus,
   listJoinedTelegramDialogs,
   logoutTelegram,
@@ -297,6 +300,11 @@ app.whenReady().then(async () => {
     'update-progress',
     (_event, mediaId: number, position: number, duration: number, profileId = 1) => {
       updateWatchProgress(mediaId, position, duration, profileId);
+      const completed = duration > 0 && position / duration >= 0.85;
+      if (completed) {
+        const item = getMediaById(mediaId, profileId);
+        if (item) void scrobbleIfCompleted(item, true);
+      }
       return true;
     }
   );
@@ -307,7 +315,15 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('add-stream-url', async (_event, title: string, url: string, category: MediaCategory) => {
-    const cleanUrl = url.trim();
+    let cleanUrl = url.trim();
+    let autoTitle = title.trim();
+    if (isTeraBoxUrl(cleanUrl)) {
+      const tb = await resolveTeraBoxShare(cleanUrl);
+      if (tb) {
+        cleanUrl = tb.streamUrl;
+        if (!autoTitle) autoTitle = tb.title;
+      }
+    }
     const resolved = resolveStreamUrl(cleanUrl);
     let duration = 0;
     let videoCodec: string | null = null;
@@ -330,7 +346,7 @@ app.whenReady().then(async () => {
       // Remote URL might not support ffprobe; proceed with defaults
     }
 
-    const finalTitle = title.trim() || 'Untitled Stream';
+    const finalTitle = autoTitle || 'Untitled Stream';
     const meta =
       finalTitle !== 'Untitled Stream' ? await fetchMovieMetadata(finalTitle, null) : null;
 
@@ -502,6 +518,9 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('tg-search-channels', (_event, query: string) =>
     searchAndFetchTelegramChannels(query)
+  );
+  ipcMain.handle('commit-ephemeral-media', (_event, item: import('./types').MediaItem) =>
+    commitEphemeralMedia(item)
   );
 
   ipcMain.handle('get-app-version', () => app.getVersion());

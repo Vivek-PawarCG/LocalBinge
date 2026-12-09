@@ -123,6 +123,7 @@ export interface MediaItem {
   series_poster?: string | null;
   series_backdrop?: string | null;
   series_logo?: string | null;
+  versions?: MediaItem[];
 }
 
 export interface AppSettings {
@@ -131,6 +132,12 @@ export interface AppSettings {
   autoPlayNext: boolean;
   minimizeToTray: boolean;
   defaultSubtitleLang: string;
+  ephemeralSearch?: boolean;
+  tgSeriesQuality?: '720' | '1080' | 'any';
+  tgInclude4kMovies?: boolean;
+  anilistToken?: string;
+  traktClientId?: string;
+  traktAccessToken?: string;
 }
 
 export interface ScanProgress {

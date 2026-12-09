@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, ChevronDown, Film, ListVideo, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
+import { formatQualitySummary } from '../utils/movieGrouping';
 
 interface MediaCardProps {
   media?: MediaItem;
@@ -263,7 +264,11 @@ export const MediaCard: React.FC<MediaCardProps> = ({
         <div className="card-hover-meta">
           {typeLabel && <span style={{ color: '#e5e5e5', fontWeight: 700 }}>{typeLabel}</span>}
           {detailLabel && <span>• {detailLabel}</span>}
-          {isHd && <span className="card-hd-pill">HD</span>}
+          {media?.versions && media.versions.length > 1 ? (
+            <span className="card-hd-pill">{formatQualitySummary(media.versions)}</span>
+          ) : (
+            isHd && <span className="card-hd-pill">HD</span>
+          )}
         </div>
 
         {subline && (

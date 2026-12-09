@@ -311,6 +311,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
+          {isElectron() && (
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid rgba(255,255,255,0.08)',
+                marginBottom: 14,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+                Telegram &amp; Scrobbling Preferences
+              </div>
+
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <input
+                  id="ephemeralSearch"
+                  type="checkbox"
+                  style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                  checked={form.ephemeralSearch !== false}
+                  onChange={(e) => setForm({ ...form, ephemeralSearch: e.target.checked })}
+                />
+                <label htmlFor="ephemeralSearch" style={{ fontSize: 13, cursor: 'pointer' }}>
+                  Ephemeral Search (only save Telegram search results when played or added to My List)
+                </label>
+              </div>
+
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <input
+                  id="tgInclude4kMovies"
+                  type="checkbox"
+                  style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                  checked={form.tgInclude4kMovies !== false}
+                  onChange={(e) => setForm({ ...form, tgInclude4kMovies: e.target.checked })}
+                />
+                <label htmlFor="tgInclude4kMovies" style={{ fontSize: 13, cursor: 'pointer' }}>
+                  Include 4K (2160p) versions for Telegram movies
+                </label>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 10 }}>
+                <label className="form-label" style={{ fontSize: 12 }}>
+                  Telegram Series Quality Preference
+                </label>
+                <select
+                  className="form-input"
+                  value={form.tgSeriesQuality || '720'}
+                  onChange={(e) =>
+                    setForm({ ...form, tgSeriesQuality: e.target.value as '720' | '1080' | 'any' })
+                  }
+                >
+                  <option value="720">Strictly 720p (Recommended)</option>
+                  <option value="1080">Strictly 1080p</option>
+                  <option value="any">Any quality (1 copy per episode)</option>
+                </select>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 8 }}>
+                <label className="form-label" style={{ fontSize: 12 }}>
+                  AniList Access Token (optional auto-scrobble at 85%)
+                </label>
+                <input
+                  className="form-input"
+                  type="password"
+                  placeholder="Paste AniList OAuth token"
+                  value={form.anilistToken || ''}
+                  onChange={(e) => setForm({ ...form, anilistToken: e.target.value })}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <input
+                  className="form-input"
+                  type="text"
+                  placeholder="Trakt Client ID"
+                  value={form.traktClientId || ''}
+                  onChange={(e) => setForm({ ...form, traktClientId: e.target.value })}
+                />
+                <input
+                  className="form-input"
+                  type="password"
+                  placeholder="Trakt Access Token"
+                  value={form.traktAccessToken || ''}
+                  onChange={(e) => setForm({ ...form, traktAccessToken: e.target.value })}
+                />
+              </div>
+            </div>
+          )}
+
           <div className="form-group">
             <label className="form-label">Optional TMDB API Key (for richer Movie/TV posters)</label>
             <input

@@ -323,8 +323,17 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.tgRemoveChannel(id, channel);
     return false;
   },
-  tgSearchChannels: async (query: string): Promise<{ added: number; matched: number }> => {
+  tgSearchChannels: async (query: string): Promise<{
+    added: number;
+    matched: number;
+    ephemeralMovies?: import('./types').MediaItem[];
+    ephemeralSeries?: Array<{ series: import('./types').SeriesItem; episodes: import('./types').MediaItem[] }>;
+  }> => {
     if (window.bingeflix) return window.bingeflix.tgSearchChannels(query);
     return { added: 0, matched: 0 };
+  },
+  commitEphemeralMedia: async (item: import('./types').MediaItem) => {
+    if (window.bingeflix) return window.bingeflix.commitEphemeralMedia(item);
+    return item;
   },
 };

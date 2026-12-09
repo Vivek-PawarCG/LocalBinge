@@ -881,6 +881,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     zIndex: 20,
                   }}
                 >
+                  {media.versions && media.versions.length > 1 && (
+                    <div style={{ borderBottom: '1px solid rgba(255,255,255,0.12)', marginBottom: 4, paddingBottom: 4 }}>
+                      <div style={{ fontSize: 10.5, color: '#888', padding: '2px 10px', textTransform: 'uppercase' }}>
+                        Source Version
+                      </div>
+                      {media.versions.map((ver) => {
+                        const h = ver.height ?? 0;
+                        const label = h >= 2000 ? '4K (2160p)' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : h >= 400 ? '480p' : 'HD';
+                        const isActive = ver.id === media.id;
+                        return (
+                          <div
+                            key={ver.id}
+                            style={{
+                              padding: '6px 10px',
+                              fontSize: 13,
+                              cursor: 'pointer',
+                              borderRadius: 4,
+                              color: isActive ? '#e50914' : '#e5e5e5',
+                              fontWeight: isActive ? 700 : 400,
+                            }}
+                            onClick={() => {
+                              setShowQualityMenu(false);
+                              if (!isActive) {
+                                onSelectMedia({ ...ver, versions: media.versions, position: currentTime });
+                              }
+                            }}
+                          >
+                            {label}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                   {(['original', '720', '480'] as const).map((qOpt) => (
                     <div
                       key={qOpt}

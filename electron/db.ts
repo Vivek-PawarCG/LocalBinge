@@ -884,12 +884,21 @@ export function removeTelegramChannel(id: number, channel: string): void {
 export function getSettings(): AppSettings {
   const rows = queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
   const map = new Map(rows.map((r) => [r.key, r.value]));
+  const rawSeriesQ = map.get('tgSeriesQuality');
+  const tgSeriesQuality: '720' | '1080' | 'any' =
+    rawSeriesQ === '1080' || rawSeriesQ === 'any' ? rawSeriesQ : '720';
   return {
     tmdbApiKey: map.get('tmdbApiKey') ?? '',
     onlineMetadata: map.get('onlineMetadata') !== 'false',
     autoPlayNext: map.get('autoPlayNext') !== 'false',
     minimizeToTray: map.get('minimizeToTray') !== 'false',
     defaultSubtitleLang: map.get('defaultSubtitleLang') ?? 'en',
+    ephemeralSearch: map.get('ephemeralSearch') !== 'false',
+    tgSeriesQuality,
+    tgInclude4kMovies: map.get('tgInclude4kMovies') !== 'false',
+    anilistToken: map.get('anilistToken') ?? '',
+    traktClientId: map.get('traktClientId') ?? '',
+    traktAccessToken: map.get('traktAccessToken') ?? '',
   };
 }
 

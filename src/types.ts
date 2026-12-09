@@ -122,6 +122,7 @@ export interface MediaItem {
   series_poster?: string | null;
   series_backdrop?: string | null;
   series_logo?: string | null;
+  versions?: MediaItem[];
 }
 
 export interface AppSettings {
@@ -130,6 +131,12 @@ export interface AppSettings {
   autoPlayNext: boolean;
   minimizeToTray: boolean;
   defaultSubtitleLang: string;
+  ephemeralSearch?: boolean;
+  tgSeriesQuality?: '720' | '1080' | 'any';
+  tgInclude4kMovies?: boolean;
+  anilistToken?: string;
+  traktClientId?: string;
+  traktAccessToken?: string;
 }
 
 export interface ScanProgress {
@@ -277,7 +284,13 @@ declare global {
         category: FolderCategory
       ) => Promise<{ added: number; title: string }>;
       tgRemoveChannel: (id: number, channel: string) => Promise<boolean>;
-      tgSearchChannels: (query: string) => Promise<{ added: number; matched: number }>;
+      tgSearchChannels: (query: string) => Promise<{
+        added: number;
+        matched: number;
+        ephemeralMovies?: MediaItem[];
+        ephemeralSeries?: Array<{ series: SeriesItem; episodes: MediaItem[] }>;
+      }>;
+      commitEphemeralMedia: (item: MediaItem) => Promise<MediaItem>;
     };
   }
 }
