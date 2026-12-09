@@ -504,32 +504,7 @@ export const App: React.FC = () => {
         scrolled={scrolled}
       />
 
-      {!hasAnyContent ? (
-        <div className="empty-state">
-          <h1 style={{ fontSize: 34, fontWeight: 800 }}>Welcome to LocalBinge</h1>
-          <p style={{ color: '#b3b3b3', maxWidth: 520, lineHeight: 1.6 }}>
-            Your personal local Netflix. Point LocalBinge to your Movies, Series, or Anime folders
-            and it will organize everything, fetch posters, and remember the exact episode &amp;
-            timestamp you paused on.
-          </p>
-          <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
-            {isElectron() && (
-              <button
-                className="btn-play"
-                style={{ background: '#e50914', color: 'white' }}
-                onClick={() => setShowLibraryModal(true)}
-              >
-                <FolderPlus size={18} />
-                <span>Add Media Folder</span>
-              </button>
-            )}
-            <button className="btn-secondary" onClick={() => setShowStreamModal(true)}>
-              <LinkIcon size={18} />
-              <span>Add Stream URL</span>
-            </button>
-          </div>
-        </div>
-      ) : q ? (
+      {q ? (
         <div className="search-page">
           {(tgSearching || tgSearchNote) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, fontSize: 12, color: '#b3b3b3' }}>
@@ -600,6 +575,30 @@ export const App: React.FC = () => {
               ))}
             </div>
           )}
+        </div>
+      ) : !hasAnyContent ? (
+        <div className="empty-state">
+          <h1 style={{ fontSize: 34, fontWeight: 800 }}>Welcome to LocalBinge</h1>
+          <p style={{ color: '#b3b3b3', maxWidth: 520, lineHeight: 1.6 }}>
+            Search any movie or series above to fetch it on-demand from your connected Telegram
+            channels, or add local media folders.
+          </p>
+          <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
+            {isElectron() && (
+              <button
+                className="btn-play"
+                style={{ background: '#e50914', color: 'white' }}
+                onClick={() => setShowLibraryModal(true)}
+              >
+                <FolderPlus size={18} />
+                <span>Add Media Folder</span>
+              </button>
+            )}
+            <button className="btn-secondary" onClick={() => setShowStreamModal(true)}>
+              <LinkIcon size={18} />
+              <span>Add Stream URL</span>
+            </button>
+          </div>
         </div>
       ) : activeTab === 'stats' ? (
         <StatsView
