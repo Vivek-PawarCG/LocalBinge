@@ -97,6 +97,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [bgIdx, setBgIdx] = useState(0);
+
+  useEffect(() => {
+    setLogoFailed(false);
+    setBgIdx(0);
+  }, [activeIndex, slides.length]);
 
   useEffect(() => {
     if (activeIndex >= slides.length) {
@@ -123,7 +130,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   let logoUrl = '';
   let meta = '';
   let overview = '';
-  let bgUrl = '';
+  const bgCandidates: string[] = [];
   let playLabel = 'Play';
   let onPlay = () => {};
   let onInfo: (() => void) | null = null;
@@ -151,14 +158,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       (isEp
         ? `Resume right where you left off.`
         : 'Resume your movie right where you left off.');
-    bgUrl =
-      c.series_backdrop ||
-      c.backdrop_url ||
-      (c.thumbnail_path && origin
-        ? `${origin}/thumb?path=${encodeURIComponent(c.thumbnail_path)}`
-        : '') ||
-      c.poster_url ||
-      '';
+    if (c.series_backdrop) bgCandidates.push(c.series_backdrop);
+    if (c.backdrop_url) bgCandidates.push(c.backdrop_url);
+    if (c.thumbnail_path && origin) {
+      bgCandidates.push(`${origin}/thumb?path=${encodeURIComponent(c.thumbnail_path)}`);
+    }
+    if (c.series_poster) bgCandidates.push(c.series_poster);
+    if (c.poster_url) bgCandidates.push(c.poster_url);
     playLabel = 'Resume';
     onPlay = () => onPlayMedia(c);
     if (c.series_id) {
@@ -178,7 +184,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       .filter(Boolean)
       .join('  •  ');
     overview = s.overview || 'Watch episodes from your local collection.';
-    bgUrl = s.backdrop_url || s.poster_url || '';
+    if (s.backdrop_url) bgCandidates.push(s.backdrop_url);
+    if (s.poster_url) bgCandidates.push(s.poster_url);
     playLabel = 'Play';
     onPlay = () => onPlaySeries(s.id);
     onInfo = () => onOpenSeries(s.id);
@@ -189,13 +196,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     logoUrl = m.logo_url || '';
     meta = [m.year, m.duration ? formatTime(m.duration) : null].filter(Boolean).join('  •  ');
     overview = m.overview || 'Ready to stream from your local library.';
-    bgUrl =
-      m.backdrop_url ||
-      (m.thumbnail_path && origin
-        ? `${origin}/thumb?path=${encodeURIComponent(m.thumbnail_path)}`
-        : '') ||
-      m.poster_url ||
-      '';
+    if (m.backdrop_url) bgCandidates.push(m.backdrop_url);
+    if (m.thumbnail_path && origin) {
+      bgCandidates.push(`${origin}/thumb?path=${encodeURIComponent(m.thumbnail_path)}`);
+    }
+    if (m.poster_url) bgCandidates.push(m.poster_url);
     playLabel = 'Play';
     onPlay = () => onPlayMedia(m);
   }
@@ -211,13 +216,24 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     (entry) => entry.item_type === listTarget.type && entry.item_id === listTarget.id
   );
 
+  const dedupedBgs = bgCandidates.filter((u, idx) => u && bgCandidates.indexOf(u) === idx);
+  const bgUrl = dedupedBgs[bgIdx] || '';
+
   return (
     <section
       className="hero"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
     >
-      {bgUrl && <div className="hero-bg" style={{ backgroundImage: `url("${bgUrl}")` }} />}
+      {bgUrl && (
+        <img
+          className="hero-bg"
+          src={bgUrl}
+          alt={title}
+          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          onError={() => setBgIdx((prev) => prev + 1)}
+        />
+      )}
       <div className="hero-gradient" />
 
       {slides.length > 1 && (
@@ -241,7 +257,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
       <div className="hero-content">
         <div className="hero-badge">{badge}</div>
-        {logoUrl ? (
+        {logoUrl && !logoFailed ? (
           <img
             src={logoUrl}
             alt={title}
@@ -253,9 +269,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               display: 'block',
               filter: 'drop-shadow(0 4px 16px rgba(0,0,0,0.8))',
             }}
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
-            }}
+            onError={() => setLogoFailed(true)}
           />
         ) : (
           <h1 className="hero-title">{title}</h1>

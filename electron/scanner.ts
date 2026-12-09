@@ -56,7 +56,7 @@ interface ParsedMedia {
 }
 
 const RELEASE_JUNK_RE =
-  /\b(?:1080p|720p|480p|360p|2160p|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|predvd|dvdrip|hdcam|camrip|cam|ts|telesync|hdtv|remux|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|10bit|8bit|6ch|2ch|dual[\s.-]?audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors[\s.-]?cut|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
+  /\b(?:1080p?|720p?|480p?|360p?|2160p?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|predvd|dvdrip|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|10bit|8bit|6ch|2ch|dual[\s.-]?audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors[\s.-]?cut|exclusive|trailer|teaser|official|promo|full[\s.-]?movie|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
 
 function cleanName(raw: string): string {
   return raw
@@ -65,6 +65,7 @@ function cleanName(raw: string): string {
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
     .replace(/\((?:1080p|720p|480p|2160p|4k|bd|web|bluray|hevc|x264|x265|aac|flac|unrated|hindi|dual)[^)]*\)?/gi, ' ')
     .replace(/\([^)]*$/g, ' ') // Remove unclosed trailing (
+    .replace(/\(\s*\)/g, ' ') // Remove empty ()
     .replace(/[._]+/g, ' ')
     // Strip "AKA ..." / "A K A ..." alternate titles
     .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')

@@ -159,13 +159,14 @@ async function fetchTMDBMovie(queryTitle: string, year: number | null, apiKey: s
 }
 
 const SEARCH_JUNK_RE =
-  /\b(?:1080p|720p|480p|360p|2160p|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|predvd|dvdrip|hdcam|camrip|cam|ts|telesync|hdtv|remux|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors|cut|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
+  /\b(?:1080p?|720p?|480p?|360p?|2160p?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|predvd|dvdrip|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors|cut|exclusive|trailer|teaser|official|promo|full\s*movie|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
 
 function cleanSearchQuery(raw: string): string {
   return raw
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\[[^\]]*$/g, ' ')
     .replace(/\([^)]*\)?/g, ' ')
+    .replace(/\(\s*\)/g, ' ')
     .replace(/[._]+/g, ' ')
     .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')
     .replace(/(?<=\S\s+)(?:19|20)\d{2}\b.*$/g, ' ')
@@ -453,15 +454,24 @@ export async function enrichLibraryMetadata(
       let pending = movieMetaCache.get(cacheKey);
       if (!pending) {
         pending = (async () => {
+          const candidates = [cleanTitle];
+          const splitParts = cleanTitle.split(/\s+[-–:|]\s+/).map((p) => p.trim()).filter((p) => p.length >= 2);
+          if (splitParts.length > 1) {
+            candidates.push(...splitParts);
+          }
+
           let meta: Record<string, unknown> | null = null;
-          if (settings.tmdbApiKey) {
-            meta = await fetchTMDBMovie(cleanTitle, m.year, settings.tmdbApiKey);
-          }
-          if (!meta) {
-            meta = await fetchIMDbAndCinemeta(cleanTitle, m.year, 'movie');
-          }
-          if (!meta) {
-            meta = await fetchItunesMovie(cleanTitle);
+          for (const qTitle of candidates) {
+            if (settings.tmdbApiKey) {
+              meta = await fetchTMDBMovie(qTitle, m.year, settings.tmdbApiKey);
+            }
+            if (!meta) {
+              meta = await fetchIMDbAndCinemeta(qTitle, m.year, 'movie');
+            }
+            if (!meta) {
+              meta = await fetchItunesMovie(qTitle);
+            }
+            if (meta) break;
           }
           return meta;
         })();
