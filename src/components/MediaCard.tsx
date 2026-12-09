@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, ChevronDown, Film, ListVideo, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
@@ -33,10 +33,11 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   onDelete,
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
+  const [imgIdx, setImgIdx] = useState(0);
   const origin = getMediaOrigin(serverPort);
 
   let title = '';
-  let imageUrl = '';
+  const imageCandidates: string[] = [];
   let logoUrl = '';
   let progressPct = 0;
   let typeLabel = '';
@@ -73,16 +74,15 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       progressPct = Math.min(100, Math.max(2, (media.position / media.duration) * 100));
     }
 
-    if (media.series_backdrop) {
-      imageUrl = media.series_backdrop;
-    } else if (media.backdrop_url) {
-      imageUrl = media.backdrop_url;
-    } else if (landscape && media.thumbnail_path && origin) {
-      imageUrl = `${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`;
-    } else if (media.poster_url) {
-      imageUrl = media.poster_url;
-    } else if (media.thumbnail_path && origin) {
-      imageUrl = `${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`;
+    if (media.series_backdrop) imageCandidates.push(media.series_backdrop);
+    if (media.backdrop_url) imageCandidates.push(media.backdrop_url);
+    if (landscape && media.thumbnail_path && origin) {
+      imageCandidates.push(`${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`);
+    }
+    if (media.series_poster) imageCandidates.push(media.series_poster);
+    if (media.poster_url) imageCandidates.push(media.poster_url);
+    if (!landscape && media.thumbnail_path && origin) {
+      imageCandidates.push(`${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`);
     }
   } else if (series) {
     title = series.title;
@@ -95,9 +95,18 @@ export const MediaCard: React.FC<MediaCardProps> = ({
     subline = series.genres
       ? series.genres.split(',').map((g) => g.trim()).slice(0, 3).join(' • ')
       : series.overview || '';
-    imageUrl = series.backdrop_url || series.poster_url || '';
+    if (series.backdrop_url) imageCandidates.push(series.backdrop_url);
+    if (series.poster_url) imageCandidates.push(series.poster_url);
     isHd = true;
   }
+
+  const dedupedCandidates = imageCandidates.filter((u, idx) => u && imageCandidates.indexOf(u) === idx);
+  const imageUrl = dedupedCandidates[imgIdx] || '';
+
+  useEffect(() => {
+    setImgIdx(0);
+    setLogoFailed(false);
+  }, [media?.id, media?.backdrop_url, media?.poster_url, series?.id, series?.backdrop_url, series?.poster_url]);
 
   return (
     <div
@@ -113,7 +122,13 @@ export const MediaCard: React.FC<MediaCardProps> = ({
     >
       <div className="card-thumb">
         {imageUrl ? (
-          <img className="card-bg-img" src={imageUrl} alt={title} loading="lazy" />
+          <img
+            className="card-bg-img"
+            src={imageUrl}
+            alt={title}
+            loading="lazy"
+            onError={() => setImgIdx((prev) => prev + 1)}
+          />
         ) : (
           <div className="card-placeholder">
             {series ? <Tv size={28} /> : <Film size={28} />}

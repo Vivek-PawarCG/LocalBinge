@@ -548,6 +548,17 @@ export const App: React.FC = () => {
                   onPlayDirect={() => handlePlaySeries(s.id)}
                   onOpenEpisodes={() => handleOpenSeries(s.id)}
                   onToggleMyList={() => handleToggleMyList('series', s.id)}
+                  onFixMatch={() =>
+                    setFixMatchTarget({
+                      targetType: 'series',
+                      targetId: s.id,
+                      initialTitle: s.title,
+                      kind: s.category === 'anime' ? 'anime' : 'series',
+                      initialBackdrop: s.backdrop_url,
+                      initialPoster: s.poster_url,
+                      initialLogo: s.logo_url,
+                    })
+                  }
                   onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
               ))}
@@ -559,6 +570,17 @@ export const App: React.FC = () => {
                   inMyList={isInMyList('media', m.id)}
                   onClick={() => handlePlayMedia(m)}
                   onToggleMyList={() => handleToggleMyList('media', m.id)}
+                  onFixMatch={() =>
+                    setFixMatchTarget({
+                      targetType: 'media',
+                      targetId: m.id,
+                      initialTitle: m.title,
+                      kind: 'movie',
+                      initialBackdrop: m.backdrop_url,
+                      initialPoster: m.poster_url,
+                      initialLogo: m.logo_url,
+                    })
+                  }
                   onDelete={() => handleDeleteMedia(m.id, m.title)}
                 />
               ))}
@@ -894,6 +916,17 @@ export const App: React.FC = () => {
                   onPlayDirect={() => handlePlaySeries(s.id)}
                   onOpenEpisodes={() => handleOpenSeries(s.id)}
                   onToggleMyList={() => handleToggleMyList('series', s.id)}
+                  onFixMatch={() =>
+                    setFixMatchTarget({
+                      targetType: 'series',
+                      targetId: s.id,
+                      initialTitle: s.title,
+                      kind: 'series',
+                      initialBackdrop: s.backdrop_url,
+                      initialPoster: s.poster_url,
+                      initialLogo: s.logo_url,
+                    })
+                  }
                   onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
               ))}
@@ -908,6 +941,17 @@ export const App: React.FC = () => {
                   onPlayDirect={() => handlePlaySeries(s.id)}
                   onOpenEpisodes={() => handleOpenSeries(s.id)}
                   onToggleMyList={() => handleToggleMyList('series', s.id)}
+                  onFixMatch={() =>
+                    setFixMatchTarget({
+                      targetType: 'series',
+                      targetId: s.id,
+                      initialTitle: s.title,
+                      kind: 'anime',
+                      initialBackdrop: s.backdrop_url,
+                      initialPoster: s.poster_url,
+                      initialLogo: s.logo_url,
+                    })
+                  }
                   onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
               ))}
@@ -920,6 +964,17 @@ export const App: React.FC = () => {
                   inMyList={isInMyList('media', m.id)}
                   onClick={() => handlePlayMedia(m)}
                   onToggleMyList={() => handleToggleMyList('media', m.id)}
+                  onFixMatch={() =>
+                    setFixMatchTarget({
+                      targetType: 'media',
+                      targetId: m.id,
+                      initialTitle: m.title,
+                      kind: 'movie',
+                      initialBackdrop: m.backdrop_url,
+                      initialPoster: m.poster_url,
+                      initialLogo: m.logo_url,
+                    })
+                  }
                   onDelete={() => handleDeleteMedia(m.id, m.title)}
                 />
               ))}
