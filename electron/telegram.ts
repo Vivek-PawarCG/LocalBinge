@@ -233,8 +233,8 @@ export async function scanTelegramChannel(
     normalized === 'me'
       ? 'Saved Messages'
       : (entity as { title?: string; username?: string }).title ||
-        (entity as { username?: string }).username ||
-        normalized;
+      (entity as { username?: string }).username ||
+      normalized;
 
   addTelegramChannel(normalized, channelTitle, category);
 
@@ -361,8 +361,8 @@ export async function scanTelegramChannel(
     const detectedAudioCodec = /ddp|eac3|dd\+/i.test(fileName)
       ? 'eac3'
       : /\bac3\b|\bdts\b/i.test(fileName)
-      ? 'ac3'
-      : 'aac';
+        ? 'ac3'
+        : 'aac';
 
     const candidate: TgCandidate = {
       msgId: msg.id,
@@ -554,8 +554,8 @@ export async function searchAndFetchTelegramChannels(
         const audioCodec = /ddp|eac3|dd\+/i.test(fileName)
           ? 'eac3'
           : /\bac3\b|\bdts\b/i.test(fileName)
-          ? 'ac3'
-          : 'aac';
+            ? 'ac3'
+            : 'aac';
 
         const cand = { msgId: msg.id, parsed, duration, width, height, videoCodec, audioCodec };
 
@@ -728,13 +728,18 @@ export async function searchAndFetchTelegramChannels(
     const ephemeralSeries = Array.from(ephemeralSeriesMap.values());
     await Promise.all(
       ephemeralSeries.slice(0, 6).map(async (entry) => {
-        const meta = await fetchMovieMetadata(entry.series.title, entry.series.year).catch(() => null);
+        const meta = await fetchMovieMetadata(entry.series.title, entry.series.year, 'series').catch(() => null);
         if (meta) {
           entry.series.poster_url = meta.poster_url;
           entry.series.backdrop_url = meta.backdrop_url;
           entry.series.logo_url = meta.logo_url;
           entry.series.overview = meta.overview;
           entry.series.genres = meta.genres;
+          for (const ep of entry.episodes) {
+            ep.series_poster = meta.poster_url;
+            ep.series_backdrop = meta.backdrop_url;
+            ep.series_logo = meta.logo_url;
+          }
         }
       })
     );
@@ -743,7 +748,7 @@ export async function searchAndFetchTelegramChannels(
   }
 
   if (totalAdded > 0) {
-    await enrichLibraryMetadata(undefined, false).catch(() => {});
+    await enrichLibraryMetadata(undefined, false).catch(() => { });
   }
 
   return { added: totalAdded, matched: totalMatched };

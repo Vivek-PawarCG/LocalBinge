@@ -309,21 +309,55 @@ async function fetchItunesMovie(queryTitle: string) {
   };
 }
 
-export async function fetchMovieMetadata(title: string, year: number | null = null) {
+export async function fetchMovieMetadata(
+  title: string,
+  year: number | null = null,
+  kind: 'movie' | 'series' = 'movie'
+): Promise<{
+  title: string;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  logo_url: string | null;
+  overview: string | null;
+  genres: string | null;
+  year: number | null;
+} | null> {
   const settings = getSettings();
   if (!settings.onlineMetadata) return null;
+  const cleaned = cleanSearchQuery(title) || title;
   try {
-    let meta = null;
+    let meta: {
+      title: string;
+      poster_url: string | null;
+      backdrop_url: string | null;
+      logo_url?: string | null;
+      overview: string | null;
+      genres: string | null;
+      year: number | null;
+    } | null = null;
+    if (kind === 'series') {
+      if (settings.tmdbApiKey) {
+        meta = await fetchTMDBSeries(cleaned, settings.tmdbApiKey);
+      }
+      if (!meta) {
+        meta = await fetchIMDbAndCinemeta(cleaned, year, 'series');
+      }
+      if (!meta) {
+        meta = await fetchTVMaze(cleaned);
+      }
+      return meta ? { ...meta, logo_url: meta.logo_url ?? null } : null;
+    }
+
     if (settings.tmdbApiKey) {
-      meta = await fetchTMDBMovie(title, year, settings.tmdbApiKey);
+      meta = await fetchTMDBMovie(cleaned, year, settings.tmdbApiKey);
     }
     if (!meta) {
-      meta = await fetchIMDbAndCinemeta(title, year, 'movie');
+      meta = await fetchIMDbAndCinemeta(cleaned, year, 'movie');
     }
     if (!meta) {
-      meta = await fetchItunesMovie(title);
+      meta = await fetchItunesMovie(cleaned);
     }
-    return meta;
+    return meta ? { ...meta, logo_url: meta.logo_url ?? null } : null;
   } catch {
     return null;
   }
