@@ -669,36 +669,48 @@ export async function searchOnlineSubtitles(
   season?: number | null,
   episode?: number | null
 ): Promise<OnlineSubtitle[]> {
-  const q = queryTitle
-    .replace(/\b(?:19|20)\d{2}\b.*$/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  if (!q) return [];
+  const cleaned = cleanSearchQuery(queryTitle) || queryTitle.trim();
+  if (!cleaned) return [];
+
+  const candidates = [cleaned];
+  const splitParts = cleaned.split(/\s+[-–:|]\s+/).map((p) => p.trim()).filter((p) => p.length >= 2);
+  if (splitParts.length > 1) {
+    candidates.push(...splitParts);
+  }
 
   try {
-    const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
-    const imdbRes = await fetch(
-      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
-    );
-    if (!imdbRes.ok) return [];
-    const imdbJson = (await imdbRes.json()) as {
-      d?: Array<{ id?: string; qid?: string }>;
-    };
     const isSeries = season != null && episode != null;
-    const match =
-      (imdbJson.d || []).find(
-        (it) =>
-          it.id?.startsWith('tt') &&
-          (isSeries
-            ? it.qid === 'tvSeries' || it.qid === 'tvMiniSeries'
-            : it.qid === 'movie' || it.qid === 'tvMovie')
-      ) || (imdbJson.d || []).find((it) => it.id?.startsWith('tt'));
+    let imdbId: string | undefined;
 
-    if (!match?.id) return [];
+    for (const q of candidates) {
+      const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
+      const imdbRes = await fetch(
+        `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
+      );
+      if (!imdbRes.ok) continue;
+      const imdbJson = (await imdbRes.json()) as {
+        d?: Array<{ id?: string; qid?: string }>;
+      };
+      const match =
+        (imdbJson.d || []).find(
+          (it) =>
+            it.id?.startsWith('tt') &&
+            (isSeries
+              ? it.qid === 'tvSeries' || it.qid === 'tvMiniSeries'
+              : it.qid === 'movie' || it.qid === 'tvMovie')
+        ) || (imdbJson.d || []).find((it) => it.id?.startsWith('tt'));
+
+      if (match?.id) {
+        imdbId = match.id;
+        break;
+      }
+    }
+
+    if (!imdbId) return [];
 
     const subUrl = isSeries
-      ? `https://opensubtitles-v3.strem.io/subtitles/series/${match.id}:${season}:${episode}.json`
-      : `https://opensubtitles-v3.strem.io/subtitles/movie/${match.id}.json`;
+      ? `https://opensubtitles-v3.strem.io/subtitles/series/${imdbId}:${season}:${episode}.json`
+      : `https://opensubtitles-v3.strem.io/subtitles/movie/${imdbId}.json`;
 
     const sRes = await fetch(subUrl);
     if (!sRes.ok) return [];

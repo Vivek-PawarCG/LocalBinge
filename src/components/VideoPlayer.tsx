@@ -145,6 +145,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
   const [onlineSubs, setOnlineSubs] = useState<OnlineSubtitle[] | null>(null);
   const [searchingSubs, setSearchingSubs] = useState<boolean>(false);
+  const [subSearchQuery, setSubSearchQuery] = useState<string>(
+    media.series_title || media.title
+  );
   const [cueLines, setCueLines] = useState<string[]>([]);
   const [upNextDismissed, setUpNextDismissed] = useState<boolean>(false);
 
@@ -198,6 +201,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCustomSubs([]);
     setExtraServerSubs([]);
     setOnlineSubs(null);
+    setSubSearchQuery(media.series_title || media.title);
     setSubOffsetSec(0);
     setUpNextDismissed(false);
     setStreamOffset(isTranscodedFormat(media) ? startPos : 0);
@@ -543,10 +547,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  const handleSearchOnlineSubs = async () => {
+  const handleSearchOnlineSubs = async (overrideQuery?: string) => {
     setSearchingSubs(true);
     try {
-      const title = media.series_title || media.title;
+      const title = (overrideQuery ?? subSearchQuery).trim() || media.series_title || media.title;
       const list = await api.searchOnlineSubtitles(
         title,
         media.season_number,
@@ -1044,21 +1048,47 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     </div>
                   )}
 
-                  <button
-                    className="icon-btn"
-                    style={{
-                      width: '100%',
-                      justifyContent: 'center',
-                      marginTop: 8,
-                      fontSize: 12,
-                      padding: '6px 8px',
-                    }}
-                    onClick={handleSearchOnlineSubs}
-                    disabled={searchingSubs}
-                  >
-                    <Search size={13} />
-                    <span>{searchingSubs ? 'Searching...' : 'Search Online Subtitles'}</span>
-                  </button>
+                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <input
+                      type="text"
+                      value={subSearchQuery}
+                      placeholder="Enter movie / series name..."
+                      onChange={(e) => setSubSearchQuery(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSearchOnlineSubs(subSearchQuery);
+                        }
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '6px 8px',
+                        fontSize: 12,
+                        borderRadius: 6,
+                        border: '1px solid rgba(255,255,255,0.18)',
+                        background: 'rgba(0,0,0,0.5)',
+                        color: '#fff',
+                        outline: 'none',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                    <button
+                      className="icon-btn"
+                      style={{
+                        width: '100%',
+                        justifyContent: 'center',
+                        fontSize: 12,
+                        padding: '6px 8px',
+                      }}
+                      onClick={() => handleSearchOnlineSubs()}
+                      disabled={searchingSubs}
+                    >
+                      <Search size={13} />
+                      <span>{searchingSubs ? 'Searching...' : 'Search Online Subtitles'}</span>
+                    </button>
+                  </div>
 
                   {onlineSubs && (
                     <div
@@ -1072,7 +1102,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     >
                       {onlineSubs.length === 0 ? (
                         <div style={{ fontSize: 11, color: '#999', padding: 4 }}>
-                          No online subtitles found.
+                          No online subtitles found. Edit the name above and search again.
                         </div>
                       ) : (
                         onlineSubs.map((os) => (
