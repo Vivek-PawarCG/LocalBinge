@@ -51,25 +51,30 @@ function parseTelegramUri(uri: string | null | undefined): { channel: string; ms
 }
 
 function isTranscodedFormat(media: MediaItem): boolean {
+  const v = (media.video_codec || '').toLowerCase();
+  const a = (media.audio_codec || '').toLowerCase();
+  const incompatibleVideo = new Set(['hevc', 'h265', 'av1', 'mpeg4', 'mpeg2video', 'wmv3', 'vc1']).has(v);
+  const incompatibleAudio = Boolean(a && !new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']).has(a));
+
   if (parseTelegramUri(media.stream_url || media.file_path)) {
-    const a = (media.audio_codec || '').toLowerCase();
-    return Boolean(a && !new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']).has(a));
+    return incompatibleVideo || incompatibleAudio;
   }
   if (media.media_type === 'stream') {
-    return isGoogleDriveUrl(media.stream_url);
+    return isGoogleDriveUrl(media.stream_url) || incompatibleVideo || incompatibleAudio;
   }
   const lower = media.file_path.toLowerCase();
   if (
     lower.endsWith('.avi') ||
     lower.endsWith('.wmv') ||
     lower.endsWith('.flv') ||
-    lower.endsWith('.ts')
+    lower.endsWith('.ts') ||
+    lower.endsWith('.m2ts') ||
+    incompatibleVideo ||
+    incompatibleAudio
   ) {
     return true;
   }
-  const v = (media.video_codec || '').toLowerCase();
-  const a = (media.audio_codec || '').toLowerCase();
-  const nativeV = new Set(['h264', 'avc1', 'hevc', 'h265', 'vp8', 'vp9', 'av1', '']);
+  const nativeV = new Set(['h264', 'avc1', 'vp8', 'vp9', '']);
   const nativeA = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', '']);
   return !nativeV.has(v) || !nativeA.has(a);
 }
@@ -249,6 +254,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         qs ? `?${qs}` : ''
       }`;
       video.onloadedmetadata = () => {
+        if (!useTranscode && video.videoWidth === 0) {
+          setToast('Switching to compatible video stream...');
+          setStreamOffset(Math.floor(initialPos));
+          setForceTranscode(true);
+          return;
+        }
         if (!useTranscode && initialPos > 0 && video.currentTime < 2) {
           video.currentTime = initialPos;
         }
@@ -294,6 +305,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         : `${origin}/stream/${media.id}`;
       video.src = src;
       video.onloadedmetadata = () => {
+        if (!transcoded && video.videoWidth === 0) {
+          setToast('Switching to compatible video stream...');
+          setStreamOffset(Math.floor(initialPos));
+          setForceTranscode(true);
+          return;
+        }
         if (!transcoded && initialPos > 0 && video.currentTime < 2) {
           video.currentTime = initialPos;
         }
