@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cleanName, parseMediaPath } from './scanner';
-import { detectQualityBucket, isCombinedSeriesFile } from './telegram';
+import { detectQualityBucket, isCombinedSeriesFile, isSplitMoviePart } from './telegram';
 
 describe('cleanName', () => {
   it('strips unclosed brackets and release/audio junk', () => {
@@ -12,6 +12,9 @@ describe('cleanName', () => {
     expect(cleanName('The Furious A K A Huo zhe yan')).toBe('The Furious');
     expect(cleanName('Dhindora ( ) 1080')).toBe('Dhindora');
     expect(cleanName('Voltron Exclusive Trailer')).toBe('Voltron');
+    expect(cleanName('Pyaasa 128Kbps')).toBe('Pyaasa');
+    expect(cleanName('Clayface HDTC')).toBe('Clayface');
+    expect(cleanName('Good Will Hunting VCDRip 25Fps MPEG')).toBe('Good Will Hunting');
   });
 
   it('preserves numeric movie titles like 1941 and 1917', () => {
@@ -48,6 +51,13 @@ describe('telegram filters', () => {
     expect(isCombinedSeriesFile('Pride & Prejudice (2026) S01 COMBINED 720p.mkv')).toBe(true);
     expect(isCombinedSeriesFile('WandaVision S01E01-03 720p.mkv')).toBe(true);
     expect(isCombinedSeriesFile('WandaVision S01E03 720p.mkv')).toBe(false);
+  });
+
+  it('identifies split movie part files', () => {
+    expect(isSplitMoviePart('Agneepath part001.mkv')).toBe(true);
+    expect(isSplitMoviePart('Devdas part002.mp4')).toBe(true);
+    expect(isSplitMoviePart('Housefull 2 part 1.mkv')).toBe(true);
+    expect(isSplitMoviePart('Agneepath.mkv')).toBe(false);
   });
 
   it('detects quality buckets from filename or height', () => {

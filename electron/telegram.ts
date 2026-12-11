@@ -30,6 +30,11 @@ export function isCombinedSeriesFile(fileName: string): boolean {
   return false;
 }
 
+export function isSplitMoviePart(fileName: string): boolean {
+  const norm = fileName.replace(/[._-]+/g, ' ');
+  return /\b(?:part|pt|cd|disc|disk)\s*0*\d+\b/i.test(norm);
+}
+
 export function detectQualityBucket(fileName: string, height: number | null): number {
   if (/2160p|4k/i.test(fileName)) return 2160;
   if (/1080p/i.test(fileName)) return 1080;
@@ -392,6 +397,7 @@ export async function scanTelegramChannel(
         pendingBatch.push(candidate);
       }
     } else {
+      if (isSplitMoviePart(fileName)) continue;
       if (!include4k && quality === 2160) continue;
       const movieKey = `${parsed.episodeTitle.toLowerCase().trim()}::${parsed.year ?? ''}`;
       let qualityMap = movieByKey.get(movieKey);

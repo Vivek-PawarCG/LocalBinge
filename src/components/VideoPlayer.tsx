@@ -402,10 +402,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const actualPos = transcoded ? streamOffset + video.currentTime : video.currentTime;
       const totalDur = duration || (Number.isFinite(video.duration) ? video.duration : 0);
       saveCurrentProgress(actualPos, totalDur);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
     }
     onProgressSaved();
     onClose();
   }, [duration, onClose, onProgressSaved, saveCurrentProgress, streamOffset, transcoded]);
+
+  useEffect(() => {
+    return () => {
+      const video = videoRef.current;
+      if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+    };
+  }, []);
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
@@ -749,25 +766,46 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {toast && <div className="player-toast">{toast}</div>}
 
-      <div className={`player-top-bar ${!showUi && isPlaying && !isBuffering ? 'player-hidden-ui' : ''}`}>
-        <button className="player-btn" onClick={handleClose}>
+      <div
+        className={`player-top-bar ${!showUi && isPlaying && !isBuffering ? 'player-hidden-ui' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button className="player-btn" onClick={handleClose} title="Stop & Go Back">
           <ArrowLeft size={22} />
           <span style={{ fontWeight: 600, fontSize: 16 }}>{displayTitle}</span>
         </button>
 
-        {transcoded && (
-          <span
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {transcoded && (
+            <span
+              style={{
+                fontSize: 11,
+                background: 'rgba(255,255,255,0.14)',
+                padding: '4px 8px',
+                borderRadius: 4,
+                color: '#ddd',
+              }}
+            >
+              FFmpeg Stream
+            </span>
+          )}
+          <button
+            className="player-btn"
+            onClick={handleClose}
+            title="Stop Playback"
             style={{
-              fontSize: 11,
-              background: 'rgba(255,255,255,0.14)',
-              padding: '4px 8px',
-              borderRadius: 4,
-              color: '#ddd',
+              background: 'rgba(229,9,20,0.22)',
+              border: '1px solid rgba(229,9,20,0.55)',
+              padding: '5px 12px',
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 700,
+              color: '#fff',
             }}
           >
-            FFmpeg Stream
-          </span>
-        )}
+            Stop
+          </button>
+        </div>
       </div>
 
       <div className={`player-bottom-bar ${!showUi && isPlaying && !isBuffering ? 'player-hidden-ui' : ''}`}>
