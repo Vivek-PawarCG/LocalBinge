@@ -859,7 +859,8 @@ export const App: React.FC = () => {
                     media={entry.item}
                     serverPort={serverPort}
                     inMyList={isInMyList('media', entry.item.id)}
-                    onClick={() => handlePlayMedia(entry.item)}
+                    onClick={() => handleOpenMovie(entry.item)}
+                    onPlayDirect={() => handlePlayMedia(entry.item)}
                     onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
                   />
                 )
@@ -934,7 +935,8 @@ export const App: React.FC = () => {
                       media={entry.item}
                       serverPort={serverPort}
                       inMyList
-                      onClick={() => handlePlayMedia(entry.item)}
+                      onClick={() => handleOpenMovie(entry.item)}
+                      onPlayDirect={() => handlePlayMedia(entry.item)}
                       onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
                     />
                   )
@@ -1065,7 +1067,8 @@ export const App: React.FC = () => {
                       media={entry.item}
                       serverPort={serverPort}
                       inMyList={isInMyList('media', entry.item.id)}
-                      onClick={() => handlePlayMedia(entry.item)}
+                      onClick={() => handleOpenMovie(entry.item)}
+                      onPlayDirect={() => handlePlayMedia(entry.item)}
                       onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
                     />
                   )
@@ -1162,7 +1165,8 @@ export const App: React.FC = () => {
                       media={m}
                       serverPort={serverPort}
                       inMyList={isInMyList('media', m.id)}
-                      onClick={() => handlePlayMedia(m)}
+                      onClick={() => handleOpenMovie(m)}
+                      onPlayDirect={() => handlePlayMedia(m)}
                       onToggleMyList={() => handleToggleMyList('media', m.id)}
                       onFixMatch={() =>
                         setFixMatchTarget({
@@ -1223,7 +1227,8 @@ export const App: React.FC = () => {
                     media={entry.item}
                     serverPort={serverPort}
                     inMyList
-                    onClick={() => handlePlayMedia(entry.item)}
+                    onClick={() => handleOpenMovie(entry.item)}
+                    onPlayDirect={() => handlePlayMedia(entry.item)}
                     onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
                   />
                 )
@@ -1279,7 +1284,6 @@ export const App: React.FC = () => {
             missingSeries={missingSeries}
             onClose={() => setShowMissingPosters(false)}
             onFixMovie={(m) => {
-              setShowMissingPosters(false);
               setFixMatchTarget({
                 targetType: 'media',
                 targetId: m.id,
@@ -1291,7 +1295,6 @@ export const App: React.FC = () => {
               });
             }}
             onFixSeries={(s) => {
-              setShowMissingPosters(false);
               setFixMatchTarget({
                 targetType: 'series',
                 targetId: s.id,

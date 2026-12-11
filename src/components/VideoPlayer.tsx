@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   AudioLines,
   Captions,
+  Download,
   FastForward,
   Maximize,
   Minimize,
@@ -19,7 +20,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { api, getMediaOrigin } from '../api';
+import { api, getMediaOrigin, isElectron } from '../api';
 import { AudioTrack, ChapterMarker, MediaItem, OnlineSubtitle, SubtitleTrack, formatTime } from '../types';
 
 interface VideoPlayerProps {
@@ -156,6 +157,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
   const [cueLines, setCueLines] = useState<string[]>([]);
   const [upNextDismissed, setUpNextDismissed] = useState<boolean>(false);
+  const [downloadPct, setDownloadPct] = useState<number | null>(null);
 
   const activeImageSub = useMemo(() => {
     const found = subtitles.find((s) => s.id === activeSubId);
@@ -210,6 +212,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setSubSearchQuery(media.series_title || media.title);
     setSubOffsetSec(0);
     setUpNextDismissed(false);
+    setDownloadPct(null);
     setStreamOffset(isTranscodedFormat(media) ? startPos : 0);
     setCurrentTime(startPos);
     setDuration(media.duration || 0);
@@ -640,6 +643,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setToast(`Attached ${sub.lang.toUpperCase()} subtitle`);
   };
 
+  useEffect(() => {
+    return api.onDownloadProgress((p) => {
+      if (p.mediaId !== media.id) return;
+      if (p.status === 'downloading') setDownloadPct(p.percent);
+      else if (p.status === 'done') {
+        setDownloadPct(100);
+        setToast('Downloaded for offline playback');
+        onProgressSaved();
+      } else if (p.status === 'error') {
+        setDownloadPct(null);
+        setToast(p.message || 'Download failed');
+      }
+    });
+  }, [media.id, onProgressSaved]);
+
+  const isOnlineMedia = Boolean(
+    media.id > 0 &&
+      media.stream_url &&
+      (media.stream_url.startsWith('tg://') || /^https?:\/\//i.test(media.stream_url))
+  );
+
+  const handleDownloadOffline = async () => {
+    setDownloadPct(0);
+    try {
+      await api.downloadMedia(media.id);
+    } catch (err) {
+      setDownloadPct(null);
+      setToast(err instanceof Error ? err.message : 'Download failed');
+    }
+  };
+
   const displayTitle =
     media.media_type === 'episode'
       ? `${media.series_title || ''} • S${String(media.season_number ?? 1).padStart(
@@ -849,6 +883,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             >
               FFmpeg Stream
             </span>
+          )}
+          {isElectron() && isOnlineMedia && (
+            <button
+              className="player-btn"
+              onClick={handleDownloadOffline}
+              disabled={downloadPct !== null && downloadPct < 100}
+              title="Download for Offline Viewing"
+              style={{
+                background: 'rgba(255,255,255,0.12)',
+                border: '1px solid rgba(255,255,255,0.22)',
+                padding: '5px 12px',
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 700,
+                color: downloadPct === 100 ? '#46d369' : '#fff',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Download size={13} />
+              <span>
+                {downloadPct === 100
+                  ? 'Downloaded'
+                  : downloadPct !== null
+                  ? `${downloadPct}%`
+                  : 'Download'}
+              </span>
+            </button>
           )}
           <button
             className="player-btn"
