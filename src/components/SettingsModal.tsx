@@ -18,6 +18,8 @@ import {
 import { api, isElectron } from '../api';
 import { AppSettings, ScanProgress, UpdateStatus } from '../types';
 
+type SettingsTab = 'library' | 'playback' | 'telegram' | 'sync' | 'updates';
+
 interface SettingsModalProps {
   settings: AppSettings;
   onClose: () => void;
@@ -53,6 +55,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResumeScan,
   onStopScan,
 }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('library');
   const [form, setForm] = useState<AppSettings>({ ...settings });
   const [saving, setSaving] = useState(false);
   const [appVersion, setAppVersion] = useState<string>('');
@@ -84,424 +87,449 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode; electronOnly?: boolean }> = [
+    { id: 'library', label: 'Library & Scan', icon: <FolderPlus size={16} /> },
+    { id: 'playback', label: 'Playback & UI', icon: <Play size={16} /> },
+    { id: 'telegram', label: 'Telegram', icon: <Send size={16} />, electronOnly: true },
+    { id: 'sync', label: 'LAN & Sync', icon: <Tv size={16} />, electronOnly: true },
+    { id: 'updates', label: 'App Updates', icon: <Download size={16} />, electronOnly: true },
+  ];
+
+  const visibleTabs = tabs.filter((t) => !t.electronOnly || isElectron());
+  const showSaveFooter = activeTab === 'playback' || activeTab === 'telegram' || activeTab === 'sync';
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-panel settings-modal-panel" onClick={(e) => e.stopPropagation()}>
         <button className="modal-close" onClick={onClose} aria-label="Close">
           <X size={18} />
         </button>
 
         <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4 }}>Settings</h2>
-        <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 20 }}>
-          Manage library tools, metadata lookup, and playback preferences.
+        <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 18 }}>
+          Manage library tools, Telegram preferences, scrobbling, and updates.
         </p>
 
-        {/* Quick Actions */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: 8,
-            marginBottom: 22,
-            paddingBottom: 18,
-            borderBottom: '1px solid rgba(255,255,255,0.1)',
-          }}
-        >
-          {isElectron() && (
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ justifyContent: 'center', padding: '10px 12px' }}
-              onClick={() => {
-                onClose();
-                onOpenLibrary();
-              }}
-            >
-              <FolderPlus size={15} />
-              <span>Media Folders</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ justifyContent: 'center', padding: '10px 12px' }}
-            onClick={() => {
-              onClose();
-              onOpenStreamUrl();
-            }}
-          >
-            <LinkIcon size={15} />
-            <span>Add Stream URL</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ justifyContent: 'center', padding: '10px 12px' }}
-            onClick={() => {
-              onClose();
-              onOpenLan();
-            }}
-          >
-            <Tv size={15} />
-            <span>Watch on TV / Phone</span>
-          </button>
-          {isElectron() && (
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ justifyContent: 'center', padding: '10px 12px' }}
-              onClick={() => {
-                onClose();
-                onOpenTelegram();
-              }}
-            >
-              <Send size={15} color="#2AABEE" />
-              <span>Telegram Channels</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ justifyContent: 'center', padding: '10px 12px' }}
-            onClick={() => {
-              onClose();
-              onRescan();
-            }}
-          >
-            <RefreshCw size={15} />
-            <span>Rescan Library</span>
-          </button>
-          {isElectron() && (
-            <>
+        <div className="settings-layout">
+          <aside className="settings-sidebar" aria-label="Settings sections">
+            {visibleTabs.map((tab) => (
               <button
+                key={tab.id}
                 type="button"
-                className="icon-btn"
-                style={{ justifyContent: 'center', padding: '10px 12px', gridColumn: '1 / -1' }}
-                onClick={() => {
-                  onClose();
-                  onFetchAllPosters();
-                }}
+                className={`settings-tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+                onClick={() => setActiveTab(tab.id)}
               >
-                <ImageIcon size={15} color="#46d369" />
-                <span>Fetch / Update All Posters</span>
+                {tab.icon}
+                <span>{tab.label}</span>
               </button>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ justifyContent: 'center', padding: '10px 12px', gridColumn: '1 / -1' }}
-                onClick={() => {
-                  onClose();
-                  onClearAndRescan();
-                }}
-              >
-                <RotateCcw size={15} color="#ff6b72" />
-                <span>Clear &amp; Re-Fetch All Metadata</span>
-              </button>
-            </>
-          )}
-        </div>
+            ))}
+          </aside>
 
-        {scanProgress && scanProgress.status !== 'done' && (
-          <div
-            style={{
-              background: 'rgba(229,9,20,0.08)',
-              border: '1px solid rgba(229,9,20,0.35)',
-              borderRadius: 10,
-              padding: 12,
-              marginBottom: 16,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>
-                {scanProgress.paused
-                  ? 'Scan Paused'
-                  : scanProgress.status === 'metadata'
-                  ? 'Fetching Posters & Info'
-                  : 'Scanning Media'}
-              </span>
-              {scanProgress.total > 0 && (
-                <span style={{ fontSize: 12, color: '#b3b3b3' }}>
-                  {scanProgress.processed}/{scanProgress.total}
-                </span>
+          <form className="settings-content" onSubmit={handleSubmit}>
+            <div>
+              {activeTab === 'library' && (
+                <div>
+                  {scanProgress && scanProgress.status !== 'done' && (
+                    <div
+                      style={{
+                        background: 'rgba(229,9,20,0.08)',
+                        border: '1px solid rgba(229,9,20,0.35)',
+                        borderRadius: 10,
+                        padding: 12,
+                        marginBottom: 14,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>
+                          {scanProgress.paused
+                            ? 'Scan Paused'
+                            : scanProgress.status === 'metadata'
+                            ? 'Fetching Posters & Info'
+                            : 'Scanning Media'}
+                        </span>
+                        {scanProgress.total > 0 && (
+                          <span style={{ fontSize: 12, color: '#b3b3b3' }}>
+                            {scanProgress.processed}/{scanProgress.total}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#b3b3b3', marginBottom: 10 }}>
+                        {scanProgress.currentFile || scanProgress.message || 'Working...'}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        {scanProgress.paused ? (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
+                            onClick={onResumeScan}
+                          >
+                            <Play size={14} />
+                            <span>Resume</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
+                            onClick={onPauseScan}
+                          >
+                            <Pause size={14} />
+                            <span>Pause</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{
+                            flex: 1,
+                            justifyContent: 'center',
+                            padding: '8px 12px',
+                            borderColor: 'rgba(229,9,20,0.45)',
+                            color: '#ff6b72',
+                          }}
+                          onClick={onStopScan}
+                        >
+                          <Square size={13} />
+                          <span>Stop</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    {isElectron() && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ justifyContent: 'center', padding: '11px 12px' }}
+                        onClick={() => {
+                          onClose();
+                          onOpenLibrary();
+                        }}
+                      >
+                        <FolderPlus size={15} />
+                        <span>Media Folders</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ justifyContent: 'center', padding: '11px 12px' }}
+                      onClick={() => {
+                        onClose();
+                        onOpenStreamUrl();
+                      }}
+                    >
+                      <LinkIcon size={15} />
+                      <span>Add Stream / TeraBox URL</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ justifyContent: 'center', padding: '11px 12px', gridColumn: '1 / -1' }}
+                      onClick={() => {
+                        onClose();
+                        onRescan();
+                      }}
+                    >
+                      <RefreshCw size={15} />
+                      <span>Rescan Library</span>
+                    </button>
+                    {isElectron() && (
+                      <>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ justifyContent: 'center', padding: '11px 12px', gridColumn: '1 / -1' }}
+                          onClick={() => {
+                            onClose();
+                            onFetchAllPosters();
+                          }}
+                        >
+                          <ImageIcon size={15} color="#46d369" />
+                          <span>Fetch / Update All Posters</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ justifyContent: 'center', padding: '11px 12px', gridColumn: '1 / -1' }}
+                          onClick={() => {
+                            onClose();
+                            onClearAndRescan();
+                          }}
+                        >
+                          <RotateCcw size={15} color="#ff6b72" />
+                          <span>Clear &amp; Re-Fetch All Metadata</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               )}
-            </div>
-            <div style={{ fontSize: 12, color: '#b3b3b3', marginBottom: 10 }}>
-              {scanProgress.currentFile || scanProgress.message || 'Working...'}
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              {scanProgress.paused ? (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
-                  onClick={onResumeScan}
-                >
-                  <Play size={14} />
-                  <span>Resume Scan</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
-                  onClick={onPauseScan}
-                >
-                  <Pause size={14} />
-                  <span>Pause Scan</span>
-                </button>
+
+              {activeTab === 'playback' && (
+                <div>
+                  <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <input
+                      id="onlineMetadata"
+                      type="checkbox"
+                      style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                      checked={form.onlineMetadata}
+                      onChange={(e) => setForm({ ...form, onlineMetadata: e.target.checked })}
+                    />
+                    <label htmlFor="onlineMetadata" style={{ fontSize: 14, cursor: 'pointer' }}>
+                      Auto-fetch 16:9 backdrops, logos &amp; descriptions when online
+                    </label>
+                  </div>
+
+                  <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <input
+                      id="autoPlayNext"
+                      type="checkbox"
+                      style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                      checked={form.autoPlayNext}
+                      onChange={(e) => setForm({ ...form, autoPlayNext: e.target.checked })}
+                    />
+                    <label htmlFor="autoPlayNext" style={{ fontSize: 14, cursor: 'pointer' }}>
+                      Auto-play next episode when current episode finishes
+                    </label>
+                  </div>
+
+                  {isElectron() && (
+                    <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <input
+                        id="minimizeToTray"
+                        type="checkbox"
+                        style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                        checked={form.minimizeToTray}
+                        onChange={(e) => setForm({ ...form, minimizeToTray: e.target.checked })}
+                      />
+                      <label htmlFor="minimizeToTray" style={{ fontSize: 14, cursor: 'pointer' }}>
+                        Minimize to System Tray on close (keeps Phone/TV server running)
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="form-group" style={{ marginTop: 14 }}>
+                    <label className="form-label">Optional TMDB API Key (for richer Movie/TV posters)</label>
+                    <input
+                      className="form-input"
+                      type="password"
+                      placeholder="Leave blank to use built-in Cinemeta / AniList"
+                      value={form.tmdbApiKey}
+                      onChange={(e) => setForm({ ...form, tmdbApiKey: e.target.value })}
+                    />
+                  </div>
+                </div>
               )}
-              <button
-                type="button"
-                className="icon-btn"
-                style={{
-                  flex: 1,
-                  justifyContent: 'center',
-                  padding: '8px 12px',
-                  borderColor: 'rgba(229,9,20,0.45)',
-                  color: '#ff6b72',
-                }}
-                onClick={onStopScan}
-              >
-                <Square size={13} />
-                <span>Stop Scan</span>
-              </button>
-            </div>
-          </div>
-        )}
 
-        <form onSubmit={handleSubmit}>
-          <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <input
-              id="onlineMetadata"
-              type="checkbox"
-              style={{ width: 16, height: 16, accentColor: '#e50914' }}
-              checked={form.onlineMetadata}
-              onChange={(e) => setForm({ ...form, onlineMetadata: e.target.checked })}
-            />
-            <label htmlFor="onlineMetadata" style={{ fontSize: 14, cursor: 'pointer' }}>
-              Auto-fetch 16:9 backdrops, logos &amp; descriptions when online
-            </label>
-          </div>
+              {activeTab === 'telegram' && isElectron() && (
+                <div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: '100%', justifyContent: 'center', padding: '10px 12px', marginBottom: 16 }}
+                    onClick={() => {
+                      onClose();
+                      onOpenTelegram();
+                    }}
+                  >
+                    <Send size={15} color="#2AABEE" />
+                    <span>Manage Telegram Account &amp; Channels</span>
+                  </button>
 
-          <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <input
-              id="autoPlayNext"
-              type="checkbox"
-              style={{ width: 16, height: 16, accentColor: '#e50914' }}
-              checked={form.autoPlayNext}
-              onChange={(e) => setForm({ ...form, autoPlayNext: e.target.checked })}
-            />
-            <label htmlFor="autoPlayNext" style={{ fontSize: 14, cursor: 'pointer' }}>
-              Auto-play next episode when current episode finishes
-            </label>
-          </div>
+                  <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <input
+                      id="ephemeralSearch"
+                      type="checkbox"
+                      style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                      checked={form.ephemeralSearch !== false}
+                      onChange={(e) => setForm({ ...form, ephemeralSearch: e.target.checked })}
+                    />
+                    <label htmlFor="ephemeralSearch" style={{ fontSize: 13.5, cursor: 'pointer' }}>
+                      Ephemeral Search (only save Telegram search results when played or added to My List)
+                    </label>
+                  </div>
 
-          {isElectron() && (
-            <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <input
-                id="minimizeToTray"
-                type="checkbox"
-                style={{ width: 16, height: 16, accentColor: '#e50914' }}
-                checked={form.minimizeToTray}
-                onChange={(e) => setForm({ ...form, minimizeToTray: e.target.checked })}
-              />
-              <label htmlFor="minimizeToTray" style={{ fontSize: 14, cursor: 'pointer' }}>
-                Minimize to System Tray on close (keeps Phone/TV server running)
-              </label>
-            </div>
-          )}
+                  <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <input
+                      id="tgInclude4kMovies"
+                      type="checkbox"
+                      style={{ width: 16, height: 16, accentColor: '#e50914' }}
+                      checked={form.tgInclude4kMovies !== false}
+                      onChange={(e) => setForm({ ...form, tgInclude4kMovies: e.target.checked })}
+                    />
+                    <label htmlFor="tgInclude4kMovies" style={{ fontSize: 13.5, cursor: 'pointer' }}>
+                      Include 4K (2160p) versions for Telegram movies
+                    </label>
+                  </div>
 
-          {isElectron() && (
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 8,
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid rgba(255,255,255,0.08)',
-                marginBottom: 14,
-              }}
-            >
-              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
-                Telegram &amp; Scrobbling Preferences
-              </div>
-
-              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-                <input
-                  id="ephemeralSearch"
-                  type="checkbox"
-                  style={{ width: 16, height: 16, accentColor: '#e50914' }}
-                  checked={form.ephemeralSearch !== false}
-                  onChange={(e) => setForm({ ...form, ephemeralSearch: e.target.checked })}
-                />
-                <label htmlFor="ephemeralSearch" style={{ fontSize: 13, cursor: 'pointer' }}>
-                  Ephemeral Search (only save Telegram search results when played or added to My List)
-                </label>
-              </div>
-
-              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-                <input
-                  id="tgInclude4kMovies"
-                  type="checkbox"
-                  style={{ width: 16, height: 16, accentColor: '#e50914' }}
-                  checked={form.tgInclude4kMovies !== false}
-                  onChange={(e) => setForm({ ...form, tgInclude4kMovies: e.target.checked })}
-                />
-                <label htmlFor="tgInclude4kMovies" style={{ fontSize: 13, cursor: 'pointer' }}>
-                  Include 4K (2160p) versions for Telegram movies
-                </label>
-              </div>
-
-              <div className="form-group" style={{ marginBottom: 10 }}>
-                <label className="form-label" style={{ fontSize: 12 }}>
-                  Telegram Series Quality Preference
-                </label>
-                <select
-                  className="form-input"
-                  value={form.tgSeriesQuality || '720'}
-                  onChange={(e) =>
-                    setForm({ ...form, tgSeriesQuality: e.target.value as '720' | '1080' | 'any' })
-                  }
-                >
-                  <option value="720">Strictly 720p (Recommended)</option>
-                  <option value="1080">Strictly 1080p</option>
-                  <option value="any">Any quality (1 copy per episode)</option>
-                </select>
-              </div>
-
-              <div className="form-group" style={{ marginBottom: 8 }}>
-                <label className="form-label" style={{ fontSize: 12 }}>
-                  AniList Access Token (optional auto-scrobble at 85%)
-                </label>
-                <input
-                  className="form-input"
-                  type="password"
-                  placeholder="Paste AniList OAuth token"
-                  value={form.anilistToken || ''}
-                  onChange={(e) => setForm({ ...form, anilistToken: e.target.value })}
-                />
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <input
-                  className="form-input"
-                  type="text"
-                  placeholder="Trakt Client ID"
-                  value={form.traktClientId || ''}
-                  onChange={(e) => setForm({ ...form, traktClientId: e.target.value })}
-                />
-                <input
-                  className="form-input"
-                  type="password"
-                  placeholder="Trakt Access Token"
-                  value={form.traktAccessToken || ''}
-                  onChange={(e) => setForm({ ...form, traktAccessToken: e.target.value })}
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="form-group">
-            <label className="form-label">Optional TMDB API Key (for richer Movie/TV posters)</label>
-            <input
-              className="form-input"
-              type="password"
-              placeholder="Leave blank to use built-in Cinemeta / AniList"
-              value={form.tmdbApiKey}
-              onChange={(e) => setForm({ ...form, tmdbApiKey: e.target.value })}
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="icon-btn primary"
-            style={{ width: '100%', justifyContent: 'center', padding: '11px 16px' }}
-            disabled={saving}
-          >
-            <Save size={16} />
-            <span>{saving ? 'Saving...' : 'Save Settings'}</span>
-          </button>
-        </form>
-
-        {isElectron() && (
-          <div
-            style={{
-              marginTop: 20,
-              padding: 14,
-              borderRadius: 10,
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.1)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <span style={{ fontSize: 14, fontWeight: 700 }}>App Updates</span>
-              {appVersion && (
-                <span style={{ fontSize: 12, color: '#b3b3b3' }}>Current: v{appVersion}</span>
+                  <div className="form-group">
+                    <label className="form-label">Telegram Series Quality Preference</label>
+                    <select
+                      className="form-input"
+                      value={form.tgSeriesQuality || '720'}
+                      onChange={(e) =>
+                        setForm({ ...form, tgSeriesQuality: e.target.value as '720' | '1080' | 'any' })
+                      }
+                    >
+                      <option value="720">Strictly 720p (Recommended)</option>
+                      <option value="1080">Strictly 1080p</option>
+                      <option value="any">Any quality (1 copy per episode)</option>
+                    </select>
+                  </div>
+                </div>
               )}
-            </div>
 
-            {updateStatus && (
-              <div style={{ fontSize: 12, color: updateStatus.status === 'error' ? '#ff6b72' : '#d4d4d4', marginBottom: 10 }}>
-                {updateStatus.status === 'available'
-                  ? `New version v${updateStatus.version} is available.`
-                  : updateStatus.status === 'downloaded'
-                  ? `LocalBinge v${updateStatus.version} is downloaded and ready to install.`
-                  : updateStatus.status === 'downloading'
-                  ? `Downloading update... ${updateStatus.percent ?? 0}%`
-                  : updateStatus.message || 'Ready'}
-              </div>
-            )}
+              {activeTab === 'sync' && isElectron() && (
+                <div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: '100%', justifyContent: 'center', padding: '10px 12px', marginBottom: 16 }}
+                    onClick={() => {
+                      onClose();
+                      onOpenLan();
+                    }}
+                  >
+                    <Tv size={15} />
+                    <span>Open Watch on TV / Phone (LAN QR &amp; URL)</span>
+                  </button>
 
-            {updateStatus?.status === 'downloading' && (
-              <div style={{ height: 6, background: '#262626', borderRadius: 999, overflow: 'hidden', marginBottom: 10 }}>
+                  <div className="form-group">
+                    <label className="form-label">AniList Access Token (auto-scrobble anime at 85%)</label>
+                    <input
+                      className="form-input"
+                      type="password"
+                      placeholder="Paste AniList OAuth token"
+                      value={form.anilistToken || ''}
+                      onChange={(e) => setForm({ ...form, anilistToken: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Trakt Scrobbling (optional)</label>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <input
+                        className="form-input"
+                        type="text"
+                        placeholder="Trakt Client ID"
+                        value={form.traktClientId || ''}
+                        onChange={(e) => setForm({ ...form, traktClientId: e.target.value })}
+                      />
+                      <input
+                        className="form-input"
+                        type="password"
+                        placeholder="Trakt Access Token"
+                        value={form.traktAccessToken || ''}
+                        onChange={(e) => setForm({ ...form, traktAccessToken: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'updates' && isElectron() && (
                 <div
                   style={{
-                    width: `${updateStatus.percent ?? 0}%`,
-                    height: '100%',
-                    background: '#e50914',
-                    transition: 'width 0.2s ease',
+                    padding: 16,
+                    borderRadius: 10,
+                    background: 'rgba(255,255,255,0.04)',
+                    border: '1px solid rgba(255,255,255,0.1)',
                   }}
-                />
-              </div>
-            )}
-
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ flex: 1, justifyContent: 'center', padding: '9px 12px' }}
-                disabled={checkingUpdate || updateStatus?.status === 'checking' || updateStatus?.status === 'downloading'}
-                onClick={handleCheckUpdates}
-              >
-                <RefreshCw size={14} className={checkingUpdate || updateStatus?.status === 'checking' ? 'spin' : ''} />
-                <span>{checkingUpdate || updateStatus?.status === 'checking' ? 'Checking...' : 'Check for Updates'}</span>
-              </button>
-
-              {updateStatus?.status === 'available' && (
-                <button
-                  type="button"
-                  className="icon-btn primary"
-                  style={{ flex: 1, justifyContent: 'center', padding: '9px 12px' }}
-                  onClick={() => api.downloadUpdate()}
                 >
-                  <Download size={14} />
-                  <span>Download Update</span>
-                </button>
-              )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                    <span style={{ fontSize: 15, fontWeight: 700 }}>LocalBinge Desktop</span>
+                    {appVersion && (
+                      <span style={{ fontSize: 12.5, color: '#b3b3b3' }}>Current: v{appVersion}</span>
+                    )}
+                  </div>
 
-              {updateStatus?.status === 'downloaded' && (
-                <button
-                  type="button"
-                  className="icon-btn primary"
-                  style={{ flex: 1, justifyContent: 'center', padding: '9px 12px' }}
-                  onClick={() => api.installUpdate()}
-                >
-                  <CheckCircle2 size={14} />
-                  <span>Restart &amp; Install</span>
-                </button>
+                  {updateStatus && (
+                    <div
+                      style={{
+                        fontSize: 13,
+                        color: updateStatus.status === 'error' ? '#ff6b72' : '#d4d4d4',
+                        marginBottom: 12,
+                      }}
+                    >
+                      {updateStatus.status === 'available'
+                        ? `New version v${updateStatus.version} is available.`
+                        : updateStatus.status === 'downloaded'
+                        ? `LocalBinge v${updateStatus.version} is downloaded and ready to install.`
+                        : updateStatus.status === 'downloading'
+                        ? `Downloading update... ${updateStatus.percent ?? 0}%`
+                        : updateStatus.message || 'Ready'}
+                    </div>
+                  )}
+
+                  {updateStatus?.status === 'downloading' && (
+                    <div style={{ height: 6, background: '#262626', borderRadius: 999, overflow: 'hidden', marginBottom: 12 }}>
+                      <div
+                        style={{
+                          width: `${updateStatus.percent ?? 0}%`,
+                          height: '100%',
+                          background: '#e50914',
+                          transition: 'width 0.2s ease',
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ flex: 1, justifyContent: 'center', padding: '10px 12px' }}
+                      disabled={checkingUpdate || updateStatus?.status === 'checking' || updateStatus?.status === 'downloading'}
+                      onClick={handleCheckUpdates}
+                    >
+                      <RefreshCw size={14} className={checkingUpdate || updateStatus?.status === 'checking' ? 'spin' : ''} />
+                      <span>{checkingUpdate || updateStatus?.status === 'checking' ? 'Checking...' : 'Check for Updates'}</span>
+                    </button>
+
+                    {updateStatus?.status === 'available' && (
+                      <button
+                        type="button"
+                        className="icon-btn primary"
+                        style={{ flex: 1, justifyContent: 'center', padding: '10px 12px' }}
+                        onClick={() => api.downloadUpdate()}
+                      >
+                        <Download size={14} />
+                        <span>Download Update</span>
+                      </button>
+                    )}
+
+                    {updateStatus?.status === 'downloaded' && (
+                      <button
+                        type="button"
+                        className="icon-btn primary"
+                        style={{ flex: 1, justifyContent: 'center', padding: '10px 12px' }}
+                        onClick={() => api.installUpdate()}
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>Restart &amp; Install</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
-          </div>
-        )}
+
+            {showSaveFooter && (
+              <button
+                type="submit"
+                className="icon-btn primary"
+                style={{ width: '100%', justifyContent: 'center', padding: '11px 16px', marginTop: 18 }}
+                disabled={saving}
+              >
+                <Save size={16} />
+                <span>{saving ? 'Saving...' : 'Save Settings'}</span>
+              </button>
+            )}
+          </form>
+        </div>
       </div>
     </div>
   );
