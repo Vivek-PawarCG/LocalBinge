@@ -159,7 +159,7 @@ async function fetchTMDBMovie(queryTitle: string, year: number | null, apiKey: s
 }
 
 const SEARCH_JUNK_RE =
-  /\b(?:1080[pi]?|720[pi]?|576[pi]?|480[pi]?|360[pi]?|2160[pi]?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|vcdrip|vcd|svcd|dvdrip|dvdscr|dvd|ntsc|pal|predvd|hdtc|hdts|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|mpeg|mpg|divx|xvid|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|\d+\s*kbps|\d+(?:\.\d+)?\s*fps|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|unrated|extended|remastered|repack|proper|theatrical|directors|cut|exclusive|trailer|teaser|official|promo|full\s*movie|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|anime)\b/gi;
+  /\b(?:1080[pi]?|720[pi]?|576[pi]?|480[pi]?|360[pi]?|2160[pi]?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|vcdrip|vcd|svcd|dvdrip|dvdscr|dvd|ntsc|pal|predvd|hdtc|hdts|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|mpeg|mpg|divx|xvid|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|\d+\s*kbps|\d+(?:\.\d+)?\s*fps|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|uncensored|unrated|version|extended|remastered|repack|proper|theatrical|directors|cut|exclusive|trailer|teaser|official|promo|full\s*movie|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|apdbug|anime)\b/gi;
 
 function cleanSearchQuery(raw: string): string {
   return raw

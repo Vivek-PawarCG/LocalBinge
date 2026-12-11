@@ -16,6 +16,8 @@ describe('cleanName', () => {
     expect(cleanName('Clayface HDTC')).toBe('Clayface');
     expect(cleanName('Good Will Hunting VCDRip 25Fps MPEG')).toBe('Good Will Hunting');
     expect(cleanName('Ringing Bell 480i NTSC DVD MPEG')).toBe('Ringing Bell');
+    expect(cleanName('APDBug Laapataa Ladies')).toBe('Laapataa Ladies');
+    expect(cleanName('Parasakthi UnCensored Version')).toBe('Parasakthi');
   });
 
   it('preserves numeric movie titles like 1941 and 1917', () => {
