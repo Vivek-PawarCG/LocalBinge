@@ -1444,7 +1444,13 @@ export const App: React.FC = () => {
           <DownloadModal
             media={downloadTarget}
             onClose={() => setDownloadTarget(null)}
-            onDownloaded={() => loadLibrary(activeProfile.id)}
+            onDownloaded={async () => {
+              await loadLibrary(activeProfile.id);
+              if (selectedMovie) {
+                const fresh = await api.getMediaById(selectedMovie.id, activeProfile.id);
+                if (fresh) setSelectedMovie({ ...fresh, versions: selectedMovie.versions });
+              }
+            }}
           />
         )}
       </Suspense>
