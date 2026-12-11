@@ -10,6 +10,7 @@ interface SeriesModalProps {
   onClose: () => void;
   onPlayEpisode: (episode: MediaItem, queue: MediaItem[]) => void;
   onFixMatch?: () => void;
+  onRequestDownload?: (item: MediaItem) => void;
 }
 
 export const SeriesModal: React.FC<SeriesModalProps> = ({
@@ -19,6 +20,7 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
   onClose,
   onPlayEpisode,
   onFixMatch,
+  onRequestDownload,
 }) => {
   const seasons = useMemo(() => {
     const set = new Set<number>();
@@ -58,6 +60,10 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
 
   const handleDownloadEpisode = async (e: React.MouseEvent, ep: MediaItem) => {
     e.stopPropagation();
+    if (onRequestDownload) {
+      onRequestDownload(ep);
+      return;
+    }
     setDownloadMap((prev) => ({ ...prev, [ep.id]: 0 }));
     try {
       await api.downloadMedia(ep.id);

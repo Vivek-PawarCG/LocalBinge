@@ -138,6 +138,7 @@ export interface AppSettings {
   anilistToken?: string;
   traktClientId?: string;
   traktAccessToken?: string;
+  downloadDir?: string;
 }
 
 export interface ScanProgress {

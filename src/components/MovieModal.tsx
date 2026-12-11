@@ -16,7 +16,7 @@ interface MovieModalProps {
   onFixMatch: (item: MediaItem) => void;
   onSelectMovie: (item: MediaItem) => void;
   onSelectSeries: (seriesId: number) => void;
-  onDownloaded: () => void;
+  onRequestDownload: (item: MediaItem) => void;
 }
 
 function getBaseFranchiseName(title: string): string {
@@ -40,50 +40,21 @@ export const MovieModal: React.FC<MovieModalProps> = ({
   onFixMatch,
   onSelectMovie,
   onSelectSeries,
-  onDownloaded,
+  onRequestDownload,
 }) => {
   const origin = getMediaOrigin(serverPort);
   const versions = movie.versions && movie.versions.length > 1 ? movie.versions : [movie];
   const [selectedVer, setSelectedVer] = useState<MediaItem>(versions[0]);
-  const [downloadPct, setDownloadPct] = useState<number | null>(null);
-  const [downloadErr, setDownloadErr] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedVer(versions[0]);
-    setDownloadPct(null);
-    setDownloadErr(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [movie.id]);
-
-  useEffect(() => {
-    return api.onDownloadProgress((p) => {
-      if (p.mediaId !== selectedVer.id) return;
-      if (p.status === 'downloading') setDownloadPct(p.percent);
-      else if (p.status === 'done') {
-        setDownloadPct(100);
-        onDownloaded();
-      } else if (p.status === 'error') {
-        setDownloadPct(null);
-        setDownloadErr(p.message || 'Download failed');
-      }
-    });
-  }, [selectedVer.id, onDownloaded]);
 
   const isOnline = Boolean(
     selectedVer.stream_url &&
       (selectedVer.stream_url.startsWith('tg://') || /^https?:\/\//i.test(selectedVer.stream_url))
   );
-
-  const handleDownload = async () => {
-    setDownloadErr(null);
-    setDownloadPct(0);
-    try {
-      await api.downloadMedia(selectedVer.id);
-    } catch (err) {
-      setDownloadPct(null);
-      setDownloadErr(err instanceof Error ? err.message : 'Download failed');
-    }
-  };
 
   const bgUrl =
     movie.backdrop_url ||
@@ -220,18 +191,11 @@ export const MovieModal: React.FC<MovieModalProps> = ({
                 <button
                   className="icon-btn"
                   style={{ padding: '10px 14px', borderRadius: 999 }}
-                  disabled={downloadPct !== null && downloadPct < 100}
-                  onClick={handleDownload}
+                  onClick={() => onRequestDownload(selectedVer)}
                   title="Download for Offline Viewing"
                 >
-                  <Download size={15} color={downloadPct === 100 ? '#46d369' : undefined} />
-                  <span>
-                    {downloadPct === 100
-                      ? 'Downloaded'
-                      : downloadPct !== null
-                      ? `Downloading ${downloadPct}%`
-                      : 'Download'}
-                  </span>
+                  <Download size={15} />
+                  <span>Download</span>
                 </button>
               )}
 
@@ -249,10 +213,6 @@ export const MovieModal: React.FC<MovieModalProps> = ({
                 </button>
               )}
             </div>
-
-            {downloadErr && (
-              <div style={{ fontSize: 12, color: '#ff6b72', marginTop: 8 }}>{downloadErr}</div>
-            )}
           </div>
         </div>
 

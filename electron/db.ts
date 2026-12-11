@@ -904,6 +904,7 @@ export function getSettings(): AppSettings {
     anilistToken: map.get('anilistToken') ?? '',
     traktClientId: map.get('traktClientId') ?? '',
     traktAccessToken: map.get('traktAccessToken') ?? '',
+    downloadDir: map.get('downloadDir') ?? '',
   };
 }
 

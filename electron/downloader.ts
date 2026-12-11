@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getMediaById, markMediaDownloaded } from './db';
+import { getMediaById, getSettings, markMediaDownloaded } from './db';
 import { getTelegramMediaDescriptor, iterTelegramBytes } from './telegram';
 
 export interface DownloadProgress {
@@ -17,10 +17,53 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[<>:"/\\|?*]+/g, '_').trim() || 'video.mp4';
 }
 
+export function getEffectiveDownloadDir(userDataDir: string, customDir?: string): string {
+  const configured = (customDir || getSettings().downloadDir || '').trim();
+  return configured || path.join(userDataDir, 'downloads');
+}
+
+export async function getDownloadInfo(
+  mediaId: number,
+  userDataDir: string
+): Promise<{ fileName: string; sizeBytes: number; targetDir: string }> {
+  const media = getMediaById(mediaId);
+  if (!media) throw new Error('Media item not found');
+  const targetDir = getEffectiveDownloadDir(userDataDir);
+  const tgSrc = media.stream_url || media.file_path;
+  const tgMatch = tgSrc.match(/^tg:\/\/([^/]+)\/(\d+)$/);
+
+  if (tgMatch) {
+    const channel = decodeURIComponent(tgMatch[1]);
+    const msgId = parseInt(tgMatch[2], 10);
+    const desc = await getTelegramMediaDescriptor(channel, msgId);
+    return {
+      fileName: desc?.fileName || `${sanitizeFileName(media.title)}.mp4`,
+      sizeBytes: desc?.totalSize || 0,
+      targetDir,
+    };
+  }
+
+  const remoteUrl = media.stream_url;
+  let sizeBytes = 0;
+  let fileName = `${sanitizeFileName(media.title)}.mp4`;
+  if (remoteUrl && /^https?:\/\//i.test(remoteUrl)) {
+    try {
+      const head = await fetch(remoteUrl, { method: 'HEAD' });
+      sizeBytes = Number(head.headers.get('content-length') || '0') || 0;
+      const ext = path.extname(new URL(remoteUrl).pathname);
+      if (ext) fileName = `${sanitizeFileName(media.title)}${ext}`;
+    } catch {
+      // Ignore HEAD errors
+    }
+  }
+  return { fileName, sizeBytes, targetDir };
+}
+
 export async function downloadMediaOffline(
   mediaId: number,
   userDataDir: string,
-  onProgress?: (p: DownloadProgress) => void
+  onProgress?: (p: DownloadProgress) => void,
+  customDir?: string
 ): Promise<{ localPath: string }> {
   if (activeDownloads.has(mediaId)) {
     throw new Error('Download already in progress');
@@ -28,7 +71,7 @@ export async function downloadMediaOffline(
   const media = getMediaById(mediaId);
   if (!media) throw new Error('Media item not found');
 
-  const downloadsDir = path.join(userDataDir, 'downloads');
+  const downloadsDir = getEffectiveDownloadDir(userDataDir, customDir);
   fs.mkdirSync(downloadsDir, { recursive: true });
 
   const tgSrc = media.stream_url || media.file_path;

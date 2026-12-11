@@ -137,6 +137,7 @@ export interface AppSettings {
   anilistToken?: string;
   traktClientId?: string;
   traktAccessToken?: string;
+  downloadDir?: string;
 }
 
 export interface ScanProgress {
@@ -291,7 +292,10 @@ declare global {
         ephemeralSeries?: Array<{ series: SeriesItem; episodes: MediaItem[] }>;
       }>;
       commitEphemeralMedia: (item: MediaItem) => Promise<MediaItem>;
-      downloadMedia: (mediaId: number) => Promise<{ localPath: string }>;
+      downloadMedia: (mediaId: number, customDir?: string) => Promise<{ localPath: string }>;
+      getDownloadInfo: (
+        mediaId: number
+      ) => Promise<{ fileName: string; sizeBytes: number; targetDir: string }>;
       onDownloadProgress: (
         callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void
       ) => () => void;

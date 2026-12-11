@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  FolderOpen,
   FolderPlus,
   Image as ImageIcon,
   Link as LinkIcon,
@@ -324,6 +325,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <label htmlFor="minimizeToTray" style={{ fontSize: 14, cursor: 'pointer' }}>
                         Minimize to System Tray on close (keeps Phone/TV server running)
                       </label>
+                    </div>
+                  )}
+
+                  {isElectron() && (
+                    <div className="form-group" style={{ marginTop: 12 }}>
+                      <label className="form-label">Offline Download Folder</label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input
+                          className="form-input"
+                          type="text"
+                          placeholder="Default: AppData/Roaming/localbinge/downloads"
+                          value={form.downloadDir || ''}
+                          onChange={(e) => setForm({ ...form, downloadDir: e.target.value })}
+                        />
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ flexShrink: 0, padding: '8px 12px' }}
+                          onClick={async () => {
+                            const picked = await api.pickFolder();
+                            if (picked) setForm({ ...form, downloadDir: picked });
+                          }}
+                        >
+                          <FolderOpen size={14} />
+                          <span>Browse</span>
+                        </button>
+                      </div>
                     </div>
                   )}
 

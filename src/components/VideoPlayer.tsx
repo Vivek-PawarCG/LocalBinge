@@ -32,6 +32,7 @@ interface VideoPlayerProps {
   onClose: () => void;
   onSelectMedia: (nextMedia: MediaItem) => void;
   onProgressSaved: () => void;
+  onRequestDownload?: (item: MediaItem) => void;
 }
 
 const IMAGE_SUB_CODECS = new Set(['hdmv_pgs_subtitle', 'pgssub', 'dvd_subtitle', 'vobsub']);
@@ -95,6 +96,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onClose,
   onSelectMedia,
   onProgressSaved,
+  onRequestDownload,
 }) => {
   const origin = getMediaOrigin(serverPort);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -665,6 +667,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
 
   const handleDownloadOffline = async () => {
+    if (onRequestDownload) {
+      onRequestDownload(media);
+      return;
+    }
     setDownloadPct(0);
     try {
       await api.downloadMedia(media.id);

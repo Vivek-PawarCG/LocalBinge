@@ -10,6 +10,7 @@ import { groupMoviesByTitle } from './utils/movieGrouping';
 import { matchesMoodOrPlot } from './utils/moodSearch';
 
 const FixMatchModal = lazy(() => import('./components/FixMatchModal').then((m) => ({ default: m.FixMatchModal })));
+const DownloadModal = lazy(() => import('./components/DownloadModal').then((m) => ({ default: m.DownloadModal })));
 const LanModal = lazy(() => import('./components/LanModal').then((m) => ({ default: m.LanModal })));
 const LibraryModal = lazy(() => import('./components/LibraryModal').then((m) => ({ default: m.LibraryModal })));
 const MissingPostersModal = lazy(() => import('./components/MissingPostersModal').then((m) => ({ default: m.MissingPostersModal })));
@@ -76,6 +77,7 @@ export const App: React.FC = () => {
     episodes: MediaItem[];
   } | null>(null);
   const [selectedMovie, setSelectedMovie] = useState<MediaItem | null>(null);
+  const [downloadTarget, setDownloadTarget] = useState<MediaItem | null>(null);
   const [showMissingPosters, setShowMissingPosters] = useState<boolean>(false);
 
   const [playerState, setPlayerState] = useState<{
@@ -1274,7 +1276,7 @@ export const App: React.FC = () => {
             }
             onSelectMovie={(m) => handleOpenMovie(m)}
             onSelectSeries={(sid) => handleOpenSeries(sid)}
-            onDownloaded={() => loadLibrary(activeProfile.id)}
+            onRequestDownload={(item) => setDownloadTarget(item)}
           />
         )}
 
@@ -1318,6 +1320,7 @@ export const App: React.FC = () => {
               setSelectedSeries(null);
               handlePlayMedia(ep, queue);
             }}
+            onRequestDownload={(ep) => setDownloadTarget(ep)}
             onFixMatch={() => {
               const s = selectedSeries.series;
               setSelectedSeries(null);
@@ -1433,6 +1436,15 @@ export const App: React.FC = () => {
             onClose={() => setPlayerState(null)}
             onSelectMedia={(next) => handlePlayMedia(next, playerState.queue)}
             onProgressSaved={() => loadLibrary(activeProfile.id)}
+            onRequestDownload={(item) => setDownloadTarget(item)}
+          />
+        )}
+
+        {downloadTarget && (
+          <DownloadModal
+            media={downloadTarget}
+            onClose={() => setDownloadTarget(null)}
+            onDownloaded={() => loadLibrary(activeProfile.id)}
           />
         )}
       </Suspense>
