@@ -347,7 +347,13 @@ export const App: React.FC = () => {
   }, [library.series, isKids, q]);
 
   const tvSeries = useMemo(() => visibleSeries.filter((s) => s.category === 'series'), [visibleSeries]);
-  const animeSeries = useMemo(() => visibleSeries.filter((s) => s.category === 'anime'), [visibleSeries]);
+  const animeSeries = useMemo(
+    () =>
+      visibleSeries.filter(
+        (s) => s.category === 'anime' || /\banime\b/i.test(s.genres || '')
+      ),
+    [visibleSeries]
+  );
 
   const filteredMovies = useMemo(() => {
     const raw = library.movies.filter((m) => {
@@ -1099,31 +1105,63 @@ export const App: React.FC = () => {
                   onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
               ))}
-            {activeTab === 'anime' &&
-              animeSeries.slice(0, gridVisibleCount).map((s) => (
-                <MediaCard
-                  key={s.id}
-                  series={s}
-                  serverPort={serverPort}
-                  inMyList={isInMyList('series', s.id)}
-                  onClick={() => handleOpenSeries(s.id)}
-                  onPlayDirect={() => handlePlaySeries(s.id)}
-                  onOpenEpisodes={() => handleOpenSeries(s.id)}
-                  onToggleMyList={() => handleToggleMyList('series', s.id)}
-                  onFixMatch={() =>
-                    setFixMatchTarget({
-                      targetType: 'series',
-                      targetId: s.id,
-                      initialTitle: s.title,
-                      kind: 'anime',
-                      initialBackdrop: s.backdrop_url,
-                      initialPoster: s.poster_url,
-                      initialLogo: s.logo_url,
-                    })
-                  }
-                  onDelete={() => handleDeleteSeries(s.id, s.title)}
-                />
-              ))}
+            {activeTab === 'anime' && (
+              <>
+                {animeSeries.slice(0, gridVisibleCount).map((s) => (
+                  <MediaCard
+                    key={s.id}
+                    series={s}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('series', s.id)}
+                    onClick={() => handleOpenSeries(s.id)}
+                    onPlayDirect={() => handlePlaySeries(s.id)}
+                    onOpenEpisodes={() => handleOpenSeries(s.id)}
+                    onToggleMyList={() => handleToggleMyList('series', s.id)}
+                    onFixMatch={() =>
+                      setFixMatchTarget({
+                        targetType: 'series',
+                        targetId: s.id,
+                        initialTitle: s.title,
+                        kind: 'anime',
+                        initialBackdrop: s.backdrop_url,
+                        initialPoster: s.poster_url,
+                        initialLogo: s.logo_url,
+                      })
+                    }
+                    onDelete={() => handleDeleteSeries(s.id, s.title)}
+                  />
+                ))}
+                {filteredMovies
+                  .filter(
+                    (m) =>
+                      m.category === 'anime' ||
+                      /\banime\b|\banimation\b/i.test(m.genres || '')
+                  )
+                  .slice(0, Math.max(0, gridVisibleCount - animeSeries.length))
+                  .map((m) => (
+                    <MediaCard
+                      key={`anime-m-${m.id}`}
+                      media={m}
+                      serverPort={serverPort}
+                      inMyList={isInMyList('media', m.id)}
+                      onClick={() => handlePlayMedia(m)}
+                      onToggleMyList={() => handleToggleMyList('media', m.id)}
+                      onFixMatch={() =>
+                        setFixMatchTarget({
+                          targetType: 'media',
+                          targetId: m.id,
+                          initialTitle: m.title,
+                          kind: 'anime',
+                          initialBackdrop: m.backdrop_url,
+                          initialPoster: m.poster_url,
+                          initialLogo: m.logo_url,
+                        })
+                      }
+                      onDelete={() => handleDeleteMedia(m.id, m.title)}
+                    />
+                  ))}
+              </>
+            )}
             {activeTab === 'movies' &&
               filteredMovies.slice(0, gridVisibleCount).map((m) => (
                 <MediaCard

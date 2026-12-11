@@ -247,6 +247,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (useTranscode) {
         params.set('transcode', '1');
         params.set('start', String(streamOffset));
+        if (media.video_codec) params.set('vcodec', media.video_codec);
+        if (forceTranscode) params.set('forceVideo', '1');
         if (quality !== 'original') params.set('quality', quality);
       }
       const qs = params.toString();

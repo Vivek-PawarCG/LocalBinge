@@ -470,7 +470,8 @@ export async function enrichLibraryMetadata(
             const genresStr = String(meta.genres || '');
             if (s.category === 'series' && /\banimation\b/i.test(genresStr)) {
               const ani = await fetchAniList(cleanTitle);
-              if (ani && ani.title.toLowerCase() === cleanTitle.toLowerCase()) {
+              const norm = (str: string) => str.toLowerCase().replace(/[^a-z0-9]/g, '');
+              if (ani && (norm(ani.title) === norm(cleanTitle) || norm(ani.title).includes(norm(cleanTitle)))) {
                 meta.category = 'anime';
               }
             }

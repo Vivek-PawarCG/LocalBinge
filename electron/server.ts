@@ -572,6 +572,12 @@ export function startMediaServer(options?: {
           const msgId = parseInt(tgMatch[2], 10);
           const qualityParam = urlObj.searchParams.get('quality') || 'original';
           const targetHeight = qualityParam === '720' ? 720 : qualityParam === '480' ? 480 : null;
+          const vcodecParam = (urlObj.searchParams.get('vcodec') || '').toLowerCase();
+          const forceVideo = urlObj.searchParams.get('forceVideo') === '1';
+          const canCopyVideo =
+            !targetHeight &&
+            !forceVideo &&
+            (!vcodecParam || vcodecParam === 'h264' || vcodecParam === 'avc1');
           const startSec = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
           const isTranscode = urlObj.searchParams.get('transcode') === '1' || targetHeight !== null || startSec > 0;
 
@@ -591,9 +597,9 @@ export function startMediaServer(options?: {
               rawUrl,
               ...(targetHeight ? ['-vf', `scale=-2:${targetHeight}`] : []),
               '-c:v',
-              targetHeight ? 'libx264' : 'copy',
-              ...(targetHeight
-                ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-pix_fmt', 'yuv420p', '-threads', '0']
+              canCopyVideo ? 'copy' : 'libx264',
+              ...(!canCopyVideo
+                ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', targetHeight ? '24' : '23', '-pix_fmt', 'yuv420p', '-threads', '0']
                 : []),
               '-c:a',
               'aac',
