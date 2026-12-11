@@ -7,10 +7,13 @@ import { MediaRow } from './components/MediaRow';
 import { Navbar, NavTab } from './components/Navbar';
 import { ProfileGate } from './components/ProfileGate';
 import { groupMoviesByTitle } from './utils/movieGrouping';
+import { matchesMoodOrPlot } from './utils/moodSearch';
 
 const FixMatchModal = lazy(() => import('./components/FixMatchModal').then((m) => ({ default: m.FixMatchModal })));
 const LanModal = lazy(() => import('./components/LanModal').then((m) => ({ default: m.LanModal })));
 const LibraryModal = lazy(() => import('./components/LibraryModal').then((m) => ({ default: m.LibraryModal })));
+const MissingPostersModal = lazy(() => import('./components/MissingPostersModal').then((m) => ({ default: m.MissingPostersModal })));
+const MovieModal = lazy(() => import('./components/MovieModal').then((m) => ({ default: m.MovieModal })));
 const SeriesModal = lazy(() => import('./components/SeriesModal').then((m) => ({ default: m.SeriesModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
@@ -72,6 +75,8 @@ export const App: React.FC = () => {
     series: SeriesItem;
     episodes: MediaItem[];
   } | null>(null);
+  const [selectedMovie, setSelectedMovie] = useState<MediaItem | null>(null);
+  const [showMissingPosters, setShowMissingPosters] = useState<boolean>(false);
 
   const [playerState, setPlayerState] = useState<{
     media: MediaItem;
@@ -135,6 +140,16 @@ export const App: React.FC = () => {
       loadLibrary(activeProfile.id);
     }
   }, [activeProfile, loadLibrary]);
+
+  const handleOpenMovie = async (movie: MediaItem) => {
+    if (!activeProfile) return;
+    if (movie.id < 0) {
+      setSelectedMovie(movie);
+      return;
+    }
+    const fresh = await api.getMediaById(movie.id, activeProfile.id);
+    setSelectedMovie(fresh ? { ...fresh, versions: movie.versions } : movie);
+  };
 
   const handleOpenSeries = async (seriesId: number) => {
     if (!activeProfile) return;
@@ -337,12 +352,7 @@ export const App: React.FC = () => {
       if (isKids && s.category !== 'anime' && !/animation|family|comedy/i.test(s.genres || '')) {
         return false;
       }
-      return (
-        !q ||
-        s.title.toLowerCase().includes(q) ||
-        (s.genres || '').toLowerCase().includes(q) ||
-        (s.overview || '').toLowerCase().includes(q)
-      );
+      return !q || matchesMoodOrPlot(q, s);
     });
   }, [library.series, isKids, q]);
 
@@ -358,15 +368,20 @@ export const App: React.FC = () => {
   const filteredMovies = useMemo(() => {
     const raw = library.movies.filter((m) => {
       if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
-      return (
-        !q ||
-        m.title.toLowerCase().includes(q) ||
-        (m.genres || '').toLowerCase().includes(q) ||
-        (m.overview || '').toLowerCase().includes(q)
-      );
+      return !q || matchesMoodOrPlot(q, m);
     });
     return groupMoviesByTitle(raw);
   }, [library.movies, isKids, q]);
+
+  const missingMovies = useMemo(
+    () => groupMoviesByTitle(library.movies).filter((m) => !m.poster_url && !m.backdrop_url),
+    [library.movies]
+  );
+
+  const missingSeries = useMemo(
+    () => library.series.filter((s) => !s.poster_url && !s.backdrop_url),
+    [library.series]
+  );
 
   const filteredStreams = useMemo(
     () =>
@@ -677,10 +692,10 @@ export const App: React.FC = () => {
           )}
 
           {visibleSeries.length === 0 &&
-          filteredMovies.length === 0 &&
-          filteredStreams.length === 0 &&
-          ephemeralSeries.length === 0 &&
-          ephemeralMovies.length === 0 ? (
+            filteredMovies.length === 0 &&
+            filteredStreams.length === 0 &&
+            ephemeralSeries.length === 0 &&
+            ephemeralMovies.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '72px 24px', color: '#9e9e9e' }}>
               <p style={{ fontSize: 16, marginBottom: 8 }}>
                 Your search for &quot;{searchQuery}&quot; did not have any matches.
@@ -707,7 +722,8 @@ export const App: React.FC = () => {
                   media={m}
                   serverPort={serverPort}
                   inMyList={false}
-                  onClick={() => handlePlayMedia(m)}
+                  onClick={() => handleOpenMovie(m)}
+                  onPlayDirect={() => handlePlayMedia(m)}
                   onToggleMyList={() => handleToggleMyList('media', m.id, m)}
                 />
               ))}
@@ -741,7 +757,8 @@ export const App: React.FC = () => {
                   media={m}
                   serverPort={serverPort}
                   inMyList={isInMyList('media', m.id)}
-                  onClick={() => handlePlayMedia(m)}
+                  onClick={() => handleOpenMovie(m)}
+                  onPlayDirect={() => handlePlayMedia(m)}
                   onToggleMyList={() => handleToggleMyList('media', m.id)}
                   onFixMatch={() =>
                     setFixMatchTarget({
@@ -1003,7 +1020,8 @@ export const App: React.FC = () => {
                     media={m}
                     serverPort={serverPort}
                     inMyList={isInMyList('media', m.id)}
-                    onClick={() => handlePlayMedia(m)}
+                    onClick={() => handleOpenMovie(m)}
+                    onPlayDirect={() => handlePlayMedia(m)}
                     onToggleMyList={() => handleToggleMyList('media', m.id)}
                     onFixMatch={() =>
                       setFixMatchTarget({
@@ -1169,7 +1187,8 @@ export const App: React.FC = () => {
                   media={m}
                   serverPort={serverPort}
                   inMyList={isInMyList('media', m.id)}
-                  onClick={() => handlePlayMedia(m)}
+                  onClick={() => handleOpenMovie(m)}
+                  onPlayDirect={() => handlePlayMedia(m)}
                   onToggleMyList={() => handleToggleMyList('media', m.id)}
                   onFixMatch={() =>
                     setFixMatchTarget({
@@ -1227,131 +1246,192 @@ export const App: React.FC = () => {
       )}
 
       <Suspense fallback={null}>
-      {selectedSeries && (
-        <SeriesModal
-          series={selectedSeries.series}
-          episodes={selectedSeries.episodes}
-          serverPort={serverPort}
-          onClose={() => setSelectedSeries(null)}
-          onPlayEpisode={(ep, queue) => {
-            setSelectedSeries(null);
-            handlePlayMedia(ep, queue);
-          }}
-          onFixMatch={() => {
-            const s = selectedSeries.series;
-            setSelectedSeries(null);
-            setFixMatchTarget({
-              targetType: 'series',
-              targetId: s.id,
-              initialTitle: s.title,
-              kind: s.category,
-              initialBackdrop: s.backdrop_url,
-              initialPoster: s.poster_url,
-              initialLogo: s.logo_url,
-            });
-          }}
-        />
-      )}
+        {selectedMovie && (
+          <MovieModal
+            movie={selectedMovie}
+            allMovies={filteredMovies}
+            allSeries={visibleSeries}
+            serverPort={serverPort}
+            inMyList={isInMyList('media', selectedMovie.id)}
+            onClose={() => setSelectedMovie(null)}
+            onPlay={(item) => handlePlayMedia(item)}
+            onToggleMyList={(item) => handleToggleMyList('media', item.id, item)}
+            onFixMatch={(m) =>
+              setFixMatchTarget({
+                targetType: 'media',
+                targetId: m.id,
+                initialTitle: m.title,
+                kind: 'movie',
+                initialBackdrop: m.backdrop_url,
+                initialPoster: m.poster_url,
+                initialLogo: m.logo_url,
+              })
+            }
+            onSelectMovie={(m) => handleOpenMovie(m)}
+            onSelectSeries={(sid) => handleOpenSeries(sid)}
+            onDownloaded={() => loadLibrary(activeProfile.id)}
+          />
+        )}
 
-      {fixMatchTarget && (
-        <FixMatchModal
-          targetType={fixMatchTarget.targetType}
-          targetId={fixMatchTarget.targetId}
-          initialTitle={fixMatchTarget.initialTitle}
-          kind={fixMatchTarget.kind}
-          initialBackdrop={fixMatchTarget.initialBackdrop}
-          initialPoster={fixMatchTarget.initialPoster}
-          initialLogo={fixMatchTarget.initialLogo}
-          onClose={() => setFixMatchTarget(null)}
-          onApplied={() => loadLibrary(activeProfile.id)}
-        />
-      )}
+        {showMissingPosters && (
+          <MissingPostersModal
+            missingMovies={missingMovies}
+            missingSeries={missingSeries}
+            onClose={() => setShowMissingPosters(false)}
+            onFixMovie={(m) => {
+              setShowMissingPosters(false);
+              setFixMatchTarget({
+                targetType: 'media',
+                targetId: m.id,
+                initialTitle: m.title,
+                kind: 'movie',
+                initialBackdrop: m.backdrop_url,
+                initialPoster: m.poster_url,
+                initialLogo: m.logo_url,
+              });
+            }}
+            onFixSeries={(s) => {
+              setShowMissingPosters(false);
+              setFixMatchTarget({
+                targetType: 'series',
+                targetId: s.id,
+                initialTitle: s.title,
+                kind: s.category === 'anime' ? 'anime' : 'series',
+                initialBackdrop: s.backdrop_url,
+                initialPoster: s.poster_url,
+                initialLogo: s.logo_url,
+              });
+            }}
+          />
+        )}
 
-      {showLibraryModal && (
-        <LibraryModal
-          folders={library.folders}
-          isScanning={isScanning}
-          onClose={() => setShowLibraryModal(false)}
-          onAddFolder={handleAddFolder}
-          onRemoveFolder={handleRemoveFolder}
-        />
-      )}
+        {selectedSeries && (
+          <SeriesModal
+            series={selectedSeries.series}
+            episodes={selectedSeries.episodes}
+            serverPort={serverPort}
+            onClose={() => setSelectedSeries(null)}
+            onPlayEpisode={(ep, queue) => {
+              setSelectedSeries(null);
+              handlePlayMedia(ep, queue);
+            }}
+            onFixMatch={() => {
+              const s = selectedSeries.series;
+              setSelectedSeries(null);
+              setFixMatchTarget({
+                targetType: 'series',
+                targetId: s.id,
+                initialTitle: s.title,
+                kind: s.category,
+                initialBackdrop: s.backdrop_url,
+                initialPoster: s.poster_url,
+                initialLogo: s.logo_url,
+              });
+            }}
+          />
+        )}
 
-      {showStreamModal && (
-        <StreamUrlModal
-          onClose={() => setShowStreamModal(false)}
-          onAddStream={handleAddStream}
-        />
-      )}
+        {fixMatchTarget && (
+          <FixMatchModal
+            targetType={fixMatchTarget.targetType}
+            targetId={fixMatchTarget.targetId}
+            initialTitle={fixMatchTarget.initialTitle}
+            kind={fixMatchTarget.kind}
+            initialBackdrop={fixMatchTarget.initialBackdrop}
+            initialPoster={fixMatchTarget.initialPoster}
+            initialLogo={fixMatchTarget.initialLogo}
+            onClose={() => setFixMatchTarget(null)}
+            onApplied={() => loadLibrary(activeProfile.id)}
+          />
+        )}
 
-      {showSettingsModal && (
-        <SettingsModal
-          settings={library.settings}
-          onClose={() => setShowSettingsModal(false)}
-          onSave={handleSaveSettings}
-          onOpenLibrary={() => setShowLibraryModal(true)}
-          onOpenStreamUrl={() => setShowStreamModal(true)}
-          onOpenLan={() => setShowLanModal(true)}
-          onOpenTelegram={() => setShowTelegramModal(true)}
-          onRescan={handleRescan}
-          onClearAndRescan={handleClearAndRescan}
-          onFetchAllPosters={handleFetchAllPosters}
-          scanProgress={scanProgress}
-          updateStatus={updateStatus}
-          onPauseScan={handlePauseScan}
-          onResumeScan={handleResumeScan}
-          onStopScan={handleStopScan}
-        />
-      )}
+        {showLibraryModal && (
+          <LibraryModal
+            folders={library.folders}
+            isScanning={isScanning}
+            onClose={() => setShowLibraryModal(false)}
+            onAddFolder={handleAddFolder}
+            onRemoveFolder={handleRemoveFolder}
+          />
+        )}
 
-      {showLanModal && <LanModal onClose={() => setShowLanModal(false)} />}
+        {showStreamModal && (
+          <StreamUrlModal
+            onClose={() => setShowStreamModal(false)}
+            onAddStream={handleAddStream}
+          />
+        )}
 
-      {showTelegramModal && (
-        <TelegramModal
-          isScanning={isScanning}
-          onClose={() => setShowTelegramModal(false)}
-          onLibraryChanged={() => loadLibrary(activeProfile.id)}
-        />
-      )}
+        {showSettingsModal && (
+          <SettingsModal
+            settings={library.settings}
+            onClose={() => setShowSettingsModal(false)}
+            onSave={handleSaveSettings}
+            onOpenLibrary={() => setShowLibraryModal(true)}
+            onOpenStreamUrl={() => setShowStreamModal(true)}
+            onOpenLan={() => setShowLanModal(true)}
+            onOpenTelegram={() => setShowTelegramModal(true)}
+            onRescan={handleRescan}
+            onClearAndRescan={handleClearAndRescan}
+            onFetchAllPosters={handleFetchAllPosters}
+            missingPostersCount={missingMovies.length + missingSeries.length}
+            onOpenMissingPosters={() => setShowMissingPosters(true)}
+            scanProgress={scanProgress}
+            updateStatus={updateStatus}
+            onPauseScan={handlePauseScan}
+            onResumeScan={handleResumeScan}
+            onStopScan={handleStopScan}
+          />
+        )}
 
-      {confirmModal && (
-        <div className="modal-backdrop" onClick={() => setConfirmModal(null)}>
-          <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 8 }}>{confirmModal.title}</h2>
-            <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 20, lineHeight: 1.5 }}>
-              {confirmModal.message}
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button className="icon-btn" onClick={() => setConfirmModal(null)}>
-                Cancel
-              </button>
-              <button
-                className="icon-btn primary"
-                onClick={async () => {
-                  const fn = confirmModal.onConfirm;
-                  setConfirmModal(null);
-                  await fn();
-                }}
-              >
-                Remove
-              </button>
+        {showLanModal && <LanModal onClose={() => setShowLanModal(false)} />}
+
+        {showTelegramModal && (
+          <TelegramModal
+            isScanning={isScanning}
+            onClose={() => setShowTelegramModal(false)}
+            onLibraryChanged={() => loadLibrary(activeProfile.id)}
+          />
+        )}
+
+        {confirmModal && (
+          <div className="modal-backdrop" onClick={() => setConfirmModal(null)}>
+            <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+              <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 8 }}>{confirmModal.title}</h2>
+              <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 20, lineHeight: 1.5 }}>
+                {confirmModal.message}
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button className="icon-btn" onClick={() => setConfirmModal(null)}>
+                  Cancel
+                </button>
+                <button
+                  className="icon-btn primary"
+                  onClick={async () => {
+                    const fn = confirmModal.onConfirm;
+                    setConfirmModal(null);
+                    await fn();
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {playerState && (
-        <VideoPlayer
-          media={playerState.media}
-          profileId={activeProfile.id}
-          queue={playerState.queue}
-          serverPort={serverPort}
-          autoPlayNext={library.settings.autoPlayNext}
-          onClose={() => setPlayerState(null)}
-          onSelectMedia={(next) => handlePlayMedia(next, playerState.queue)}
-          onProgressSaved={() => loadLibrary(activeProfile.id)}
-        />
-      )}
+        {playerState && (
+          <VideoPlayer
+            media={playerState.media}
+            profileId={activeProfile.id}
+            queue={playerState.queue}
+            serverPort={serverPort}
+            autoPlayNext={library.settings.autoPlayNext}
+            onClose={() => setPlayerState(null)}
+            onSelectMedia={(next) => handlePlayMedia(next, playerState.queue)}
+            onProgressSaved={() => loadLibrary(activeProfile.id)}
+          />
+        )}
       </Suspense>
 
       {updateStatus &&
@@ -1363,8 +1443,8 @@ export const App: React.FC = () => {
               {updateStatus.status === 'downloaded'
                 ? `LocalBinge v${updateStatus.version} is ready!`
                 : updateStatus.status === 'downloading'
-                ? `Downloading update${updateStatus.percent !== undefined ? ` (${updateStatus.percent}%)` : '...'}`
-                : `LocalBinge v${updateStatus.version} is available`}
+                  ? `Downloading update${updateStatus.percent !== undefined ? ` (${updateStatus.percent}%)` : '...'}`
+                  : `LocalBinge v${updateStatus.version} is available`}
             </span>
             {updateStatus.status === 'available' && (
               <button className="icon-btn primary" onClick={() => api.downloadUpdate()}>

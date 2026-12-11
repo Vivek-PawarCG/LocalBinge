@@ -336,4 +336,14 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.commitEphemeralMedia(item);
     return item;
   },
+  downloadMedia: async (mediaId: number): Promise<{ localPath: string }> => {
+    if (window.bingeflix) return window.bingeflix.downloadMedia(mediaId);
+    throw new Error('Offline download is only supported in the desktop app');
+  },
+  onDownloadProgress: (
+    callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void
+  ) => {
+    if (window.bingeflix) return window.bingeflix.onDownloadProgress(callback);
+    return () => {};
+  },
 };

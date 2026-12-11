@@ -31,6 +31,8 @@ interface SettingsModalProps {
   onRescan: () => void;
   onClearAndRescan: () => void;
   onFetchAllPosters: () => void;
+  missingPostersCount: number;
+  onOpenMissingPosters: () => void;
   scanProgress: ScanProgress | null;
   updateStatus: UpdateStatus | null;
   onPauseScan: () => void;
@@ -49,6 +51,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRescan,
   onClearAndRescan,
   onFetchAllPosters,
+  missingPostersCount,
+  onOpenMissingPosters,
   scanProgress,
   updateStatus,
   onPauseScan,
@@ -249,6 +253,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         >
                           <ImageIcon size={15} color="#46d369" />
                           <span>Fetch / Update All Posters</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ justifyContent: 'center', padding: '11px 12px', gridColumn: '1 / -1' }}
+                          onClick={() => {
+                            onClose();
+                            onOpenMissingPosters();
+                          }}
+                        >
+                          <ImageIcon size={15} color="#f5c518" />
+                          <span>Missing Posters Quick-Fix ({missingPostersCount})</span>
                         </button>
                         <button
                           type="button"

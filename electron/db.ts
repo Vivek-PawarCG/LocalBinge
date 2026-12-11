@@ -881,6 +881,11 @@ export function removeTelegramChannel(id: number, channel: string): void {
 }
 
 // --- Settings ---
+export function markMediaDownloaded(mediaId: number, localPath: string): void {
+  execute('UPDATE media_items SET file_path = ?, stream_url = NULL WHERE id = ?', [localPath, mediaId]);
+  saveDatabase();
+}
+
 export function getSettings(): AppSettings {
   const rows = queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
   const map = new Map(rows.map((r) => [r.key, r.value]));

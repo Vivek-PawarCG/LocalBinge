@@ -291,6 +291,10 @@ declare global {
         ephemeralSeries?: Array<{ series: SeriesItem; episodes: MediaItem[] }>;
       }>;
       commitEphemeralMedia: (item: MediaItem) => Promise<MediaItem>;
+      downloadMedia: (mediaId: number) => Promise<{ localPath: string }>;
+      onDownloadProgress: (
+        callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void
+      ) => () => void;
     };
   }
 }

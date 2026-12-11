@@ -8,6 +8,7 @@ import {
   Maximize,
   Minimize,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   RotateCw,
@@ -527,6 +528,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     );
   }, [chapters, currentTime]);
 
+  const activeCreditsChapter = useMemo(() => {
+    if (!nextEpisode) return null;
+    return (
+      chapters.find(
+        (ch) =>
+          /\b(credits|ending|ed|outro)\b/i.test(ch.title) &&
+          currentTime >= ch.start &&
+          currentTime < ch.end - 1.5
+      ) ?? null
+    );
+  }, [chapters, currentTime, nextEpisode]);
+
+  const togglePiP = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video || !document.pictureInPictureEnabled) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await video.requestPictureInPicture();
+      }
+    } catch {
+      // Ignore PiP rejection
+    }
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -732,6 +759,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <FastForward size={15} />{' '}
             {/recap|previously/i.test(activeSkipChapter.title) ? 'Skip Recap' : 'Skip Intro'}
+          </span>
+        </button>
+      )}
+
+      {activeCreditsChapter && nextEpisode && (
+        <button
+          className="player-skip-intro"
+          onClick={(e) => {
+            e.stopPropagation();
+            saveCurrentProgress(duration || currentTime, duration || currentTime);
+            onSelectMedia(nextEpisode);
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <FastForward size={15} /> Skip Credits • Next Episode
           </span>
         </button>
       )}
@@ -1234,6 +1276,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
               )}
             </div>
+
+            {document.pictureInPictureEnabled && (
+              <button className="player-btn" onClick={togglePiP} title="Picture-in-Picture">
+                <PictureInPicture2 size={18} />
+              </button>
+            )}
 
             <button className="player-btn" onClick={toggleFullscreen} title="Fullscreen (F)">
               {isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}

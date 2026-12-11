@@ -70,4 +70,10 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('tg-remove-channel', id, channel),
   tgSearchChannels: (query: string) => ipcRenderer.invoke('tg-search-channels', query),
   commitEphemeralMedia: (item: unknown) => ipcRenderer.invoke('commit-ephemeral-media', item),
+  downloadMedia: (mediaId: number) => ipcRenderer.invoke('download-media', mediaId),
+  onDownloadProgress: (callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, p: { mediaId: number; status: string; percent: number; message?: string }) => callback(p);
+    ipcRenderer.on('download-progress', listener);
+    return () => ipcRenderer.removeListener('download-progress', listener);
+  },
 });

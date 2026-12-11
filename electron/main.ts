@@ -36,6 +36,7 @@ import {
   updateWatchProgress,
   upsertMediaItem,
 } from './db';
+import { downloadMediaOffline, DownloadProgress } from './downloader';
 import { getFfprobePath } from './ffmpegPath';
 import {
   enrichLibraryMetadata,
@@ -521,6 +522,13 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle('commit-ephemeral-media', (_event, item: import('./types').MediaItem) =>
     commitEphemeralMedia(item)
+  );
+  ipcMain.handle('download-media', (_event, mediaId: number) =>
+    downloadMediaOffline(mediaId, userDataDir, (p: DownloadProgress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('download-progress', p);
+      }
+    })
   );
 
   ipcMain.handle('get-app-version', () => app.getVersion());
