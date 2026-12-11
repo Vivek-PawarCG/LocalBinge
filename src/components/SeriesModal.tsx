@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Play, Wand2, X } from 'lucide-react';
-import { getMediaOrigin } from '../api';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Download, Play, Wand2, X } from 'lucide-react';
+import { api, getMediaOrigin, isElectron } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
 
 interface SeriesModalProps {
@@ -38,6 +38,37 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
   }, [episodes, seasons]);
 
   const [selectedSeason, setSelectedSeason] = useState<number>(initialSeason);
+  const [downloadMap, setDownloadMap] = useState<Record<number, number>>({});
+
+  useEffect(() => {
+    return api.onDownloadProgress((p) => {
+      if (p.status === 'downloading') {
+        setDownloadMap((prev) => ({ ...prev, [p.mediaId]: p.percent }));
+      } else if (p.status === 'done') {
+        setDownloadMap((prev) => ({ ...prev, [p.mediaId]: 100 }));
+      } else if (p.status === 'error') {
+        setDownloadMap((prev) => {
+          const next = { ...prev };
+          delete next[p.mediaId];
+          return next;
+        });
+      }
+    });
+  }, []);
+
+  const handleDownloadEpisode = async (e: React.MouseEvent, ep: MediaItem) => {
+    e.stopPropagation();
+    setDownloadMap((prev) => ({ ...prev, [ep.id]: 0 }));
+    try {
+      await api.downloadMedia(ep.id);
+    } catch {
+      setDownloadMap((prev) => {
+        const next = { ...prev };
+        delete next[ep.id];
+        return next;
+      });
+    }
+  };
 
   const seasonEpisodes = useMemo(
     () => episodes.filter((ep) => (ep.season_number ?? 1) === selectedSeason),
@@ -207,6 +238,31 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                       ) : null}
                     </div>
                   </div>
+                  {isElectron() &&
+                    ep.id > 0 &&
+                    ep.stream_url &&
+                    (ep.stream_url.startsWith('tg://') || /^https?:\/\//i.test(ep.stream_url)) && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ padding: '6px 10px', fontSize: 11.5, flexShrink: 0 }}
+                        disabled={downloadMap[ep.id] !== undefined}
+                        onClick={(e) => handleDownloadEpisode(e, ep)}
+                        title="Download Episode for Offline Viewing"
+                      >
+                        <Download
+                          size={13}
+                          color={downloadMap[ep.id] === 100 ? '#46d369' : undefined}
+                        />
+                        <span>
+                          {downloadMap[ep.id] === 100
+                            ? 'Saved'
+                            : downloadMap[ep.id] !== undefined
+                            ? `${downloadMap[ep.id]}%`
+                            : 'Download'}
+                        </span>
+                      </button>
+                    )}
                   <Play size={18} color="#b3b3b3" />
                 </div>
               );

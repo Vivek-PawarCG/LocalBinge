@@ -100,7 +100,10 @@ export const MovieModal: React.FC<MovieModalProps> = ({
         .filter(Boolean)
     );
 
-    const scored: Array<{ score: number; kind: 'movie'; item: MediaItem } | { score: number; kind: 'series'; item: SeriesItem }> = [];
+    const scored: Array<
+      | { score: number; kind: 'movie'; item: MediaItem }
+      | { score: number; kind: 'series'; item: SeriesItem }
+    > = [];
 
     for (const m of allMovies) {
       if (m.id === movie.id) continue;
@@ -135,40 +138,39 @@ export const MovieModal: React.FC<MovieModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-panel" style={{ maxWidth: 860 }} onClick={(e) => e.stopPropagation()}>
         <button className="modal-close" onClick={onClose} aria-label="Close">
           <X size={18} />
         </button>
 
-        <div className="series-hero" style={{ minHeight: 280 }}>
+        <div className="series-hero" style={{ height: 360 }}>
           {bgUrl && (
-            <img
+            <div
               className="series-hero-bg"
-              src={bgUrl}
-              alt={movie.title}
-              style={{ objectFit: 'cover', width: '100%', height: '100%' }}
+              style={{ backgroundImage: `url("${bgUrl}")`, filter: 'brightness(0.78)' }}
             />
           )}
-          <div className="series-hero-gradient" />
-          <div className="series-hero-info">
+          <div className="series-hero-grad" />
+
+          <div className="series-hero-content" style={{ maxWidth: '92%' }}>
             {movie.logo_url ? (
               <img
                 src={movie.logo_url}
                 alt={movie.title}
-                style={{ maxWidth: 280, maxHeight: 84, objectFit: 'contain', marginBottom: 10, display: 'block' }}
+                style={{
+                  maxWidth: 300,
+                  maxHeight: 92,
+                  objectFit: 'contain',
+                  marginBottom: 14,
+                  display: 'block',
+                  filter: 'drop-shadow(0 4px 16px rgba(0,0,0,0.85))',
+                }}
               />
             ) : (
-              <h2 style={{ fontSize: 30, fontWeight: 800, marginBottom: 8 }}>{movie.title}</h2>
+              <h2 style={{ fontSize: 34, fontWeight: 800, marginBottom: 12, textShadow: '0 2px 12px rgba(0,0,0,0.9)' }}>
+                {movie.title}
+              </h2>
             )}
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 13, color: '#d4d4d4', marginBottom: 14 }}>
-              {movie.year && <span>{movie.year}</span>}
-              {movie.duration > 0 && <span>• {formatTime(movie.duration)}</span>}
-              <span className="card-hd-pill">
-                {versions.length > 1 ? formatQualitySummary(versions) : 'HD'}
-              </span>
-              {movie.genres && <span>• {movie.genres}</span>}
-            </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
               <button
@@ -185,7 +187,7 @@ export const MovieModal: React.FC<MovieModalProps> = ({
               {versions.length > 1 && (
                 <select
                   className="form-input"
-                  style={{ width: 'auto', padding: '8px 12px', fontSize: 13 }}
+                  style={{ width: 'auto', padding: '9px 12px', fontSize: 13, background: 'rgba(20,20,20,0.88)' }}
                   value={selectedVer.id}
                   onChange={(e) => {
                     const found = versions.find((v) => v.id === Number(e.target.value));
@@ -206,7 +208,7 @@ export const MovieModal: React.FC<MovieModalProps> = ({
 
               <button
                 className="icon-btn"
-                style={{ padding: '10px 14px' }}
+                style={{ padding: '10px 14px', borderRadius: 999 }}
                 onClick={() => onToggleMyList(movie)}
                 title={inMyList ? 'Remove from My List' : 'Add to My List'}
               >
@@ -217,7 +219,7 @@ export const MovieModal: React.FC<MovieModalProps> = ({
               {isElectron() && isOnline && selectedVer.id > 0 && (
                 <button
                   className="icon-btn"
-                  style={{ padding: '10px 14px' }}
+                  style={{ padding: '10px 14px', borderRadius: 999 }}
                   disabled={downloadPct !== null && downloadPct < 100}
                   onClick={handleDownload}
                   title="Download for Offline Viewing"
@@ -236,7 +238,7 @@ export const MovieModal: React.FC<MovieModalProps> = ({
               {movie.id > 0 && (
                 <button
                   className="icon-btn"
-                  style={{ padding: '10px 12px' }}
+                  style={{ padding: '10px 12px', borderRadius: 999 }}
                   onClick={() => {
                     onClose();
                     onFixMatch(movie);
@@ -254,28 +256,67 @@ export const MovieModal: React.FC<MovieModalProps> = ({
           </div>
         </div>
 
-        <div style={{ padding: '18px 24px 24px' }}>
-          {movie.overview && (
-            <p style={{ fontSize: 14, color: '#d4d4d4', lineHeight: 1.6, marginBottom: 22 }}>
-              {movie.overview}
-            </p>
-          )}
+        <div className="series-body">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 2fr) minmax(180px, 1fr)',
+              gap: 24,
+              marginBottom: 24,
+            }}
+          >
+            <div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, fontSize: 13.5, color: '#d4d4d4', marginBottom: 10 }}>
+                {movie.year && <span style={{ color: '#46d369', fontWeight: 700 }}>{movie.year}</span>}
+                {movie.duration > 0 && <span>{formatTime(movie.duration)}</span>}
+                <span className="card-hd-pill">
+                  {versions.length > 1 ? formatQualitySummary(versions) : 'HD'}
+                </span>
+              </div>
+              {movie.overview && (
+                <p style={{ fontSize: 14, color: '#e5e5e5', lineHeight: 1.6 }}>
+                  {movie.overview}
+                </p>
+              )}
+            </div>
+
+            <div style={{ fontSize: 13, color: '#b3b3b3', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {movie.genres && (
+                <div>
+                  <span style={{ color: '#777' }}>Genres: </span>
+                  <span style={{ color: '#e5e5e5' }}>{movie.genres}</span>
+                </div>
+              )}
+              <div>
+                <span style={{ color: '#777' }}>Source: </span>
+                <span style={{ color: '#e5e5e5' }}>
+                  {isOnline ? 'Telegram / Online' : 'Local Offline'}
+                </span>
+              </div>
+              {selectedVer.video_codec && (
+                <div>
+                  <span style={{ color: '#777' }}>Codec: </span>
+                  <span style={{ color: '#e5e5e5', textTransform: 'uppercase' }}>
+                    {selectedVer.video_codec}
+                    {selectedVer.audio_codec ? ` • ${selectedVer.audio_codec}` : ''}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
 
           {suggestions.length > 0 && (
             <div>
-              <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>More Like This</h3>
+              <h3 style={{ fontSize: 17, fontWeight: 700, marginBottom: 12 }}>More Like This</h3>
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
                   gap: 12,
                 }}
               >
                 {suggestions.map((s) => {
-                  const img =
-                    s.kind === 'movie'
-                      ? s.item.backdrop_url || s.item.poster_url
-                      : s.item.backdrop_url || s.item.poster_url;
+                  const img = s.item.backdrop_url || s.item.poster_url;
                   const title = s.item.title;
                   const sub =
                     s.kind === 'movie'
@@ -292,14 +333,14 @@ export const MovieModal: React.FC<MovieModalProps> = ({
                         }
                       }}
                       style={{
-                        background: '#1e1e1e',
+                        background: '#222',
                         borderRadius: 8,
                         overflow: 'hidden',
                         cursor: 'pointer',
                         border: '1px solid rgba(255,255,255,0.08)',
                       }}
                     >
-                      <div style={{ height: 106, background: '#111' }}>
+                      <div style={{ height: 118, background: '#111' }}>
                         {img && (
                           <img
                             src={img}
@@ -308,11 +349,11 @@ export const MovieModal: React.FC<MovieModalProps> = ({
                           />
                         )}
                       </div>
-                      <div style={{ padding: '8px 10px' }}>
-                        <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <div style={{ padding: '10px 12px' }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {title}
                         </div>
-                        <div style={{ fontSize: 11.5, color: '#9e9e9e', marginTop: 2 }}>{sub}</div>
+                        <div style={{ fontSize: 11.5, color: '#9e9e9e', marginTop: 3 }}>{sub}</div>
                       </div>
                     </div>
                   );
