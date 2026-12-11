@@ -73,7 +73,8 @@ select {
 .navbar-left {
   display: flex;
   align-items: center;
-  gap: 28px;
+  gap: 20px;
+  min-width: 0;
 }
 
 .brand-logo {
@@ -90,18 +91,20 @@ select {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .nav-link {
   background: transparent;
   border: none;
   color: #b3b3b3;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
-  padding: 7px 15px;
+  padding: 7px 12px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
@@ -119,7 +122,8 @@ select {
 .navbar-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .search-box {
@@ -144,7 +148,7 @@ select {
   color: var(--text-primary);
   font-size: 13px;
   outline: none;
-  width: 170px;
+  width: 150px;
 }
 
 .search-clear-btn {
