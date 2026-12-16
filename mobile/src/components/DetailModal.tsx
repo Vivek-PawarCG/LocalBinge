@@ -12,7 +12,6 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileMediaItem } from '../types';
-import { downloadMobileTelegramVideo } from '../telegram';
 
 interface DetailModalProps {
   media: MobileMediaItem;
@@ -53,6 +52,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       const safeName = media.title.replace(/[^a-z0-9._-]+/gi, '_');
       const dest = `${FileSystem.documentDirectory}${safeName}_${media.id}.mp4`;
       if (isTg) {
+        const { downloadMobileTelegramVideo } = await import('../telegram');
         const localUri = await downloadMobileTelegramVideo(media.stream_url, dest, (pct) =>
           setDownloadPct(pct)
         );

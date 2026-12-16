@@ -41,17 +41,7 @@ import {
 } from './src/resolvers';
 import { DetailModal } from './src/components/DetailModal';
 import { PlayerModal } from './src/components/PlayerModal';
-import {
-  downloadMobileTelegramVideo,
-  getMobileJoinedChannels,
-  getMobileTelegramStatus,
-  logoutMobileTelegram,
-  MobileTgDialog,
-  MobileTgStatus,
-  scanMobileTelegramChannel,
-  sendMobileTelegramCode,
-  verifyMobileTelegramCode,
-} from './src/telegram';
+import type { MobileTgDialog, MobileTgStatus } from './src/telegram';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -177,14 +167,22 @@ function MainApp() {
     (async () => {
       try {
         await initMobileDb();
-        const [items, savedLan, tgs] = await Promise.all([
+        const [items, savedLan, apiIdStr, apiHash, tgSess, tgUser] = await Promise.all([
           getAllMobileMedia(),
           getSetting('lan_url'),
-          getMobileTelegramStatus(),
+          getSetting('tg_api_id'),
+          getSetting('tg_api_hash'),
+          getSetting('tg_session'),
+          getSetting('tg_user'),
         ]);
         setLibrary(items);
         if (savedLan) setLanUrl(savedLan);
-        setTgStatus(tgs);
+        setTgStatus({
+          connected: Boolean(apiIdStr && apiHash && tgSess),
+          hasCredentials: Boolean(apiIdStr && apiHash),
+          user: tgUser || undefined,
+          apiId: parseInt(apiIdStr, 10) || undefined,
+        });
       } finally {
         setReady(true);
       }
@@ -292,6 +290,7 @@ function MainApp() {
       try {
         const safeName = item.title.replace(/[^a-z0-9._-]+/gi, '_');
         const dest = `${FileSystem.documentDirectory}${safeName}_${item.id}.mp4`;
+        const { downloadMobileTelegramVideo } = await import('./src/telegram');
         const localUri = await downloadMobileTelegramVideo(item.stream_url, dest, (pct) =>
           setTgBufferingPct(pct)
         );
@@ -1111,6 +1110,7 @@ function MainApp() {
                         }
                         setTgBusy(true);
                         try {
+                          const { sendMobileTelegramCode } = await import('./src/telegram');
                           await sendMobileTelegramCode(idNum, tgApiHash, tgPhone);
                           setTgAuthStep('code');
                         } catch (e: unknown) {
@@ -1151,6 +1151,7 @@ function MainApp() {
                       onPress={async () => {
                         setTgBusy(true);
                         try {
+                          const { verifyMobileTelegramCode } = await import('./src/telegram');
                           const st = await verifyMobileTelegramCode(tgCode, tgPassword);
                           setTgStatus(st);
                           setTgAuthStep('creds');
@@ -1179,6 +1180,7 @@ function MainApp() {
                   </Text>
                   <TouchableOpacity
                     onPress={async () => {
+                      const { logoutMobileTelegram } = await import('./src/telegram');
                       await logoutMobileTelegram();
                       setTgStatus({ connected: false, hasCredentials: false });
                       setTgDialogs([]);
@@ -1206,6 +1208,7 @@ function MainApp() {
                       setTgBusy(true);
                       setTgScanStatus('Starting scan...');
                       try {
+                        const { scanMobileTelegramChannel } = await import('./src/telegram');
                         const count = await scanMobileTelegramChannel(tgChannelInput.trim(), 'auto', setTgScanStatus);
                         await reloadLibrary();
                         setTgScanStatus(`Done! Imported ${count} videos.`);
@@ -1227,6 +1230,7 @@ function MainApp() {
                   onPress={async () => {
                     setTgBusy(true);
                     try {
+                      const { getMobileJoinedChannels } = await import('./src/telegram');
                       const list = await getMobileJoinedChannels();
                       setTgDialogs(list);
                     } catch (e: unknown) {
@@ -1256,6 +1260,7 @@ function MainApp() {
                         setTgBusy(true);
                         setTgScanStatus(`Scanning ${d.title}...`);
                         try {
+                          const { scanMobileTelegramChannel } = await import('./src/telegram');
                           const count = await scanMobileTelegramChannel(d.target, 'auto', setTgScanStatus);
                           await reloadLibrary();
                           setTgScanStatus(`Done! Imported ${count} videos from ${d.title}.`);
@@ -1478,10 +1483,46 @@ function MainApp() {
   );
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: string | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(err: Error) {
+    return { error: err?.message || String(err) };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={{ flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <Text style={{ color: '#E50914', fontSize: 20, fontWeight: '800', marginBottom: 10 }}>
+            Something went wrong
+          </Text>
+          <Text style={{ color: '#d4d4d4', fontSize: 13, textAlign: 'center', marginBottom: 20 }}>
+            {this.state.error}
+          </Text>
+          <TouchableOpacity
+            style={{ backgroundColor: '#fff', paddingHorizontal: 20, paddingVertical: 10, borderRadius: 8 }}
+            onPress={() => this.setState({ error: null })}
+          >
+            <Text style={{ color: '#000', fontWeight: '700' }}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <MainApp />
+      <AppErrorBoundary>
+        <MainApp />
+      </AppErrorBoundary>
     </SafeAreaProvider>
   );
 }
