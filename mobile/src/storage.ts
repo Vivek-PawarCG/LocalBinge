@@ -40,42 +40,56 @@ export async function initMobileDb(): Promise<void> {
   // Safe migration for existing installs before profile_id existed
   const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(media_items)');
   if (!cols.some((c) => c.name === 'profile_id')) {
-    await db.execAsync(`
-      CREATE TABLE media_items_v2 (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        profile_id TEXT NOT NULL DEFAULT '1',
-        title TEXT NOT NULL,
-        media_type TEXT NOT NULL,
-        category TEXT NOT NULL,
-        stream_url TEXT NOT NULL,
-        offline_uri TEXT,
-        poster_url TEXT,
-        backdrop_url TEXT,
-        overview TEXT,
-        genres TEXT,
-        year INTEGER,
-        duration REAL NOT NULL DEFAULT 0,
-        position REAL NOT NULL DEFAULT 0,
-        in_my_list INTEGER NOT NULL DEFAULT 0,
-        series_title TEXT,
-        season_number INTEGER,
-        episode_number INTEGER,
-        added_at TEXT NOT NULL,
-        UNIQUE(profile_id, stream_url)
+    try {
+      await db.execAsync('DROP TABLE IF EXISTS media_items_v2;');
+      await db.execAsync(`
+        CREATE TABLE media_items_v2 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          profile_id TEXT NOT NULL DEFAULT '1',
+          title TEXT NOT NULL,
+          media_type TEXT NOT NULL,
+          category TEXT NOT NULL,
+          stream_url TEXT NOT NULL,
+          offline_uri TEXT,
+          poster_url TEXT,
+          backdrop_url TEXT,
+          overview TEXT,
+          genres TEXT,
+          year INTEGER,
+          duration REAL NOT NULL DEFAULT 0,
+          position REAL NOT NULL DEFAULT 0,
+          in_my_list INTEGER NOT NULL DEFAULT 0,
+          series_title TEXT,
+          season_number INTEGER,
+          episode_number INTEGER,
+          added_at TEXT NOT NULL,
+          UNIQUE(profile_id, stream_url)
+        );
+      `);
+      await db.execAsync(`
+        INSERT INTO media_items_v2 (
+          id, profile_id, title, media_type, category, stream_url, offline_uri,
+          poster_url, backdrop_url, overview, genres, year, duration, position,
+          in_my_list, series_title, season_number, episode_number, added_at
+        )
+        SELECT
+          id, '1', title, media_type, category, stream_url, offline_uri,
+          poster_url, backdrop_url, overview, genres, year, duration, position,
+          in_my_list, series_title, season_number, episode_number, added_at
+        FROM media_items;
+      `);
+      await db.execAsync('DROP TABLE media_items;');
+      await db.execAsync('ALTER TABLE media_items_v2 RENAME TO media_items;');
+    } catch {
+      try {
+        await db.execAsync("ALTER TABLE media_items ADD COLUMN profile_id TEXT NOT NULL DEFAULT '1';");
+      } catch {
+        // ignore if already added
+      }
+      await db.execAsync(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_profile_url ON media_items(profile_id, stream_url);'
       );
-      INSERT INTO media_items_v2 (
-        id, profile_id, title, media_type, category, stream_url, offline_uri,
-        poster_url, backdrop_url, overview, genres, year, duration, position,
-        in_my_list, series_title, season_number, episode_number, added_at
-      )
-      SELECT
-        id, '1', title, media_type, category, stream_url, offline_uri,
-        poster_url, backdrop_url, overview, genres, year, duration, position,
-        in_my_list, series_title, season_number, episode_number, added_at
-      FROM media_items;
-      DROP TABLE media_items;
-      ALTER TABLE media_items_v2 RENAME TO media_items;
-    `);
+    }
   } else {
     await db.execAsync(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_profile_url ON media_items(profile_id, stream_url);'
