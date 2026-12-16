@@ -1,0 +1,1541 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Dimensions,
+  FlatList,
+  Image,
+  Modal,
+  RefreshControl,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { HomePill, MobileMediaItem, MobileTab } from './src/types';
+import {
+  deleteMobileMedia,
+  getAllMobileMedia,
+  getSetting,
+  initMobileDb,
+  saveMobileOfflineUri,
+  saveMobileProgress,
+  setSetting,
+  toggleMobileMyList,
+  upsertMobileMedia,
+} from './src/storage';
+import {
+  fetchFromLanServer,
+  fetchMobileMetadata,
+  resolveMobileStreamUrl,
+} from './src/resolvers';
+import { DetailModal } from './src/components/DetailModal';
+import { PlayerModal } from './src/components/PlayerModal';
+
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+
+const MOOD_CHIPS = ['Action', 'Comedy', 'Sci-Fi', 'Thriller', 'Anime', 'Drama', 'Horror', 'Romance'];
+
+function inferTitleFromUrl(rawUrl: string): string {
+  try {
+    const clean = rawUrl.split('?')[0].split('#')[0];
+    const seg = decodeURIComponent(clean.split('/').filter(Boolean).pop() || '');
+    const noExt = seg.replace(/\.(mp4|mkv|webm|mov|avi|m3u8)$/i, '');
+    const cleaned = noExt.replace(/[._-]+/g, ' ').trim();
+    return cleaned || 'Untitled Stream';
+  } catch {
+    return 'Untitled Stream';
+  }
+}
+
+function MainApp() {
+  const [ready, setReady] = useState(false);
+  const [library, setLibrary] = useState<MobileMediaItem[]>([]);
+  const [tab, setTab] = useState<MobileTab>('home');
+  const [homePill, setHomePill] = useState<HomePill>('all');
+  const [collectionsMode, setCollectionsMode] = useState<'all' | 'collections'>('collections');
+  const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
+
+  const [detailItem, setDetailItem] = useState<MobileMediaItem | null>(null);
+  const [playingItem, setPlayingItem] = useState<MobileMediaItem | null>(null);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Add Stream / TeraBox / Drive state
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [streamUrlInput, setStreamUrlInput] = useState('');
+  const [streamTitleInput, setStreamTitleInput] = useState('');
+  const [streamCategory, setStreamCategory] = useState<'movie' | 'series' | 'anime'>('movie');
+  const [addingStream, setAddingStream] = useState(false);
+
+  // LAN Sync state
+  const [lanUrl, setLanUrl] = useState('');
+  const [syncingLan, setSyncingLan] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const reloadLibrary = useCallback(async () => {
+    const items = await getAllMobileMedia();
+    setLibrary(items);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        await initMobileDb();
+        const [items, savedLan] = await Promise.all([
+          getAllMobileMedia(),
+          getSetting('lan_url'),
+        ]);
+        setLibrary(items);
+        if (savedLan) setLanUrl(savedLan);
+      } finally {
+        setReady(true);
+      }
+    })();
+  }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      if (lanUrl.trim()) {
+        const remote = await fetchFromLanServer(lanUrl.trim());
+        for (const r of remote) {
+          await upsertMobileMedia(r);
+        }
+      }
+      await reloadLibrary();
+    } catch (e: any) {
+      Alert.alert('Refresh failed', e?.message || 'Could not reach LAN server.');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [lanUrl, reloadLibrary]);
+
+  const handleSyncLan = useCallback(async () => {
+    const trimmed = lanUrl.trim();
+    if (!trimmed) {
+      Alert.alert('LAN URL Required', 'Enter your desktop LocalBinge LAN URL (e.g. http://192.168.1.5:48721).');
+      return;
+    }
+    setSyncingLan(true);
+    try {
+      await setSetting('lan_url', trimmed);
+      const remote = await fetchFromLanServer(trimmed);
+      for (const r of remote) {
+        await upsertMobileMedia(r);
+      }
+      await reloadLibrary();
+      Alert.alert('Synced!', `Imported ${remote.length} items from your PC LocalBinge server.`);
+    } catch (e: any) {
+      Alert.alert('Sync Failed', e?.message || 'Could not connect to PC LAN server.');
+    } finally {
+      setSyncingLan(false);
+    }
+  }, [lanUrl, reloadLibrary]);
+
+  const handleAddStream = useCallback(async () => {
+    const rawUrl = streamUrlInput.trim();
+    if (!rawUrl) {
+      Alert.alert('URL Required', 'Paste a TeraBox link, Google Drive link, or direct MP4/M3U8 URL.');
+      return;
+    }
+    setAddingStream(true);
+    try {
+      const hint = streamTitleInput.trim() || inferTitleFromUrl(rawUrl);
+      const resolved = await resolveMobileStreamUrl(rawUrl, hint);
+      const meta = await fetchMobileMetadata(
+        resolved.title || hint,
+        streamCategory === 'series' ? 'series' : 'movie'
+      );
+      const saved = await upsertMobileMedia({
+        title: meta?.title || resolved.title || hint,
+        media_type: streamCategory === 'series' ? 'episode' : 'movie',
+        category: streamCategory,
+        stream_url: resolved.streamUrl,
+        offline_uri: null,
+        poster_url: meta?.poster_url || null,
+        backdrop_url: meta?.backdrop_url || null,
+        overview: meta?.overview || null,
+        genres: meta?.genres || null,
+        year: meta?.year || null,
+        duration: 0,
+      });
+      await reloadLibrary();
+      setStreamUrlInput('');
+      setStreamTitleInput('');
+      setShowAddModal(false);
+      setDetailItem(saved);
+    } catch (e: any) {
+      Alert.alert('Could Not Add Stream', e?.message || 'Failed to resolve stream URL.');
+    } finally {
+      setAddingStream(false);
+    }
+  }, [streamUrlInput, streamTitleInput, streamCategory, reloadLibrary]);
+
+  const handleToggleMyList = useCallback(
+    async (item: MobileMediaItem) => {
+      const next = !item.in_my_list;
+      await toggleMobileMyList(item.id, next);
+      await reloadLibrary();
+      if (detailItem?.id === item.id) {
+        setDetailItem({ ...item, in_my_list: next ? 1 : 0 });
+      }
+    },
+    [detailItem, reloadLibrary]
+  );
+
+  const handleDeleteItem = useCallback(
+    (item: MobileMediaItem) => {
+      Alert.alert('Remove Item', `Remove "${item.title}" from LocalBinge?`, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteMobileMedia(item.id);
+            if (detailItem?.id === item.id) setDetailItem(null);
+            await reloadLibrary();
+          },
+        },
+      ]);
+    },
+    [detailItem, reloadLibrary]
+  );
+
+  const filteredHome = useMemo(() => {
+    if (homePill === 'all') return library;
+    if (homePill === 'series') return library.filter((m) => m.category === 'series' || m.media_type === 'episode');
+    if (homePill === 'movies') return library.filter((m) => m.category === 'movie');
+    if (homePill === 'anime') return library.filter((m) => m.category === 'anime');
+    return library;
+  }, [library, homePill]);
+
+  const heroItem = useMemo(() => {
+    const withPoster = filteredHome.filter((m) => m.poster_url || m.backdrop_url);
+    return withPoster[0] || filteredHome[0] || null;
+  }, [filteredHome]);
+
+  const continueWatching = useMemo(
+    () => filteredHome.filter((m) => m.position > 10),
+    [filteredHome]
+  );
+  const myListItems = useMemo(() => library.filter((m) => m.in_my_list === 1), [library]);
+  const downloadedItems = useMemo(() => library.filter((m) => !!m.offline_uri), [library]);
+  const moviesRow = useMemo(() => filteredHome.filter((m) => m.category === 'movie'), [filteredHome]);
+  const seriesRow = useMemo(
+    () => filteredHome.filter((m) => m.category === 'series' || m.media_type === 'episode'),
+    [filteredHome]
+  );
+  const animeRow = useMemo(() => filteredHome.filter((m) => m.category === 'anime'), [filteredHome]);
+
+  const collections = useMemo(() => {
+    const map = new Map<string, MobileMediaItem[]>();
+    const addTo = (key: string, item: MobileMediaItem) => {
+      const list = map.get(key) || [];
+      if (!list.some((x) => x.id === item.id)) list.push(item);
+      map.set(key, list);
+    };
+
+    for (const item of library) {
+      if (item.category === 'anime') addTo('Anime', item);
+      else if (item.category === 'series' || item.media_type === 'episode') addTo('TV Shows', item);
+      else addTo('Movies', item);
+
+      if (item.offline_uri) addTo('Downloaded', item);
+
+      if (item.genres) {
+        const parts = item.genres.split(',').map((g) => g.trim()).filter(Boolean);
+        for (const g of parts.slice(0, 2)) {
+          addTo(g, item);
+        }
+      }
+    }
+
+    return Array.from(map.entries())
+      .map(([name, items]) => ({
+        name,
+        items,
+        cover: items.find((i) => i.poster_url || i.backdrop_url)?.poster_url || items[0]?.backdrop_url || null,
+      }))
+      .sort((a, b) => b.items.length - a.items.length);
+  }, [library]);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return library.slice(0, 24);
+    const terms = q.split(/\s+/).filter(Boolean);
+    return library.filter((item) => {
+      const hay = `${item.title} ${item.genres || ''} ${item.overview || ''} ${item.year || ''} ${item.category}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+  }, [library, searchQuery]);
+
+  const getSuggestions = useCallback(
+    (item: MobileMediaItem) => {
+      const others = library.filter((m) => m.id !== item.id);
+      const itemGenres = (item.genres || '').toLowerCase();
+      return others
+        .sort((a, b) => {
+          const aSameCat = a.category === item.category ? 1 : 0;
+          const bSameCat = b.category === item.category ? 1 : 0;
+          const aGenre = itemGenres && a.genres && itemGenres.includes(a.genres.split(',')[0].trim().toLowerCase()) ? 1 : 0;
+          const bGenre = itemGenres && b.genres && itemGenres.includes(b.genres.split(',')[0].trim().toLowerCase()) ? 1 : 0;
+          return bSameCat + bGenre - (aSameCat + aGenre);
+        })
+        .slice(0, 9);
+    },
+    [library]
+  );
+
+  if (!ready) {
+    return (
+      <View style={styles.splash}>
+        <ActivityIndicator size="large" color="#E50914" />
+      </View>
+    );
+  }
+
+  const renderPosterRow = (title: string, items: MobileMediaItem[], showProgress = false) => {
+    if (items.length === 0) return null;
+    return (
+      <View style={styles.rowSection}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <FlatList
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          data={items}
+          keyExtractor={(i) => String(i.id)}
+          contentContainerStyle={{ paddingHorizontal: 16, gap: 10 }}
+          renderItem={({ item }) => {
+            const img = item.poster_url || item.backdrop_url;
+            const pct = showProgress && item.duration > 0 ? Math.min(1, item.position / item.duration) : 0;
+            return (
+              <TouchableOpacity
+                style={styles.posterCard}
+                activeOpacity={0.85}
+                onPress={() => setDetailItem(item)}
+              >
+                {img ? (
+                  <Image source={{ uri: img }} style={styles.posterImage} />
+                ) : (
+                  <View style={[styles.posterImage, styles.posterFallback]}>
+                    <Ionicons name="film-outline" size={26} color="#555" />
+                    <Text style={styles.posterFallbackText} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                  </View>
+                )}
+                {item.offline_uri && (
+                  <View style={styles.offlineBadge}>
+                    <Ionicons name="checkmark-circle" size={14} color="#22c55e" />
+                  </View>
+                )}
+                {pct > 0 && (
+                  <View style={styles.progressTrack}>
+                    <View style={[styles.progressFill, { width: `${Math.round(pct * 100)}%` }]} />
+                  </View>
+                )}
+              </TouchableOpacity>
+            );
+          }}
+        />
+      </View>
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="light-content" />
+
+      {/* HOME TAB */}
+      {tab === 'home' && (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingBottom: 110 }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor="#E50914" />}
+        >
+          {/* Top Bar */}
+          <View style={styles.topBar}>
+            <View style={styles.brandLeft}>
+              <View style={styles.logoBadge}>
+                <Text style={styles.logoLetter}>L</Text>
+              </View>
+              <Text style={styles.topTitle}>Home</Text>
+            </View>
+            <View style={styles.topActions}>
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setTab('mylocalbinge')}>
+                <Ionicons name="tv-outline" size={22} color="#fff" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setTab('mylocalbinge')}>
+                <Ionicons name="download-outline" size={22} color="#fff" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowAddModal(true)}>
+                <Ionicons name="add-circle-outline" size={23} color="#fff" />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Filter Pills */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.pillsRow}
+          >
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'series', label: 'Shows' },
+                { id: 'movies', label: 'Movies' },
+                { id: 'anime', label: 'Anime' },
+              ] as { id: HomePill; label: string }[]
+            ).map((p) => {
+              const active = homePill === p.id;
+              return (
+                <TouchableOpacity
+                  key={p.id}
+                  style={[styles.pill, active && styles.pillActive]}
+                  onPress={() => setHomePill(p.id)}
+                >
+                  <Text style={[styles.pillText, active && styles.pillTextActive]}>{p.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {/* Featured Poster Hero Card */}
+          {heroItem ? (
+            <TouchableOpacity
+              style={styles.heroCard}
+              activeOpacity={0.92}
+              onPress={() => setDetailItem(heroItem)}
+            >
+              {heroItem.poster_url || heroItem.backdrop_url ? (
+                <Image
+                  source={{ uri: (heroItem.poster_url || heroItem.backdrop_url)! }}
+                  style={styles.heroImage}
+                />
+              ) : (
+                <View style={[styles.heroImage, styles.heroFallback]}>
+                  <Ionicons name="film" size={48} color="#444" />
+                </View>
+              )}
+              <LinearGradient
+                colors={['rgba(0,0,0,0.05)', 'rgba(0,0,0,0.35)', 'rgba(10,10,10,0.95)']}
+                style={styles.heroGradient}
+              >
+                <Text style={styles.heroTitle} numberOfLines={2}>
+                  {heroItem.title}
+                </Text>
+                <Text style={styles.heroMeta} numberOfLines={1}>
+                  {[heroItem.year, heroItem.genres?.split(',').slice(0, 3).join(' • ')].filter(Boolean).join(' • ') ||
+                    heroItem.category.toUpperCase()}
+                </Text>
+                <View style={styles.heroButtons}>
+                  <TouchableOpacity
+                    style={styles.heroPlayBtn}
+                    onPress={() => setPlayingItem(heroItem)}
+                  >
+                    <Ionicons name="play" size={18} color="#000" />
+                    <Text style={styles.heroPlayText}>Play</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.heroListBtn}
+                    onPress={() => handleToggleMyList(heroItem)}
+                  >
+                    <Ionicons name={heroItem.in_my_list ? 'checkmark' : 'add'} size={18} color="#fff" />
+                    <Text style={styles.heroListText}>
+                      {heroItem.in_my_list ? 'In My List' : 'My List'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </LinearGradient>
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.emptyHero}>
+              <Ionicons name="film-outline" size={46} color="#555" />
+              <Text style={styles.emptyHeroTitle}>Welcome to LocalBinge Mobile</Text>
+              <Text style={styles.emptyHeroSub}>
+                Stream TeraBox, Google Drive, direct video links, or sync directly from your PC LocalBinge library.
+              </Text>
+              <View style={styles.emptyActions}>
+                <TouchableOpacity style={styles.emptyPrimaryBtn} onPress={() => setShowAddModal(true)}>
+                  <Ionicons name="add" size={18} color="#000" />
+                  <Text style={styles.emptyPrimaryText}>Add Stream / TeraBox</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.emptySecondaryBtn} onPress={() => setTab('mylocalbinge')}>
+                  <Ionicons name="wifi" size={17} color="#fff" />
+                  <Text style={styles.emptySecondaryText}>Connect PC LAN</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* Rows */}
+          {renderPosterRow('Continue Watching', continueWatching, true)}
+          {renderPosterRow('My List', myListItems)}
+          {renderPosterRow('Only on LocalBinge', filteredHome.slice(0, 15))}
+          {renderPosterRow('TV Shows', seriesRow)}
+          {renderPosterRow('Movies', moviesRow)}
+          {renderPosterRow('Anime', animeRow)}
+          {renderPosterRow('Downloaded for Offline', downloadedItems)}
+        </ScrollView>
+      )}
+
+      {/* COLLECTIONS TAB */}
+      {tab === 'collections' && (
+        <View style={{ flex: 1 }}>
+          <View style={styles.collectionsHeader}>
+            <TouchableOpacity
+              style={[styles.segBtn, collectionsMode === 'all' && styles.segBtnActive]}
+              onPress={() => {
+                setCollectionsMode('all');
+                setSelectedCollection(null);
+              }}
+            >
+              <Text style={[styles.segText, collectionsMode === 'all' && styles.segTextActive]}>All</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.segBtn, collectionsMode === 'collections' && styles.segBtnActive]}
+              onPress={() => {
+                setCollectionsMode('collections');
+                setSelectedCollection(null);
+              }}
+            >
+              <Text style={[styles.segText, collectionsMode === 'collections' && styles.segTextActive]}>
+                Collections
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {selectedCollection ? (
+            <View style={{ flex: 1 }}>
+              <TouchableOpacity
+                style={styles.backCollectionBtn}
+                onPress={() => setSelectedCollection(null)}
+              >
+                <Ionicons name="arrow-back" size={20} color="#fff" />
+                <Text style={styles.backCollectionTitle}>{selectedCollection}</Text>
+              </TouchableOpacity>
+              <FlatList
+                data={collections.find((c) => c.name === selectedCollection)?.items || []}
+                numColumns={3}
+                keyExtractor={(i) => String(i.id)}
+                contentContainerStyle={{ padding: 14, paddingBottom: 110, gap: 10 }}
+                columnWrapperStyle={{ gap: 10 }}
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={styles.gridPosterItem}
+                    onPress={() => setDetailItem(item)}
+                  >
+                    {item.poster_url || item.backdrop_url ? (
+                      <Image
+                        source={{ uri: (item.poster_url || item.backdrop_url)! }}
+                        style={styles.gridPosterImg}
+                      />
+                    ) : (
+                      <View style={[styles.gridPosterImg, styles.posterFallback]}>
+                        <Text style={styles.posterFallbackText} numberOfLines={2}>
+                          {item.title}
+                        </Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                )}
+              />
+            </View>
+          ) : collectionsMode === 'all' ? (
+            <FlatList
+              data={library}
+              numColumns={3}
+              keyExtractor={(i) => String(i.id)}
+              contentContainerStyle={{ padding: 14, paddingBottom: 110, gap: 10 }}
+              columnWrapperStyle={{ gap: 10 }}
+              ListEmptyComponent={
+                <Text style={styles.emptySmall}>No media yet. Add a stream or sync from your PC.</Text>
+              }
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.gridPosterItem}
+                  onPress={() => setDetailItem(item)}
+                >
+                  {item.poster_url || item.backdrop_url ? (
+                    <Image
+                      source={{ uri: (item.poster_url || item.backdrop_url)! }}
+                      style={styles.gridPosterImg}
+                    />
+                  ) : (
+                    <View style={[styles.gridPosterImg, styles.posterFallback]}>
+                      <Text style={styles.posterFallbackText} numberOfLines={2}>
+                        {item.title}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              )}
+            />
+          ) : (
+            <FlatList
+              data={collections}
+              numColumns={2}
+              keyExtractor={(c) => c.name}
+              contentContainerStyle={{ padding: 14, paddingBottom: 110, gap: 12 }}
+              columnWrapperStyle={{ gap: 12 }}
+              ListEmptyComponent={
+                <Text style={styles.emptySmall}>Collections appear automatically as you add media.</Text>
+              }
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.collectionCard}
+                  activeOpacity={0.88}
+                  onPress={() => setSelectedCollection(item.name)}
+                >
+                  {item.cover ? (
+                    <Image source={{ uri: item.cover }} style={styles.collectionImage} />
+                  ) : (
+                    <View style={[styles.collectionImage, { backgroundColor: '#1f1f1f' }]} />
+                  )}
+                  <LinearGradient
+                    colors={['transparent', 'rgba(0,0,0,0.88)']}
+                    style={styles.collectionGrad}
+                  >
+                    <Text style={styles.collectionTitle} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Text style={styles.collectionCount}>
+                      {item.items.length} {item.items.length === 1 ? 'title' : 'titles'}
+                    </Text>
+                  </LinearGradient>
+                </TouchableOpacity>
+              )}
+            />
+          )}
+        </View>
+      )}
+
+      {/* SEARCH TAB */}
+      {tab === 'search' && (
+        <View style={{ flex: 1 }}>
+          <View style={styles.searchBarWrap}>
+            <Ionicons name="search" size={18} color="#888" />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search titles, genres, or mood/plot..."
+              placeholderTextColor="#777"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              returnKeyType="search"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={18} color="#888" />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ maxHeight: 42 }}
+            contentContainerStyle={{ paddingHorizontal: 16, gap: 8, alignItems: 'center' }}
+          >
+            {MOOD_CHIPS.map((chip) => (
+              <TouchableOpacity
+                key={chip}
+                style={styles.moodChip}
+                onPress={() => setSearchQuery(chip)}
+              >
+                <Text style={styles.moodChipText}>{chip}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <FlatList
+            data={searchResults}
+            keyExtractor={(i) => String(i.id)}
+            contentContainerStyle={{ padding: 16, paddingBottom: 110, gap: 12 }}
+            ListEmptyComponent={
+              <Text style={styles.emptySmall}>No matches found for "{searchQuery}".</Text>
+            }
+            renderItem={({ item }) => (
+              <TouchableOpacity
+                style={styles.searchRow}
+                onPress={() => setDetailItem(item)}
+              >
+                {item.poster_url || item.backdrop_url ? (
+                  <Image
+                    source={{ uri: (item.poster_url || item.backdrop_url)! }}
+                    style={styles.searchThumb}
+                  />
+                ) : (
+                  <View style={[styles.searchThumb, styles.posterFallback]}>
+                    <Ionicons name="film-outline" size={20} color="#555" />
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.searchRowTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <Text style={styles.searchRowMeta} numberOfLines={1}>
+                    {[item.year, item.category.toUpperCase(), item.genres].filter(Boolean).join(' • ')}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.searchPlayBtn}
+                  onPress={() => setPlayingItem(item)}
+                >
+                  <Ionicons name="play-circle" size={32} color="#fff" />
+                </TouchableOpacity>
+              </TouchableOpacity>
+            )}
+          />
+        </View>
+      )}
+
+      {/* MY LOCALBINGE TAB */}
+      {tab === 'mylocalbinge' && (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 120, gap: 20 }}>
+          <View style={styles.profileHeader}>
+            <View style={styles.profileAvatar}>
+              <Text style={styles.profileLetter}>L</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.profileName}>My LocalBinge</Text>
+              <Text style={styles.profileSub}>
+                {library.length} titles • {downloadedItems.length} downloaded offline
+              </Text>
+            </View>
+            <TouchableOpacity style={styles.addBtnSmall} onPress={() => setShowAddModal(true)}>
+              <Ionicons name="add" size={20} color="#000" />
+              <Text style={styles.addBtnSmallText}>Add</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Connect PC LAN Server */}
+          <View style={styles.panelCard}>
+            <View style={styles.panelHeader}>
+              <Ionicons name="wifi" size={20} color="#E50914" />
+              <Text style={styles.panelTitle}>Connect PC LocalBinge (LAN)</Text>
+            </View>
+            <Text style={styles.panelDesc}>
+              Open LocalBinge on your Windows/Mac PC, enable LAN Server in Settings, and enter its URL below to stream & download your library.
+            </Text>
+            <TextInput
+              style={styles.panelInput}
+              placeholder="http://192.168.1.10:48721"
+              placeholderTextColor="#666"
+              value={lanUrl}
+              onChangeText={setLanUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TouchableOpacity
+              style={styles.panelPrimaryBtn}
+              onPress={handleSyncLan}
+              disabled={syncingLan}
+            >
+              {syncingLan ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <>
+                  <Ionicons name="sync" size={17} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Sync PC Library</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+
+          {/* Offline Downloads */}
+          <View style={styles.panelCard}>
+            <View style={styles.panelHeader}>
+              <Ionicons name="download" size={20} color="#22c55e" />
+              <Text style={styles.panelTitle}>Offline Downloads ({downloadedItems.length})</Text>
+            </View>
+            {downloadedItems.length === 0 ? (
+              <Text style={styles.panelDesc}>
+                Tap Download inside any movie or show to watch offline without internet.
+              </Text>
+            ) : (
+              downloadedItems.map((item) => (
+                <TouchableOpacity
+                  key={item.id}
+                  style={styles.listItemRow}
+                  onPress={() => setDetailItem(item)}
+                  onLongPress={() => handleDeleteItem(item)}
+                >
+                  <Ionicons name="checkmark-circle" size={18} color="#22c55e" />
+                  <Text style={styles.listItemText} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <TouchableOpacity onPress={() => setPlayingItem(item)}>
+                    <Ionicons name="play" size={18} color="#fff" />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+
+          {/* Manage All Library Items */}
+          <View style={styles.panelCard}>
+            <View style={styles.panelHeader}>
+              <Ionicons name="library-outline" size={20} color="#fff" />
+              <Text style={styles.panelTitle}>All Saved Streams ({library.length})</Text>
+            </View>
+            {library.length === 0 ? (
+              <Text style={styles.panelDesc}>No saved streams yet.</Text>
+            ) : (
+              library.slice(0, 30).map((item) => (
+                <TouchableOpacity
+                  key={item.id}
+                  style={styles.listItemRow}
+                  onPress={() => setDetailItem(item)}
+                >
+                  <Ionicons name="film-outline" size={17} color="#888" />
+                  <Text style={styles.listItemText} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <TouchableOpacity onPress={() => handleDeleteItem(item)}>
+                    <Ionicons name="trash-outline" size={17} color="#888" />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+        </ScrollView>
+      )}
+
+      {/* Floating Translucent Bottom Tab Bar (matching reference) */}
+      <View style={styles.bottomBarOuter} pointerEvents="box-none">
+        <View style={styles.bottomBar}>
+          {(
+            [
+              { id: 'home', label: 'Home', icon: 'home', iconOutline: 'home-outline' },
+              { id: 'collections', label: 'Collections', icon: 'albums', iconOutline: 'albums-outline' },
+              { id: 'search', label: 'Search', icon: 'search', iconOutline: 'search-outline' },
+              { id: 'mylocalbinge', label: 'My LocalBinge', icon: 'person', iconOutline: 'person-outline' },
+            ] as const
+          ).map((t) => {
+            const active = tab === t.id;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                style={[styles.tabItem, active && styles.tabItemActive]}
+                onPress={() => setTab(t.id)}
+                activeOpacity={0.8}
+              >
+                <Ionicons
+                  name={active ? t.icon : t.iconOutline}
+                  size={20}
+                  color={active ? '#fff' : '#8e8e93'}
+                />
+                <Text style={[styles.tabLabel, active && styles.tabLabelActive]} numberOfLines={1}>
+                  {t.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Add TeraBox / Google Drive / Stream URL Modal */}
+      <Modal visible={showAddModal} animationType="slide" transparent onRequestClose={() => setShowAddModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Add Stream / TeraBox / Drive</Text>
+              <TouchableOpacity onPress={() => setShowAddModal(false)}>
+                <Ionicons name="close" size={24} color="#fff" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputLabel}>Video Link (TeraBox, Google Drive, MP4, M3U8)</Text>
+            <TextInput
+              style={styles.panelInput}
+              placeholder="https://terabox.com/s/... or https://drive.google.com/..."
+              placeholderTextColor="#666"
+              value={streamUrlInput}
+              onChangeText={setStreamUrlInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+
+            <Text style={styles.inputLabel}>Title (Optional — auto-fetches poster)</Text>
+            <TextInput
+              style={styles.panelInput}
+              placeholder="e.g. Inception"
+              placeholderTextColor="#666"
+              value={streamTitleInput}
+              onChangeText={setStreamTitleInput}
+            />
+
+            <Text style={styles.inputLabel}>Category</Text>
+            <View style={styles.catRow}>
+              {(['movie', 'series', 'anime'] as const).map((cat) => (
+                <TouchableOpacity
+                  key={cat}
+                  style={[styles.catChip, streamCategory === cat && styles.catChipActive]}
+                  onPress={() => setStreamCategory(cat)}
+                >
+                  <Text style={[styles.catChipText, streamCategory === cat && { color: '#000' }]}>
+                    {cat.toUpperCase()}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TouchableOpacity
+              style={[styles.panelPrimaryBtn, { marginTop: 12 }]}
+              onPress={handleAddStream}
+              disabled={addingStream}
+            >
+              {addingStream ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.panelPrimaryText}>Resolve & Add to Library</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Detail Modal */}
+      {detailItem && (
+        <DetailModal
+          media={detailItem}
+          suggestions={getSuggestions(detailItem)}
+          onClose={() => setDetailItem(null)}
+          onPlay={(item) => {
+            setDetailItem(null);
+            setPlayingItem(item);
+          }}
+          onToggleMyList={handleToggleMyList}
+          onDownloaded={async (id, localUri) => {
+            await saveMobileOfflineUri(id, localUri);
+            await reloadLibrary();
+            setDetailItem((prev) => (prev && prev.id === id ? { ...prev, offline_uri: localUri } : prev));
+          }}
+          onSelectSuggestion={(item) => setDetailItem(item)}
+        />
+      )}
+
+      {/* Native ExoPlayer Modal */}
+      {playingItem && (
+        <PlayerModal
+          media={playingItem}
+          onClose={async (pos, dur) => {
+            const id = playingItem.id;
+            setPlayingItem(null);
+            await saveMobileProgress(id, pos, dur);
+            await reloadLibrary();
+          }}
+        />
+      )}
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <MainApp />
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  splash: {
+    flex: 1,
+    backgroundColor: '#0a0a0a',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  container: {
+    flex: 1,
+    backgroundColor: '#0a0a0a',
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 6,
+    paddingBottom: 10,
+  },
+  brandLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  logoBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    backgroundColor: '#E50914',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoLetter: {
+    color: '#fff',
+    fontWeight: '900',
+    fontSize: 17,
+  },
+  topTitle: {
+    color: '#fff',
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  topIconBtn: {
+    padding: 4,
+  },
+  pillsRow: {
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    gap: 8,
+  },
+  pill: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  pillActive: {
+    backgroundColor: '#fff',
+    borderColor: '#fff',
+  },
+  pillText: {
+    color: '#d4d4d4',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  pillTextActive: {
+    color: '#000',
+  },
+  heroCard: {
+    marginHorizontal: 18,
+    height: Math.round(SCREEN_WIDTH * 1.18),
+    borderRadius: 16,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: '#161616',
+    marginBottom: 22,
+  },
+  heroImage: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  heroFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#1a1a1a',
+  },
+  heroGradient: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    padding: 18,
+    paddingTop: 80,
+    alignItems: 'center',
+  },
+  heroTitle: {
+    color: '#fff',
+    fontSize: 26,
+    fontWeight: '900',
+    textAlign: 'center',
+    letterSpacing: 0.4,
+  },
+  heroMeta: {
+    color: '#d4d4d4',
+    fontSize: 12,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  heroButtons: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+    width: '100%',
+  },
+  heroPlayBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#fff',
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  heroPlayText: {
+    color: '#000',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  heroListBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  heroListText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  emptyHero: {
+    marginHorizontal: 18,
+    padding: 26,
+    borderRadius: 16,
+    backgroundColor: '#141414',
+    borderWidth: 1,
+    borderColor: '#262626',
+    alignItems: 'center',
+    marginBottom: 22,
+  },
+  emptyHeroTitle: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+    marginTop: 12,
+    textAlign: 'center',
+  },
+  emptyHeroSub: {
+    color: '#9ca3af',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 19,
+  },
+  emptyActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  emptyPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#fff',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  emptyPrimaryText: {
+    color: '#000',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  emptySecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#262626',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  emptySecondaryText: {
+    color: '#fff',
+    fontWeight: '600',
+    fontSize: 13,
+  },
+  rowSection: {
+    marginBottom: 22,
+  },
+  rowTitle: {
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: '700',
+    paddingHorizontal: 16,
+    marginBottom: 10,
+  },
+  posterCard: {
+    width: 112,
+    height: 164,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: '#1c1c1c',
+  },
+  posterImage: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  posterFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 8,
+    backgroundColor: '#1a1a1a',
+  },
+  posterFallbackText: {
+    color: '#9ca3af',
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 6,
+  },
+  offlineBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    borderRadius: 10,
+    padding: 2,
+  },
+  progressTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 3,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  progressFill: {
+    height: 3,
+    backgroundColor: '#E50914',
+  },
+  collectionsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 12,
+  },
+  segBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  segBtnActive: {
+    backgroundColor: '#262626',
+  },
+  segText: {
+    color: '#888',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  segTextActive: {
+    color: '#fff',
+  },
+  backCollectionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  backCollectionTitle: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  collectionCard: {
+    flex: 1,
+    height: 220,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: '#1c1c1c',
+  },
+  collectionImage: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  collectionGrad: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    padding: 12,
+    paddingTop: 48,
+  },
+  collectionTitle: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  collectionCount: {
+    color: '#b3b3b3',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  gridPosterItem: {
+    width: (SCREEN_WIDTH - 48) / 3,
+    height: 158,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: '#1a1a1a',
+  },
+  gridPosterImg: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  searchBarWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    margin: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#1a1a1a',
+    borderWidth: 1,
+    borderColor: '#2a2a2a',
+  },
+  searchInput: {
+    flex: 1,
+    color: '#fff',
+    fontSize: 14,
+  },
+  moodChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#1f1f1f',
+    borderWidth: 1,
+    borderColor: '#333',
+  },
+  moodChipText: {
+    color: '#d4d4d4',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#141414',
+    padding: 8,
+    borderRadius: 10,
+  },
+  searchThumb: {
+    width: 64,
+    height: 90,
+    borderRadius: 6,
+    backgroundColor: '#222',
+  },
+  searchRowTitle: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  searchRowMeta: {
+    color: '#9ca3af',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  searchPlayBtn: {
+    padding: 4,
+  },
+  profileHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  profileAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    backgroundColor: '#E50914',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileLetter: {
+    color: '#fff',
+    fontSize: 22,
+    fontWeight: '900',
+  },
+  profileName: {
+    color: '#fff',
+    fontSize: 19,
+    fontWeight: '800',
+  },
+  profileSub: {
+    color: '#9ca3af',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  addBtnSmall: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#fff',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  addBtnSmallText: {
+    color: '#000',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  panelCard: {
+    backgroundColor: '#141414',
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#242424',
+    gap: 10,
+  },
+  panelHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  panelTitle: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  panelDesc: {
+    color: '#9ca3af',
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  panelInput: {
+    backgroundColor: '#1f1f1f',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#333',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: '#fff',
+    fontSize: 14,
+  },
+  panelPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#E50914',
+    paddingVertical: 11,
+    borderRadius: 8,
+  },
+  panelPrimaryText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  listItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#222',
+  },
+  listItemText: {
+    flex: 1,
+    color: '#e5e5e5',
+    fontSize: 14,
+  },
+  emptySmall: {
+    color: '#888',
+    textAlign: 'center',
+    marginTop: 40,
+    fontSize: 14,
+  },
+  bottomBarOuter: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 16,
+    alignItems: 'center',
+  },
+  bottomBar: {
+    flexDirection: 'row',
+    width: '100%',
+    backgroundColor: 'rgba(20, 20, 22, 0.92)',
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 6,
+    borderRadius: 999,
+    gap: 2,
+  },
+  tabItemActive: {
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  tabLabel: {
+    color: '#8e8e93',
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  tabLabelActive: {
+    color: '#fff',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.78)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#161616',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#2c2c2c',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  modalTitle: {
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  inputLabel: {
+    color: '#b3b3b3',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  catRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  catChip: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#242424',
+  },
+  catChipActive: {
+    backgroundColor: '#fff',
+  },
+  catChipText: {
+    color: '#d4d4d4',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+});

@@ -114,7 +114,11 @@ export const TelegramModal: React.FC<TelegramModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={`modal-panel ${status.authorized ? '' : 'narrow'}`}
+        style={status.authorized ? { maxWidth: 860, width: 'min(94vw, 860px)', padding: 24 } : undefined}
+        onClick={(e) => e.stopPropagation()}
+      >
         <button className="modal-close" onClick={onClose} aria-label="Close">
           <X size={18} />
         </button>
@@ -251,148 +255,129 @@ export const TelegramModal: React.FC<TelegramModalProps> = ({
               <p style={{ fontSize: 12.5, color: '#ff6b72', marginBottom: 12 }}>{authError}</p>
             )}
 
-            <form onSubmit={handleAddChannel}>
-              <div className="form-group">
-                <label className="form-label">Channel Link, @username, or &quot;me&quot; (Saved Messages)</label>
-                <input
-                  className="form-input"
-                  required
-                  placeholder="https://t.me/channelname or @channelname or me"
-                  value={channelInput}
-                  onChange={(e) => setChannelInput(e.target.value)}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Content Type</label>
-                <select
-                  className="form-select"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as FolderCategory)}
-                >
-                  <option value="auto">Auto-Detect (Movies, Series &amp; Anime)</option>
-                  <option value="movie">Movies Only</option>
-                  <option value="series">TV Series</option>
-                  <option value="anime">Anime</option>
-                </select>
-              </div>
+            <form
+              onSubmit={handleAddChannel}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(0, 1.8fr) minmax(150px, 1fr) auto',
+                gap: 8,
+                alignItems: 'center',
+                marginBottom: 14,
+              }}
+            >
+              <input
+                className="form-input"
+                required
+                placeholder="https://t.me/channelname or @username or me"
+                value={channelInput}
+                onChange={(e) => setChannelInput(e.target.value)}
+              />
+              <select
+                className="form-select"
+                value={category}
+                onChange={(e) => setCategory(e.target.value as FolderCategory)}
+              >
+                <option value="auto">Auto-Detect</option>
+                <option value="movie">Movies Only</option>
+                <option value="series">TV Series</option>
+                <option value="anime">Anime</option>
+              </select>
               <button
                 type="submit"
                 className="icon-btn primary"
-                style={{ width: '100%', justifyContent: 'center', padding: '11px 16px' }}
+                style={{ justifyContent: 'center', padding: '10px 16px', whiteSpace: 'nowrap' }}
                 disabled={submitting || isScanning}
               >
                 <Plus size={16} />
-                <span>{submitting ? 'Scanning Channel...' : 'Add & Scan Channel'}</span>
+                <span>{submitting ? 'Scanning...' : 'Add & Scan'}</span>
               </button>
             </form>
 
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: '100%', justifyContent: 'center', marginTop: 8, padding: '9px 14px' }}
-              disabled={loadingDialogs || submitting}
-              onClick={async () => {
-                if (joinedDialogs) {
-                  setJoinedDialogs(null);
-                  return;
-                }
-                setLoadingDialogs(true);
-                try {
-                  setJoinedDialogs(await api.tgListDialogs());
-                } finally {
-                  setLoadingDialogs(false);
-                }
-              }}
-            >
-              <List size={15} />
-              <span>
-                {loadingDialogs
-                  ? 'Loading Joined Channels...'
-                  : joinedDialogs
-                  ? 'Hide Joined Channels'
-                  : 'Browse My Joined Channels'}
-              </span>
-            </button>
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <div className="form-label" style={{ marginBottom: 0 }}>
+                  Connected Channels ({channels.length})
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ padding: '6px 12px', fontSize: 12 }}
+                  disabled={loadingDialogs || submitting}
+                  onClick={async () => {
+                    if (joinedDialogs) {
+                      setJoinedDialogs(null);
+                      return;
+                    }
+                    setLoadingDialogs(true);
+                    try {
+                      setJoinedDialogs(await api.tgListDialogs());
+                    } finally {
+                      setLoadingDialogs(false);
+                    }
+                  }}
+                >
+                  <List size={14} />
+                  <span>
+                    {loadingDialogs
+                      ? 'Loading...'
+                      : joinedDialogs
+                      ? 'Hide Joined Channels'
+                      : 'Browse Joined Channels'}
+                  </span>
+                </button>
+              </div>
 
-            {joinedDialogs && (
-              <div
-                style={{
-                  marginTop: 10,
-                  background: '#1c1c1c',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: 8,
-                  padding: 10,
-                }}
-              >
-                <input
-                  className="form-input"
-                  style={{ marginBottom: 8, padding: '7px 10px', fontSize: 13 }}
-                  placeholder="Filter joined channels..."
-                  value={dialogFilter}
-                  onChange={(e) => setDialogFilter(e.target.value)}
-                />
-                <div style={{ maxHeight: 190, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {joinedDialogs
-                    .filter(
-                      (d) =>
-                        !dialogFilter.trim() ||
-                        d.title.toLowerCase().includes(dialogFilter.trim().toLowerCase())
-                    )
-                    .map((d) => (
+              {channels.length === 0 ? (
+                <p style={{ fontSize: 13, color: '#777' }}>No channels added yet.</p>
+              ) : (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))',
+                    gap: 10,
+                  }}
+                >
+                  {channels.map((ch) => (
+                    <div
+                      key={ch.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        background: 'rgba(255,255,255,0.05)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                      }}
+                    >
                       <div
-                        key={d.id}
-                        className="folder-item"
-                        style={{ padding: '7px 10px', cursor: 'pointer' }}
-                        onClick={async () => {
-                          setSubmitting(true);
-                          setAuthError('');
-                          try {
-                            await api.tgAddChannel(d.id, category);
-                            setJoinedDialogs(null);
-                            await refresh();
-                            await onLibraryChanged();
-                          } catch (err) {
-                            setAuthError(
-                              err instanceof Error ? err.message : 'Failed to scan channel'
-                            );
-                          } finally {
-                            setSubmitting(false);
-                          }
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: '50%',
+                          background: 'rgba(42,171,238,0.2)',
+                          color: '#2AABEE',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontWeight: 800,
+                          fontSize: 13,
+                          flexShrink: 0,
                         }}
                       >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ fontSize: 13, fontWeight: 600 }}>{d.title}</div>
-                          <div style={{ fontSize: 11, color: '#9e9e9e' }}>
-                            {d.username ? `@${d.username}` : d.id === 'me' ? 'Saved Messages' : `Private (${d.id})`}
-                          </div>
-                        </div>
-                        <span style={{ fontSize: 11, color: '#46d369', fontWeight: 700 }}>
-                          + Scan
-                        </span>
+                        {ch.title.slice(0, 2).toUpperCase()}
                       </div>
-                    ))}
-                </div>
-              </div>
-            )}
-
-            <div style={{ marginTop: 20 }}>
-              <div className="form-label">Connected Channels ({channels.length})</div>
-              {channels.length === 0 ? (
-                <p style={{ fontSize: 13, color: '#777', marginTop: 6 }}>
-                  No channels added yet.
-                </p>
-              ) : (
-                <div className="folder-list">
-                  {channels.map((ch) => (
-                    <div key={ch.id} className="folder-item">
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600 }}>{ch.title}</div>
-                        <div style={{ fontSize: 11, color: '#b3b3b3' }}>
-                          @{ch.channel} • {ch.category.toUpperCase()}
+                        <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {ch.title}
+                        </div>
+                        <div style={{ fontSize: 11, color: '#9e9e9e', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {ch.channel} • {ch.category.toUpperCase()}
                         </div>
                       </div>
                       <button
                         className="icon-btn"
+                        style={{ padding: 6 }}
                         onClick={async () => {
                           await api.tgRemoveChannel(ch.id, ch.channel);
                           await refresh();
@@ -407,6 +392,105 @@ export const TelegramModal: React.FC<TelegramModalProps> = ({
                 </div>
               )}
             </div>
+
+            {joinedDialogs && (
+              <div
+                style={{
+                  background: '#181818',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: 10,
+                  padding: 12,
+                }}
+              >
+                <input
+                  className="form-input"
+                  style={{ marginBottom: 10, padding: '8px 12px', fontSize: 13 }}
+                  placeholder="Filter joined channels..."
+                  value={dialogFilter}
+                  onChange={(e) => setDialogFilter(e.target.value)}
+                />
+                <div
+                  style={{
+                    maxHeight: 240,
+                    overflowY: 'auto',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {joinedDialogs
+                    .filter(
+                      (d) =>
+                        !dialogFilter.trim() ||
+                        d.title.toLowerCase().includes(dialogFilter.trim().toLowerCase())
+                    )
+                    .map((d) => {
+                      const alreadyAdded = channels.some(
+                        (c) => c.channel === d.id || (d.username && c.channel === d.username)
+                      );
+                      return (
+                        <div
+                          key={d.id}
+                          onClick={async () => {
+                            setSubmitting(true);
+                            setAuthError('');
+                            try {
+                              await api.tgAddChannel(d.id, category);
+                              setJoinedDialogs(null);
+                              await refresh();
+                              await onLibraryChanged();
+                            } catch (err) {
+                              setAuthError(
+                                err instanceof Error ? err.message : 'Failed to scan channel'
+                              );
+                            } finally {
+                              setSubmitting(false);
+                            }
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '9px 10px',
+                            borderRadius: 8,
+                            background: alreadyAdded ? 'rgba(70,211,105,0.08)' : 'rgba(255,255,255,0.04)',
+                            border: `1px solid ${alreadyAdded ? 'rgba(70,211,105,0.35)' : 'rgba(255,255,255,0.08)'}`,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: '50%',
+                              background: 'rgba(255,255,255,0.08)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {d.title.slice(0, 2).toUpperCase()}
+                          </div>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {d.title}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: '#9e9e9e', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {d.username ? `@${d.username}` : d.id === 'me' ? 'Saved Messages' : `Private (${d.id})`}
+                            </div>
+                          </div>
+                          <span style={{ fontSize: 11, color: '#46d369', fontWeight: 700, flexShrink: 0 }}>
+                            {alreadyAdded ? 'Rescan' : '+ Scan'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
