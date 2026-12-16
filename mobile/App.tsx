@@ -22,6 +22,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { HomePill, MobileMediaItem, MobileTab } from './src/types';
 import {
+  clearAllMobileMedia,
   deleteMobileMedia,
   getAllMobileMedia,
   getSetting,
@@ -81,6 +82,22 @@ function MainApp() {
   const [lanUrl, setLanUrl] = useState('');
   const [syncingLan, setSyncingLan] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Profiles state (Netflix-style)
+  const [profiles, setProfiles] = useState<Array<{ id: string; name: string; color: string }>>([
+    { id: '1', name: 'Vivek', color: '#E50914' },
+    { id: '2', name: 'Kids', color: '#2563eb' },
+  ]);
+  const [activeProfileId, setActiveProfileId] = useState('1');
+  const [showProfilePicker, setShowProfilePicker] = useState(true);
+  const [newProfileName, setNewProfileName] = useState('');
+
+  // Settings & Telegram state
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showTelegramModal, setShowTelegramModal] = useState(false);
+  const [defaultQuality, setDefaultQuality] = useState<'Auto' | '1080p' | '720p' | '480p'>('Auto');
+  const [tgChannelInput, setTgChannelInput] = useState('');
+  const [tgChannels, setTgChannels] = useState<string[]>([]);
 
   // Animated Intro Splash state
   const [showSplash, setShowSplash] = useState(true);
@@ -369,6 +386,7 @@ function MainApp() {
                 style={styles.posterCard}
                 activeOpacity={0.85}
                 onPress={() => setDetailItem(item)}
+                onLongPress={() => handleDeleteItem(item)}
               >
                 {img ? (
                   <Image source={{ uri: img }} style={styles.posterImage} />
@@ -416,14 +434,29 @@ function MainApp() {
               <Text style={styles.topTitle}>Home</Text>
             </View>
             <View style={styles.topActions}>
-              <TouchableOpacity style={styles.topIconBtn} onPress={() => setTab('mylocalbinge')}>
-                <Ionicons name="tv-outline" size={22} color="#fff" />
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.topIconBtn} onPress={() => setTab('mylocalbinge')}>
-                <Ionicons name="download-outline" size={22} color="#fff" />
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowTelegramModal(true)}>
+                <Ionicons name="paper-plane-outline" size={21} color="#fff" />
               </TouchableOpacity>
               <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowAddModal(true)}>
-                <Ionicons name="add-circle-outline" size={23} color="#fff" />
+                <Ionicons name="add-circle-outline" size={22} color="#fff" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowSettingsModal(true)}>
+                <Ionicons name="settings-outline" size={21} color="#fff" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 6,
+                  backgroundColor: profiles.find((p) => p.id === activeProfileId)?.color || '#E50914',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onPress={() => setShowProfilePicker(true)}
+              >
+                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                  {(profiles.find((p) => p.id === activeProfileId)?.name || 'V')[0].toUpperCase()}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -570,6 +603,7 @@ function MainApp() {
                 <Text style={styles.backCollectionTitle}>{selectedCollection}</Text>
               </TouchableOpacity>
               <FlatList
+                key="selected-grid-3"
                 data={collections.find((c) => c.name === selectedCollection)?.items || []}
                 numColumns={3}
                 keyExtractor={(i) => String(i.id)}
@@ -579,6 +613,7 @@ function MainApp() {
                   <TouchableOpacity
                     style={styles.gridPosterItem}
                     onPress={() => setDetailItem(item)}
+                    onLongPress={() => handleDeleteItem(item)}
                   >
                     {item.poster_url || item.backdrop_url ? (
                       <Image
@@ -598,6 +633,7 @@ function MainApp() {
             </View>
           ) : collectionsMode === 'all' ? (
             <FlatList
+              key="all-grid-3"
               data={library}
               numColumns={3}
               keyExtractor={(i) => String(i.id)}
@@ -610,6 +646,7 @@ function MainApp() {
                 <TouchableOpacity
                   style={styles.gridPosterItem}
                   onPress={() => setDetailItem(item)}
+                  onLongPress={() => handleDeleteItem(item)}
                 >
                   {item.poster_url || item.backdrop_url ? (
                     <Image
@@ -628,6 +665,7 @@ function MainApp() {
             />
           ) : (
             <FlatList
+              key="collections-grid-2"
               data={collections}
               numColumns={2}
               keyExtractor={(c) => c.name}
@@ -898,10 +936,10 @@ function MainApp() {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.inputLabel}>Video Link (TeraBox, Google Drive, MP4, M3U8)</Text>
+            <Text style={styles.inputLabel}>Video Link (TeraBox, Diskwala, Google Drive, MP4, M3U8)</Text>
             <TextInput
               style={styles.panelInput}
-              placeholder="https://terabox.com/s/... or https://drive.google.com/..."
+              placeholder="https://terabox.com/s/... or https://diskwala.com/app/..."
               placeholderTextColor="#666"
               value={streamUrlInput}
               onChangeText={setStreamUrlInput}
@@ -964,9 +1002,194 @@ function MainApp() {
             await reloadLibrary();
             setDetailItem((prev) => (prev && prev.id === id ? { ...prev, offline_uri: localUri } : prev));
           }}
+          onDelete={handleDeleteItem}
           onSelectSuggestion={(item) => setDetailItem(item)}
         />
       )}
+
+      {/* Telegram Connect Modal */}
+      <Modal visible={showTelegramModal} animationType="slide" transparent onRequestClose={() => setShowTelegramModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Telegram Channels</Text>
+              <TouchableOpacity onPress={() => setShowTelegramModal(false)}>
+                <Ionicons name="close" size={24} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.panelDesc}>
+              Connect your PC LocalBinge LAN Server to browse &amp; stream all your Desktop Telegram channels directly on Android, or save channel handles below.
+            </Text>
+            <Text style={styles.inputLabel}>PC LAN Server URL (bridges Telegram streams)</Text>
+            <TextInput
+              style={styles.panelInput}
+              placeholder="http://192.168.1.10:48721"
+              placeholderTextColor="#666"
+              value={lanUrl}
+              onChangeText={setLanUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TouchableOpacity style={styles.panelPrimaryBtn} onPress={handleSyncLan} disabled={syncingLan}>
+              {syncingLan ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.panelPrimaryText}>Sync Telegram &amp; Library via LAN</Text>
+              )}
+            </TouchableOpacity>
+            <Text style={[styles.inputLabel, { marginTop: 6 }]}>Save Channel (@username or t.me link)</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput
+                style={[styles.panelInput, { flex: 1 }]}
+                placeholder="@channelname"
+                placeholderTextColor="#666"
+                value={tgChannelInput}
+                onChangeText={setTgChannelInput}
+                autoCapitalize="none"
+              />
+              <TouchableOpacity
+                style={[styles.addBtnSmall, { paddingHorizontal: 16 }]}
+                onPress={() => {
+                  const ch = tgChannelInput.trim();
+                  if (!ch) return;
+                  if (!tgChannels.includes(ch)) setTgChannels([...tgChannels, ch]);
+                  setTgChannelInput('');
+                }}
+              >
+                <Text style={styles.addBtnSmallText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+            {tgChannels.map((ch) => (
+              <View key={ch} style={styles.listItemRow}>
+                <Ionicons name="paper-plane" size={16} color="#38bdf8" />
+                <Text style={styles.listItemText}>{ch}</Text>
+                <TouchableOpacity onPress={() => setTgChannels(tgChannels.filter((c) => c !== ch))}>
+                  <Ionicons name="trash-outline" size={16} color="#888" />
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Settings Modal */}
+      <Modal visible={showSettingsModal} animationType="slide" transparent onRequestClose={() => setShowSettingsModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Settings</Text>
+              <TouchableOpacity onPress={() => setShowSettingsModal(false)}>
+                <Ionicons name="close" size={24} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.inputLabel}>Preferred Stream Quality</Text>
+            <View style={styles.catRow}>
+              {(['Auto', '1080p', '720p', '480p'] as const).map((q) => (
+                <TouchableOpacity
+                  key={q}
+                  style={[styles.catChip, defaultQuality === q && styles.catChipActive]}
+                  onPress={() => setDefaultQuality(q)}
+                >
+                  <Text style={[styles.catChipText, defaultQuality === q && { color: '#000' }]}>{q}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TouchableOpacity
+              style={[styles.panelPrimaryBtn, { backgroundColor: '#262626', marginTop: 8 }]}
+              onPress={() => {
+                setShowSettingsModal(false);
+                setShowProfilePicker(true);
+              }}
+            >
+              <Ionicons name="people-outline" size={18} color="#fff" />
+              <Text style={styles.panelPrimaryText}>Switch / Manage Profiles</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.panelPrimaryBtn, { backgroundColor: '#7f1d1d', marginTop: 4 }]}
+              onPress={() => {
+                Alert.alert('Clear Library', 'Remove all imported streams and metadata from this device?', [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Clear All',
+                    style: 'destructive',
+                    onPress: async () => {
+                      await clearAllMobileMedia();
+                      await reloadLibrary();
+                      setShowSettingsModal(false);
+                    },
+                  },
+                ]);
+              }}
+            >
+              <Ionicons name="trash-outline" size={18} color="#fff" />
+              <Text style={styles.panelPrimaryText}>Clear Local Library &amp; Cache</Text>
+            </TouchableOpacity>
+            <Text style={{ color: '#666', fontSize: 12, textAlign: 'center', marginTop: 6 }}>
+              LocalBinge Android v0.1.0 • Long-press any poster to delete
+            </Text>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Netflix-Style Who's Watching Profile Picker */}
+      <Modal visible={showProfilePicker && !showSplash} animationType="fade" onRequestClose={() => setShowProfilePicker(false)}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <Image source={require('./assets/icon.png')} style={{ width: 52, height: 52, borderRadius: 12, marginBottom: 16 }} />
+          <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 28 }}>Who&apos;s Watching?</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 22, marginBottom: 32 }}>
+            {profiles.map((p) => (
+              <TouchableOpacity
+                key={p.id}
+                style={{ alignItems: 'center', gap: 8 }}
+                onPress={() => {
+                  setActiveProfileId(p.id);
+                  setShowProfilePicker(false);
+                }}
+              >
+                <View
+                  style={{
+                    width: 88,
+                    height: 88,
+                    borderRadius: 14,
+                    backgroundColor: p.color,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderWidth: activeProfileId === p.id ? 2.5 : 0,
+                    borderColor: '#fff',
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontSize: 34, fontWeight: '900' }}>{p.name[0].toUpperCase()}</Text>
+                </View>
+                <Text style={{ color: '#e5e5e5', fontSize: 14, fontWeight: '600' }}>{p.name}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8, width: '100%', maxWidth: 300 }}>
+            <TextInput
+              style={[styles.panelInput, { flex: 1 }]}
+              placeholder="New profile name..."
+              placeholderTextColor="#666"
+              value={newProfileName}
+              onChangeText={setNewProfileName}
+            />
+            <TouchableOpacity
+              style={[styles.addBtnSmall, { paddingHorizontal: 16 }]}
+              onPress={() => {
+                const n = newProfileName.trim();
+                if (!n) return;
+                const colors = ['#E50914', '#2563eb', '#16a34a', '#9333ea', '#d97706'];
+                const next = { id: String(Date.now()), name: n, color: colors[profiles.length % colors.length] };
+                setProfiles([...profiles, next]);
+                setActiveProfileId(next.id);
+                setNewProfileName('');
+                setShowProfilePicker(false);
+              }}
+            >
+              <Text style={styles.addBtnSmallText}>Add</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      </Modal>
 
       {/* Native ExoPlayer Modal */}
       {playingItem && (

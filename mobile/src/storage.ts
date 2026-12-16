@@ -103,6 +103,10 @@ export async function deleteMobileMedia(id: number): Promise<void> {
   await getDb().runAsync('DELETE FROM media_items WHERE id = ?', [id]);
 }
 
+export async function clearAllMobileMedia(): Promise<void> {
+  await getDb().runAsync('DELETE FROM media_items');
+}
+
 export async function getSetting(key: string): Promise<string> {
   const row = await getDb().getFirstAsync<{ value: string }>('SELECT value FROM kv_store WHERE key = ?', [key]);
   return row?.value ?? '';

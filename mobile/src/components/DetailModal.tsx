@@ -20,6 +20,7 @@ interface DetailModalProps {
   onPlay: (item: MobileMediaItem) => void;
   onToggleMyList: (item: MobileMediaItem) => void;
   onDownloaded: (id: number, localUri: string) => void;
+  onDelete?: (item: MobileMediaItem) => void;
   onSelectSuggestion: (item: MobileMediaItem) => void;
 }
 
@@ -30,6 +31,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onPlay,
   onToggleMyList,
   onDownloaded,
+  onDelete,
   onSelectSuggestion,
 }) => {
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
@@ -135,6 +137,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   : 'Download'}
               </Text>
             </TouchableOpacity>
+
+            {onDelete && (
+              <TouchableOpacity style={styles.actionBtn} onPress={() => onDelete(media)}>
+                <Ionicons name="trash-outline" size={22} color="#f87171" />
+                <Text style={[styles.actionLabel, { color: '#f87171' }]}>Remove</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           {downloadErr && <Text style={styles.errText}>{downloadErr}</Text>}

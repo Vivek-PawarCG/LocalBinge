@@ -1,11 +1,21 @@
 import { MobileMediaItem } from './types';
 
 const TERABOX_HOSTS = ['terabox.com', '1024tera.com', 'teraboxapp.com', 'teraboxlink.com', 'mirrobox.com'];
+const DISKWALA_HOSTS = ['diskwala.com', 'www.diskwala.com', 'diskwala.in'];
 
 export function isTeraBoxUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
     return TERABOX_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+export function isDiskwalaUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return DISKWALA_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
   } catch {
     return false;
   }
@@ -41,6 +51,64 @@ export async function resolveMobileStreamUrl(
         }
       }
     }
+  }
+
+  // Diskwala share link -> extract direct stream URL
+  if (isDiskwalaUrl(clean)) {
+    const idMatch = clean.match(/diskwala\.[^/]+\/(?:app|file|s|v)\/([a-zA-Z0-9_-]+)/i);
+    const fileId = idMatch?.[1] || '';
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
+      Accept: 'application/json, text/html;q=0.9,*/*;q=0.8',
+    };
+
+    if (fileId) {
+      const apiCandidates = [
+        `https://www.diskwala.com/api/v1/file/info?id=${encodeURIComponent(fileId)}`,
+        `https://www.diskwala.com/api/file/get_file_by_id?id=${encodeURIComponent(fileId)}`,
+        `https://api.diskwala.com/api/v1/file/${encodeURIComponent(fileId)}`,
+      ];
+      for (const apiUrl of apiCandidates) {
+        try {
+          const res = await fetch(apiUrl, { headers });
+          if (res.ok) {
+            const text = await res.text();
+            const directMatch = text.match(/https?:\/\/[^"'\s\\]+\.(?:mp4|m3u8|mkv|webm)(?:\?[^"'\s\\]*)?/i);
+            const nameMatch = text.match(/"(?:file_name|fileName|title|name)"\s*:\s*"([^"]+)"/i);
+            if (directMatch) {
+              return {
+                title: titleHint.trim() || nameMatch?.[1] || 'Diskwala Video',
+                streamUrl: directMatch[0].replace(/\\\//g, '/'),
+              };
+            }
+          }
+        } catch {
+          // try next endpoint
+        }
+      }
+    }
+
+    try {
+      const pageRes = await fetch(clean, { headers });
+      if (pageRes.ok) {
+        const html = await pageRes.text();
+        const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
+        const videoMatch =
+          html.match(/https?:\/\/[^"'\s\\<>]+\.(?:mp4|m3u8|mkv|webm)(?:\?[^"'\s\\<>]*)?/i) ||
+          html.match(/"(?:streamUrl|videoUrl|downloadUrl|download_url|fileUrl|url)"\s*:\s*"(https?:[^"]+)"/i);
+        const resolvedUrl = (videoMatch?.[1] || videoMatch?.[0] || '').replace(/\\\//g, '/');
+        if (resolvedUrl && !isDiskwalaUrl(resolvedUrl)) {
+          return {
+            title: titleHint.trim() || ogTitle || 'Diskwala Video',
+            streamUrl: resolvedUrl,
+          };
+        }
+      }
+    } catch {
+      // fall through to error
+    }
+
+    throw new Error('Diskwala link could not be resolved to a direct video stream (may require browser verification).');
   }
 
   // Google Drive share link -> direct download/stream URL
