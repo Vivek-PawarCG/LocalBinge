@@ -625,6 +625,7 @@ export function updateMovieMetadata(
     poster_url?: string | null;
     backdrop_url?: string | null;
     logo_url?: string | null;
+    thumbnail_path?: string | null;
     overview?: string | null;
     genres?: string | null;
     year?: number | null;
@@ -636,6 +637,7 @@ export function updateMovieMetadata(
       poster_url = COALESCE(?, poster_url),
       backdrop_url = COALESCE(?, backdrop_url),
       logo_url = COALESCE(?, logo_url),
+      thumbnail_path = COALESCE(?, thumbnail_path),
       overview = COALESCE(?, overview),
       genres = COALESCE(?, genres),
       year = COALESCE(?, year)
@@ -645,6 +647,7 @@ export function updateMovieMetadata(
       meta.poster_url ?? null,
       meta.backdrop_url ?? null,
       meta.logo_url ?? null,
+      meta.thumbnail_path ?? null,
       meta.overview ?? null,
       meta.genres ?? null,
       meta.year ?? null,

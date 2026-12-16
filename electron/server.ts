@@ -121,6 +121,11 @@ export function needsTranscoding(videoCodec: string | null, audioCodec: string |
   return false;
 }
 
+let activeServerPort = 48921;
+export function getMediaServerPort(): number {
+  return activeServerPort;
+}
+
 export function startMediaServer(options?: {
   distDir?: string;
   userDataDir?: string;
@@ -808,6 +813,7 @@ export function startMediaServer(options?: {
     const onListening = () => {
       const addr = server.address();
       if (addr && typeof addr === 'object') {
+        activeServerPort = addr.port;
         resolve({
           port: addr.port,
           close: () => server.close(),

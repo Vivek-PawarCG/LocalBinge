@@ -172,7 +172,7 @@ export async function fetchMobileMetadata(
       : null;
 
     return {
-      title: meta?.name || match.l || q,
+      title: match.l || meta?.name || q,
       poster_url: meta?.poster || match.i?.imageUrl || null,
       backdrop_url: meta?.background || meta?.poster || match.i?.imageUrl || null,
       overview: meta?.description || null,

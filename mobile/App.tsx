@@ -147,6 +147,7 @@ function MainApp() {
   const [tgBufferingPct, setTgBufferingPct] = useState(0);
   const [tgBufferingBytes, setTgBufferingBytes] = useState({ done: 0, total: 0 });
   const tgAbortRef = useRef<AbortController | null>(null);
+  const activeStreamStopRef = useRef<(() => void) | null>(null);
 
   // Animated Intro Splash state
   const [showSplash, setShowSplash] = useState(true);
@@ -270,8 +271,10 @@ function MainApp() {
     if (!activeProfileId) return;
     setRefreshing(true);
     try {
-      if (lanUrl.trim()) {
-        const remote = await fetchFromLanServer(lanUrl.trim());
+      const lanEnabled = (await getSetting(`lan_synced_${activeProfileId}`)) === '1';
+      const profLanUrl = (await getSetting(`lan_url_${activeProfileId}`)).trim();
+      if (lanEnabled && profLanUrl) {
+        const remote = await fetchFromLanServer(profLanUrl);
         for (const r of remote) {
           await upsertMobileMedia(r, activeProfileId);
         }
@@ -282,7 +285,7 @@ function MainApp() {
     } finally {
       setRefreshing(false);
     }
-  }, [activeProfileId, lanUrl, reloadLibrary]);
+  }, [activeProfileId, reloadLibrary]);
 
   const handleSyncLan = useCallback(async () => {
     if (!activeProfileId) return;
@@ -294,6 +297,8 @@ function MainApp() {
     setSyncingLan(true);
     try {
       await setSetting('lan_url', trimmed);
+      await setSetting(`lan_url_${activeProfileId}`, trimmed);
+      await setSetting(`lan_synced_${activeProfileId}`, '1');
       const remote = await fetchFromLanServer(trimmed);
       for (const r of remote) {
         await upsertMobileMedia(r, activeProfileId);
@@ -406,6 +411,20 @@ function MainApp() {
         setPlayingItem(item);
         return;
       }
+      // Try instant local HTTP Range proxy streaming first (plays in ~1-2s like Desktop!)
+      try {
+        const { startMobileTelegramStream } = await import('./src/telegram');
+        const proxy = await startMobileTelegramStream(item.stream_url);
+        if (proxy) {
+          activeStreamStopRef.current?.();
+          activeStreamStopRef.current = proxy.stop;
+          setPlayingItem({ ...item, stream_url: proxy.streamUrl });
+          return;
+        }
+      } catch {
+        // Fall through to progressive download fallback if proxy unavailable
+      }
+
       const controller = new AbortController();
       tgAbortRef.current = controller;
       setTgBufferingTitle(item.title);
@@ -1013,10 +1032,18 @@ function MainApp() {
               onPress={() => setDetailKey(heroGroup.key)}
             >
               {heroGroup.poster_url || heroGroup.backdrop_url ? (
-                <Image
-                  source={{ uri: (heroGroup.poster_url || heroGroup.backdrop_url)! }}
-                  style={styles.heroImage}
-                />
+                <>
+                  <Image
+                    source={{ uri: (heroGroup.poster_url || heroGroup.backdrop_url)! }}
+                    style={[StyleSheet.absoluteFill, { opacity: 0.35 }]}
+                    resizeMode="cover"
+                    blurRadius={24}
+                  />
+                  <Image
+                    source={{ uri: (heroGroup.poster_url || heroGroup.backdrop_url)! }}
+                    style={styles.heroImage}
+                  />
+                </>
               ) : (
                 <View style={[styles.heroImage, styles.heroFallback]}>
                   <Ionicons name="film" size={48} color="#444" />
@@ -2018,6 +2045,7 @@ function MainApp() {
                         style: 'destructive',
                         onPress: async () => {
                           await clearAllMobileMedia(activeProfileId);
+                          await setSetting(`lan_synced_${activeProfileId}`, '0');
                           await reloadLibrary(activeProfileId);
                           setPosterFetchProgress('Profile library cleared.');
                         },
@@ -2278,6 +2306,8 @@ function MainApp() {
           media={playingItem}
           onClose={async (pos, dur) => {
             const id = playingItem.id;
+            activeStreamStopRef.current?.();
+            activeStreamStopRef.current = null;
             setPlayingItem(null);
             await saveMobileProgress(id, pos, dur);
             await reloadLibrary();
@@ -2412,7 +2442,7 @@ const styles = StyleSheet.create({
   heroImage: {
     width: '100%',
     height: '100%',
-    resizeMode: 'cover',
+    resizeMode: 'contain',
   },
   heroFallback: {
     alignItems: 'center',

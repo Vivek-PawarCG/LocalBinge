@@ -1,0 +1,273 @@
+const fs = require('fs');
+const path = require('path');
+const { withDangerousMod, withMainApplication } = require('expo/config-plugins');
+
+const MODULE_KT = `package com.localbinge.mobile
+
+import android.util.Base64
+import com.facebook.react.bridge.*
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+data class LocalStreamMeta(val totalSize: Long, val mimeType: String)
+
+class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactCtx) {
+
+    override fun getName(): String = "LocalStreamProxy"
+
+    private val streams = ConcurrentHashMap<String, LocalStreamMeta>()
+    private val pending = ConcurrentHashMap<String, CompletableFuture<ByteArray>>()
+    private val pool = Executors.newCachedThreadPool()
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var serverPort: Int = 0
+
+    @Synchronized
+    private fun ensureServer(): Int {
+        if (serverSocket != null && !serverSocket!!.isClosed) return serverPort
+        val ss = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        serverSocket = ss
+        serverPort = ss.localPort
+        val acceptThread = Thread {
+            while (!ss.isClosed) {
+                try {
+                    val client = ss.accept()
+                    pool.execute { handleClient(client) }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }
+        acceptThread.isDaemon = true
+        acceptThread.start()
+        return serverPort
+    }
+
+    @ReactMethod
+    fun startStream(streamId: String, totalSizeStr: String, mimeType: String, promise: Promise) {
+        try {
+            val totalSize = totalSizeStr.toLongOrNull() ?: 0L
+            if (totalSize <= 0L) {
+                promise.reject("INVALID_SIZE", "Stream total size must be > 0")
+                return
+            }
+            val port = ensureServer()
+            streams[streamId] = LocalStreamMeta(totalSize, mimeType.ifBlank { "video/mp4" })
+            promise.resolve("http://127.0.0.1:\$port/stream/\$streamId")
+        } catch (e: Exception) {
+            promise.reject("PROXY_START_ERR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun stopStream(streamId: String) {
+        streams.remove(streamId)
+    }
+
+    @ReactMethod
+    fun resolveChunk(reqId: String, base64Data: String) {
+        val future = pending.remove(reqId) ?: return
+        try {
+            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+            future.complete(bytes)
+        } catch (e: Exception) {
+            future.completeExceptionally(e)
+        }
+    }
+
+    @ReactMethod
+    fun rejectChunk(reqId: String, message: String) {
+        val future = pending.remove(reqId) ?: return
+        future.completeExceptionally(RuntimeException(message))
+    }
+
+    @ReactMethod
+    fun addListener(eventName: String) {}
+
+    @ReactMethod
+    fun removeListeners(count: Int) {}
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            try {
+                sock.soTimeout = 30000
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                val requestLine = reader.readLine() ?: return
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val rawPath = parts[1].substringBefore("?")
+                val streamId = rawPath.removePrefix("/stream/").trim()
+                val meta = streams[streamId]
+
+                var rangeHeader: String? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Range:", ignoreCase = true)) {
+                        rangeHeader = line.substringAfter(":").trim()
+                    }
+                }
+
+                val out = sock.getOutputStream()
+                if (meta == null) {
+                    out.write("HTTP/1.1 404 Not Found\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n".toByteArray())
+                    out.flush()
+                    return
+                }
+
+                val total = meta.totalSize
+                var start = 0L
+                var end = total - 1L
+                var isPartial = false
+
+                if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                    isPartial = true
+                    val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+                    val dash = spec.indexOf('-')
+                    if (dash >= 0) {
+                        val sPart = spec.substring(0, dash).trim()
+                        val ePart = spec.substring(dash + 1).trim()
+                        if (sPart.isNotEmpty()) {
+                            start = sPart.toLongOrNull() ?: 0L
+                            if (ePart.isNotEmpty()) {
+                                end = minOf(ePart.toLongOrNull() ?: (total - 1L), total - 1L)
+                            }
+                        } else if (ePart.isNotEmpty()) {
+                            val suffix = ePart.toLongOrNull() ?: 0L
+                            start = maxOf(0L, total - suffix)
+                        }
+                    }
+                }
+
+                if (start < 0L || start >= total || end < start) {
+                    out.write("HTTP/1.1 416 Range Not Satisfiable\\r\\nContent-Range: bytes */\$total\\r\\nConnection: close\\r\\n\\r\\n".toByteArray())
+                    out.flush()
+                    return
+                }
+
+                val contentLen = (end - start) + 1L
+                val status = if (isPartial) "206 Partial Content" else "200 OK"
+                val headers = StringBuilder()
+                    .append("HTTP/1.1 ").append(status).append("\\r\\n")
+                    .append("Content-Type: ").append(meta.mimeType).append("\\r\\n")
+                    .append("Accept-Ranges: bytes\\r\\n")
+                    .append("Content-Length: ").append(contentLen).append("\\r\\n")
+                if (isPartial) {
+                    headers.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\\r\\n")
+                }
+                headers.append("Connection: close\\r\\n\\r\\n")
+                out.write(headers.toString().toByteArray())
+                out.flush()
+
+                if (method == "HEAD") return
+
+                val chunkSize = 512 * 1024L
+                var pos = start
+                while (pos <= end) {
+                    val toRead = minOf(chunkSize, (end - pos) + 1L).toInt()
+                    val reqId = UUID.randomUUID().toString()
+                    val future = CompletableFuture<ByteArray>()
+                    pending[reqId] = future
+
+                    val payload = Arguments.createMap().apply {
+                        putString("reqId", reqId)
+                        putString("streamId", streamId)
+                        putDouble("offset", pos.toDouble())
+                        putInt("length", toRead)
+                    }
+                    reactCtx
+                        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                        .emit("LocalStreamRead", payload)
+
+                    val bytes = try {
+                        future.get(30, TimeUnit.SECONDS)
+                    } catch (e: Exception) {
+                        pending.remove(reqId)
+                        break
+                    }
+                    if (bytes.isEmpty()) break
+                    out.write(bytes)
+                    out.flush()
+                    pos += bytes.size.toLong()
+                }
+            } catch (_: Exception) {
+                // Socket closed or client disconnected
+            }
+        }
+    }
+
+    override fun invalidate() {
+        super.invalidate()
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+    }
+}
+`;
+
+const PACKAGE_KT = `package com.localbinge.mobile
+
+import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.uimanager.ViewManager
+
+class LocalStreamProxyPackage : ReactPackage {
+    override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
+        listOf(LocalStreamProxyModule(reactContext))
+
+    override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
+        emptyList()
+}
+`;
+
+module.exports = function withLocalStreamProxy(config) {
+  config = withDangerousMod(config, [
+    'android',
+    async (mod) => {
+      const pkgDir = path.join(
+        mod.modRequest.platformProjectRoot,
+        'app',
+        'src',
+        'main',
+        'java',
+        'com',
+        'localbinge',
+        'mobile'
+      );
+      fs.mkdirSync(pkgDir, { recursive: true });
+      fs.writeFileSync(path.join(pkgDir, 'LocalStreamProxyModule.kt'), MODULE_KT, 'utf8');
+      fs.writeFileSync(path.join(pkgDir, 'LocalStreamProxyPackage.kt'), PACKAGE_KT, 'utf8');
+      return mod;
+    },
+  ]);
+
+  config = withMainApplication(config, (mod) => {
+    let contents = mod.modResults.contents;
+    if (!contents.includes('LocalStreamProxyPackage()')) {
+      contents = contents.replace(
+        'PackageList(this).packages.apply {',
+        'PackageList(this).packages.apply {\n              add(LocalStreamProxyPackage())'
+      );
+      mod.modResults.contents = contents;
+    }
+    return mod;
+  });
+
+  return config;
+};

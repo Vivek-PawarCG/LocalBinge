@@ -246,7 +246,7 @@ async function fetchIMDbAndCinemeta(
       };
       const cm = cJson?.meta;
       if (cm) {
-        title = cm.name || title;
+        title = title || cm.name || title;
         backdropUrl = cm.background || null;
         logoUrl = cm.logo || null;
         overview = cm.description || null;
@@ -675,7 +675,7 @@ export async function searchMetadataCandidates(
               if (cm) {
                 candidate = {
                   ...candidate,
-                  title: cm.name || candidate.title,
+                  title: candidate.title || cm.name || candidate.title,
                   backdrop_url: cm.background || null,
                   logo_url: cm.logo || null,
                   overview: cm.description || null,

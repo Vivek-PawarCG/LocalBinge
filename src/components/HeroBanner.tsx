@@ -60,17 +60,24 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       Boolean(m.backdrop_url || m.poster_url || m.series_backdrop || m.series_poster || m.thumbnail_path);
 
     if (!sessionHeroKeys || sessionHeroKeys.length === 0) {
-      const pool: Array<{ kind: 'series' | 'movie'; id: number }> = [
+      const artPool: Array<{ kind: 'series' | 'movie'; id: number }> = [
         ...series.filter(hasSeriesArtwork).map((s) => ({ kind: 'series' as const, id: s.id })),
         ...movies.filter(hasMediaArtwork).map((m) => ({ kind: 'movie' as const, id: m.id })),
       ];
+      const pool =
+        artPool.length > 0
+          ? artPool
+          : [
+              ...series.map((s) => ({ kind: 'series' as const, id: s.id })),
+              ...movies.map((m) => ({ kind: 'movie' as const, id: m.id })),
+            ];
       if (pool.length > 0) {
         sessionHeroKeys = shuffleArray(pool).slice(0, 6);
       }
     }
 
     if (sessionContinueId === null && continueWatching.length > 0) {
-      const firstWithArt = continueWatching.find(hasMediaArtwork);
+      const firstWithArt = continueWatching.find(hasMediaArtwork) || continueWatching[0];
       if (firstWithArt) {
         sessionContinueId = firstWithArt.id;
       }

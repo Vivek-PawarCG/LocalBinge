@@ -1,3 +1,4 @@
+import { NativeEventEmitter, NativeModules } from 'react-native';
 import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/StringSession';
 import { File } from 'expo-file-system';
@@ -549,4 +550,100 @@ export async function downloadMobileTelegramVideo(
   handle.close();
   onProgress?.(100, totalBytes, totalBytes);
   return outFile.uri;
+}
+
+interface ActiveProxyStream {
+  client: TelegramClient;
+  media: Api.MessageMediaDocument;
+  totalSize: number;
+}
+
+const activeProxyStreams = new Map<string, ActiveProxyStream>();
+let proxyListenerInstalled = false;
+
+function ensureProxyListener() {
+  if (proxyListenerInstalled) return;
+  const mod = NativeModules.LocalStreamProxy;
+  if (!mod) return;
+  proxyListenerInstalled = true;
+  const emitter = new NativeEventEmitter(mod);
+  emitter.addListener(
+    'LocalStreamRead',
+    async (rawEvt: unknown) => {
+      const evt = rawEvt as { reqId: string; streamId: string; offset: number; length: number };
+      const entry = activeProxyStreams.get(evt.streamId);
+      if (!entry) {
+        mod.rejectChunk(evt.reqId, 'Stream closed');
+        return;
+      }
+      try {
+        const chunks: Uint8Array[] = [];
+        let collected = 0;
+        const target = Math.max(1, evt.length);
+        for await (const part of entry.client.iterDownload({
+          file: entry.media,
+          offset: bigInt(Math.floor(evt.offset)),
+          limit: target,
+          requestSize: Math.min(512 * 1024, Math.max(64 * 1024, target)),
+        })) {
+          const u8 = new Uint8Array(part);
+          chunks.push(u8);
+          collected += u8.length;
+          if (collected >= target) break;
+        }
+        const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)), collected);
+        mod.resolveChunk(evt.reqId, merged.toString('base64'));
+      } catch (err: unknown) {
+        mod.rejectChunk(evt.reqId, err instanceof Error ? err.message : 'Chunk read failed');
+      }
+    }
+  );
+}
+
+export async function startMobileTelegramStream(
+  tgUri: string
+): Promise<{ streamUrl: string; stop: () => void } | null> {
+  const mod = NativeModules.LocalStreamProxy;
+  if (!mod?.startStream) return null;
+
+  const match = tgUri.match(/^tg:\/\/([^/]+)\/(\d+)$/i);
+  if (!match) throw new Error('Invalid Telegram stream URI');
+  const [, channelKey, msgIdStr] = match;
+  const msgId = parseInt(msgIdStr, 10);
+
+  const client = await getClient();
+  const entity = await resolveEntity(client, channelKey);
+  const msgs = await client.getMessages(entity, { ids: [msgId] });
+  const msg = msgs[0];
+  if (!msg || !(msg.media instanceof Api.MessageMediaDocument)) {
+    throw new Error('Telegram video message no longer exists.');
+  }
+  const doc = msg.media.document;
+  if (!(doc instanceof Api.Document)) {
+    throw new Error('Message does not contain a streamable video.');
+  }
+
+  ensureProxyListener();
+  const streamId = `${channelKey.replace(/[^a-z0-9]/gi, '')}_${msgId}_${Date.now()}`;
+  const totalSize = Number(doc.size || 0);
+  const mimeType = doc.mimeType || 'video/mp4';
+
+  activeProxyStreams.set(streamId, { client, media: msg.media, totalSize });
+  try {
+    const streamUrl: string = await mod.startStream(streamId, String(totalSize), mimeType);
+    return {
+      streamUrl,
+      stop: () => {
+        activeProxyStreams.delete(streamId);
+        try {
+          mod.stopStream(streamId);
+        } catch {
+          // ignore
+        }
+      },
+    };
+  } catch (err) {
+    activeProxyStreams.delete(streamId);
+    throw err;
+  }
 }

@@ -98,7 +98,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 48 }}>
         <View style={styles.hero}>
           {bg ? (
-            <Image source={{ uri: bg }} style={styles.heroImg} resizeMode="cover" />
+            <>
+              <Image source={{ uri: bg }} style={StyleSheet.absoluteFill} resizeMode="cover" blurRadius={24} />
+              <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(10,10,10,0.45)' }]} />
+              <Image source={{ uri: bg }} style={styles.heroImageContain} resizeMode="contain" />
+            </>
           ) : (
             <View style={[styles.heroImg, { backgroundColor: '#1a1a1a' }]} />
           )}
@@ -326,6 +330,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0a0a0a' },
   hero: { height: 280, position: 'relative' },
   heroImg: { width: '100%', height: '100%' },
+  heroImageContain: { width: '100%', height: '100%' },
   grad: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
   closeBtn: {
     position: 'absolute',

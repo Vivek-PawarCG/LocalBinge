@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { app } from 'electron';
 import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import {
@@ -14,10 +19,14 @@ import {
   upsertMediaItem,
   upsertSeries,
 } from './db';
+import { getFfmpegPath } from './ffmpegPath';
 import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
 import { isScanStopped, waitIfPaused } from './scanControl';
 import { cleanName, parseMediaPath } from './scanner';
+import { getMediaServerPort } from './server';
 import { FolderCategory, MediaItem, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
+
+const execFileAsync = promisify(execFile);
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -259,6 +268,8 @@ export async function scanTelegramChannel(
 
   interface TgCandidate {
     msgId: number;
+    media: Api.MessageMediaDocument;
+    doc: Api.Document;
     fileName: string;
     parsed: ReturnType<typeof parseMediaPath>;
     quality: number;
@@ -394,6 +405,70 @@ export async function scanTelegramChannel(
     });
     await enrichLibraryMetadata(onProgress);
     await applyTelegramPhotoPosters();
+
+    // Fallback: for any item still without poster_url/thumbnail_path, use Telegram's doc.thumbs or a ~50s FFmpeg frame snapshot
+    const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+    fs.mkdirSync(thumbsDir, { recursive: true });
+    const allProfileItems = getMovies(profileId);
+    const byStreamUrl = new Map(allProfileItems.map((m) => [m.stream_url || m.file_path, m]));
+    const serverPort = getMediaServerPort();
+
+    for (const item of batch) {
+      if (isScanStopped()) break;
+      const tgUri = `tg://${normalized}/${item.msgId}`;
+      const row = byStreamUrl.get(tgUri);
+      if (!row || row.poster_url || row.thumbnail_path) continue;
+
+      const hash = crypto.createHash('md5').update(tgUri).digest('hex');
+      const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
+      let savedThumb: string | null = fs.existsSync(tgThumbPath) ? tgThumbPath : null;
+
+      // 1. Try Telegram's embedded video thumbnail (doc.thumbs)
+      if (!savedThumb && item.doc.thumbs && item.doc.thumbs.length > 0) {
+        const downloadable = item.doc.thumbs.filter(
+          (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
+        );
+        const bestThumb = downloadable[downloadable.length - 1] || item.doc.thumbs[item.doc.thumbs.length - 1];
+        if (bestThumb) {
+          try {
+            const buf = await client.downloadMedia(item.media, { thumb: bestThumb });
+            if (Buffer.isBuffer(buf) && buf.length > 200) {
+              fs.writeFileSync(tgThumbPath, buf);
+              savedThumb = tgThumbPath;
+            }
+          } catch {
+            // ignore thumb download error
+          }
+        }
+      }
+
+      // 2. Fallback: capture a ~50s frame snapshot via FFmpeg from local stream proxy
+      if (!savedThumb) {
+        const snapPath = path.join(thumbsDir, `${hash}_tg50.jpg`);
+        if (fs.existsSync(snapPath)) {
+          savedThumb = snapPath;
+        } else {
+          const seekSec = item.duration > 60 ? 50 : Math.max(2, Math.floor((item.duration || 20) * 0.25));
+          const rawUrl = `http://127.0.0.1:${serverPort}/tg-stream/${encodeURIComponent(normalized)}/${item.msgId}?raw=1`;
+          try {
+            await execFileAsync(
+              getFfmpegPath(),
+              ['-y', '-ss', String(seekSec), '-i', rawUrl, '-vframes', '1', '-vf', 'scale=640:-1', '-q:v', '4', snapPath],
+              { timeout: 25000 }
+            );
+            if (fs.existsSync(snapPath)) {
+              savedThumb = snapPath;
+            }
+          } catch {
+            // ignore ffmpeg snapshot error on unstreamable/timeout files
+          }
+        }
+      }
+
+      if (savedThumb) {
+        updateMovieMetadata(row.id, { thumbnail_path: savedThumb });
+      }
+    }
   };
 
   for await (const msg of client.iterMessages(entity)) {
@@ -474,6 +549,8 @@ export async function scanTelegramChannel(
 
     const candidate: TgCandidate = {
       msgId: msg.id,
+      media: msg.media,
+      doc,
       fileName,
       parsed,
       quality,
