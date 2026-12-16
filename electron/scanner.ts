@@ -60,6 +60,10 @@ const RELEASE_JUNK_RE =
 
 export function cleanName(raw: string): string {
   return raw
+    // Strip leading Telegram channel handles/tags like "@MC_4U - - ", "@MC 4U -", "@ChannelName | ", "Join @Channel - "
+    .replace(/^\s*(?:join\s+)?@[^-–—:|]{1,45}[-–—:|]+\s*/gi, ' ')
+    // Strip any remaining @handle tokens anywhere
+    .replace(/@\S+/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ') // Remove [SubsPlease], [1080p], etc.
     .replace(/\[[^\]]*$/g, ' ') // Remove unclosed trailing [DDP, [TVDL, [Hind...
     .replace(/\((?:19|20)\d{2}\)/g, ' ')

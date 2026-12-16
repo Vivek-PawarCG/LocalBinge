@@ -20,6 +20,14 @@ describe('cleanName', () => {
     expect(cleanName('Parasakthi UnCensored Version')).toBe('Parasakthi');
   });
 
+  it('strips leading Telegram @channel tags and dashes', () => {
+    expect(cleanName('@MC_4U - - Heart Beat')).toBe('Heart Beat');
+    expect(cleanName('@MC 4U - - Kaala Paani')).toBe('Kaala Paani');
+    expect(cleanName('@MC 4U -Aarya')).toBe('Aarya');
+    expect(cleanName('@MC_4U -Muthu Alias Kaattaan')).toBe('Muthu Alias Kaattaan');
+    expect(cleanName('Join @MoviesHub_Official | Panchayat')).toBe('Panchayat');
+  });
+
   it('preserves numeric movie titles like 1941 and 1917', () => {
     expect(cleanName('1941 (1979) 1080p BluRay x265 HEVC [Hindi NF HE-AAC 2.0')).toBe('1941');
     expect(cleanName('1917 (2019) 1080p BluRay')).toBe('1917');

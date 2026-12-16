@@ -3,16 +3,20 @@ import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import {
   addTelegramChannel,
+  getAllSeries,
+  getMovies,
   getSettings,
   getTelegramChannels,
   getTelegramConfig,
   saveTelegramConfig,
+  updateMovieMetadata,
+  updateSeriesMetadata,
   upsertMediaItem,
   upsertSeries,
 } from './db';
 import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
 import { isScanStopped, waitIfPaused } from './scanControl';
-import { parseMediaPath } from './scanner';
+import { cleanName, parseMediaPath } from './scanner';
 import { FolderCategory, MediaItem, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
@@ -266,9 +270,78 @@ export async function scanTelegramChannel(
 
   const episodeByKey = new Map<string, TgCandidate>();
   const movieByKey = new Map<string, Map<number, TgCandidate>>();
+  const photoPosts: Array<{
+    msgId: number;
+    msg: Api.Message;
+    cleanTitle: string;
+    akaTitle: string;
+    overview: string | null;
+    genres: string | null;
+    dataUrl?: string | null;
+  }> = [];
   const BATCH_SIZE = 100;
   let pendingBatch: TgCandidate[] = [];
   let added = 0;
+
+  const applyTelegramPhotoPosters = async () => {
+    if (photoPosts.length === 0) return;
+
+    const findMatchingPhoto = (targetTitle: string) => {
+      const normTarget = targetTitle.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim();
+      if (!normTarget || normTarget.length < 2) return null;
+      return photoPosts.find((p) => {
+        const candidates = [p.cleanTitle, p.akaTitle]
+          .map((t) => t.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim())
+          .filter((t) => t.length >= 2);
+        return candidates.some((c) => normTarget === c || normTarget.includes(c) || c.includes(normTarget));
+      }) || null;
+    };
+
+    const loadPhotoDataUrl = async (post: (typeof photoPosts)[number]): Promise<string | null> => {
+      if (post.dataUrl !== undefined) return post.dataUrl;
+      try {
+        const buf = await client.downloadMedia(post.msg, {});
+        if (Buffer.isBuffer(buf) && buf.length > 0) {
+          post.dataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+        } else {
+          post.dataUrl = null;
+        }
+      } catch {
+        post.dataUrl = null;
+      }
+      return post.dataUrl;
+    };
+
+    for (const s of getAllSeries()) {
+      if (s.poster_url) continue;
+      const match = findMatchingPhoto(s.clean_title || s.title);
+      if (!match) continue;
+      const dataUrl = await loadPhotoDataUrl(match);
+      if (dataUrl) {
+        updateSeriesMetadata(s.id, {
+          poster_url: dataUrl,
+          overview: s.overview || match.overview,
+          genres: s.genres || match.genres,
+          metadata_source: 'telegram-photo',
+        });
+      }
+    }
+
+    for (const m of getMovies()) {
+      if (m.poster_url) continue;
+      if (!m.stream_url?.startsWith(`tg://${normalized}/`)) continue;
+      const match = findMatchingPhoto(cleanName(m.title));
+      if (!match) continue;
+      const dataUrl = await loadPhotoDataUrl(match);
+      if (dataUrl) {
+        updateMovieMetadata(m.id, {
+          poster_url: dataUrl,
+          overview: m.overview || match.overview,
+          genres: m.genres || match.genres,
+        });
+      }
+    }
+  };
 
   const flushBatch = async () => {
     if (pendingBatch.length === 0) return;
@@ -317,6 +390,7 @@ export async function scanTelegramChannel(
       message: `Added ${added} videos from ${channelTitle} — fetching posters...`,
     });
     await enrichLibraryMetadata(onProgress);
+    await applyTelegramPhotoPosters();
   };
 
   for await (const msg of client.iterMessages(entity)) {
@@ -324,6 +398,32 @@ export async function scanTelegramChannel(
     if (!(await waitIfPaused())) break;
 
     scannedMsgs += 1;
+    if (msg.media instanceof Api.MessageMediaPhoto) {
+      const caption = msg.message || '';
+      const rawTitle =
+        caption.match(/^(?:Title|TV Series|Series|Movie|Name)\s*:\s*(.+)$/im)?.[1] ||
+        caption.split('\n')[0] ||
+        '';
+      const cleanedPhotoTitle = cleanName(rawTitle);
+      if (cleanedPhotoTitle.length >= 2) {
+        const akaRaw = caption.match(/^Also Known As\s*:\s*(.+)$/im)?.[1] || '';
+        const storyLine = caption.match(/^Story\s*Line\s*:\s*(.+)$/im)?.[1]?.trim() || null;
+        const genreRaw = caption.match(/^Genre\s*:\s*(.+)$/im)?.[1] || '';
+        const genres = genreRaw
+          ? genreRaw.replace(/#/g, '').replace(/[^\w\s,/-]/g, '').replace(/\s{2,}/g, ' ').trim()
+          : null;
+        photoPosts.push({
+          msgId: msg.id,
+          msg,
+          cleanTitle: cleanedPhotoTitle,
+          akaTitle: akaRaw ? cleanName(akaRaw) : '',
+          overview: storyLine,
+          genres: genres || null,
+        });
+        if (photoPosts.length > 300) photoPosts.shift();
+      }
+      continue;
+    }
     if (!(msg.media instanceof Api.MessageMediaDocument)) continue;
     const doc = msg.media.document;
     if (!(doc instanceof Api.Document)) continue;
@@ -445,6 +545,7 @@ export async function scanTelegramChannel(
 
   if (!isScanStopped()) {
     await flushBatch();
+    await applyTelegramPhotoPosters();
   }
 
   return { added, title: channelTitle };
