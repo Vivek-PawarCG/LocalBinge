@@ -7,6 +7,7 @@ import {
   Easing,
   FlatList,
   Image,
+  Linking,
   Modal,
   RefreshControl,
   ScrollView,
@@ -42,6 +43,7 @@ import {
 import { DetailModal } from './src/components/DetailModal';
 import { PlayerModal } from './src/components/PlayerModal';
 import type { MobileTgDialog, MobileTgStatus } from './src/telegram';
+import { MobileProfile, verifyProfilePin } from './src/utils';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -85,17 +87,25 @@ function MainApp() {
   const [syncingLan, setSyncingLan] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Profiles state (Netflix-style)
-  const [profiles, setProfiles] = useState<Array<{ id: string; name: string; color: string }>>([
+  // Profiles state (Netflix-style with optional 4-digit PIN)
+  const [profiles, setProfiles] = useState<MobileProfile[]>([
     { id: '1', name: 'Vivek', color: '#E50914' },
     { id: '2', name: 'Kids', color: '#2563eb' },
   ]);
   const [activeProfileId, setActiveProfileId] = useState('1');
   const [showProfilePicker, setShowProfilePicker] = useState(true);
   const [newProfileName, setNewProfileName] = useState('');
+  const [newProfilePin, setNewProfilePin] = useState('');
+  const [pinPromptProfile, setPinPromptProfile] = useState<MobileProfile | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
 
   // Settings & Standalone Telegram state
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'library' | 'playback' | 'telegram' | 'lan' | 'updates'>('library');
+  const [posterFetchProgress, setPosterFetchProgress] = useState('');
+  const [updateCheckStatus, setUpdateCheckStatus] = useState('');
+  const [latestReleaseUrl, setLatestReleaseUrl] = useState('');
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [defaultQuality, setDefaultQuality] = useState<'Auto' | '1080p' | '720p' | '480p'>('Auto');
   const [tgStatus, setTgStatus] = useState<MobileTgStatus>({ connected: false, hasCredentials: false });
@@ -167,16 +177,27 @@ function MainApp() {
     (async () => {
       try {
         await initMobileDb();
-        const [items, savedLan, apiIdStr, apiHash, tgSess, tgUser] = await Promise.all([
+        const [items, savedLan, apiIdStr, apiHash, tgSess, tgUser, savedProfilesJson, savedActivePid] = await Promise.all([
           getAllMobileMedia(),
           getSetting('lan_url'),
           getSetting('tg_api_id'),
           getSetting('tg_api_hash'),
           getSetting('tg_session'),
           getSetting('tg_user'),
+          getSetting('profiles_json'),
+          getSetting('active_profile_id'),
         ]);
         setLibrary(items);
         if (savedLan) setLanUrl(savedLan);
+        if (savedProfilesJson) {
+          try {
+            const parsed = JSON.parse(savedProfilesJson) as MobileProfile[];
+            if (Array.isArray(parsed) && parsed.length > 0) setProfiles(parsed);
+          } catch {
+            // ignore corrupt JSON
+          }
+        }
+        if (savedActivePid) setActiveProfileId(savedActivePid);
         setTgStatus({
           connected: Boolean(apiIdStr && apiHash && tgSess),
           hasCredentials: Boolean(apiIdStr && apiHash),
@@ -1297,78 +1318,289 @@ function MainApp() {
         </Modal>
       )}
 
-      {/* Settings Modal */}
-      <Modal visible={showSettingsModal} animationType="slide" transparent onRequestClose={() => setShowSettingsModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
+      {/* Multi-Tab Desktop-Style Settings Modal */}
+      <Modal visible={showSettingsModal} animationType="slide" onRequestClose={() => setShowSettingsModal(false)}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#0a0a0a' }}>
+          <View style={[styles.modalHeader, { paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#222' }]}>
+            <View>
               <Text style={styles.modalTitle}>Settings</Text>
-              <TouchableOpacity onPress={() => setShowSettingsModal(false)}>
-                <Ionicons name="close" size={24} color="#fff" />
-              </TouchableOpacity>
+              <Text style={{ color: '#888', fontSize: 12 }}>Manage library, playback, Telegram, LAN &amp; updates</Text>
             </View>
-            <Text style={styles.inputLabel}>Preferred Stream Quality</Text>
-            <View style={styles.catRow}>
-              {(['Auto', '1080p', '720p', '480p'] as const).map((q) => (
-                <TouchableOpacity
-                  key={q}
-                  style={[styles.catChip, defaultQuality === q && styles.catChipActive]}
-                  onPress={() => setDefaultQuality(q)}
-                >
-                  <Text style={[styles.catChipText, defaultQuality === q && { color: '#000' }]}>{q}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <TouchableOpacity
-              style={[styles.panelPrimaryBtn, { backgroundColor: '#262626', marginTop: 8 }]}
-              onPress={() => {
-                setShowSettingsModal(false);
-                setShowProfilePicker(true);
-              }}
-            >
-              <Ionicons name="people-outline" size={18} color="#fff" />
-              <Text style={styles.panelPrimaryText}>Switch / Manage Profiles</Text>
+            <TouchableOpacity onPress={() => setShowSettingsModal(false)}>
+              <Ionicons name="close" size={26} color="#fff" />
             </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.panelPrimaryBtn, { backgroundColor: '#7f1d1d', marginTop: 4 }]}
-              onPress={() => {
-                Alert.alert('Clear Library', 'Remove all imported streams and metadata from this device?', [
-                  { text: 'Cancel', style: 'cancel' },
-                  {
-                    text: 'Clear All',
-                    style: 'destructive',
-                    onPress: async () => {
-                      await clearAllMobileMedia();
-                      await reloadLibrary();
-                      setShowSettingsModal(false);
-                    },
-                  },
-                ]);
-              }}
-            >
-              <Ionicons name="trash-outline" size={18} color="#fff" />
-              <Text style={styles.panelPrimaryText}>Clear Local Library &amp; Cache</Text>
-            </TouchableOpacity>
-            <Text style={{ color: '#666', fontSize: 12, textAlign: 'center', marginTop: 6 }}>
-              LocalBinge Android v0.1.0 • Long-press any poster to delete
-            </Text>
           </View>
-        </View>
+
+          {/* Settings Category Tabs */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ maxHeight: 54, borderBottomWidth: 1, borderBottomColor: '#1f1f1f' }}
+            contentContainerStyle={{ paddingHorizontal: 14, alignItems: 'center', gap: 8 }}
+          >
+            {(
+              [
+                { id: 'library', label: 'Library & Scan', icon: 'library-outline' },
+                { id: 'playback', label: 'Playback & Profiles', icon: 'play-circle-outline' },
+                { id: 'telegram', label: 'Telegram', icon: 'paper-plane-outline' },
+                { id: 'lan', label: 'LAN & Sync', icon: 'wifi-outline' },
+                { id: 'updates', label: 'App Updates', icon: 'download-outline' },
+              ] as const
+            ).map((st) => {
+              const active = settingsTab === st.id;
+              return (
+                <TouchableOpacity
+                  key={st.id}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                    backgroundColor: active ? '#E50914' : '#1a1a1a',
+                  }}
+                  onPress={() => setSettingsTab(st.id)}
+                >
+                  <Ionicons name={st.icon} size={15} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700' }}>{st.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18, gap: 16 }}>
+            {settingsTab === 'library' && (
+              <View style={styles.panelCard}>
+                <Text style={styles.panelTitle}>Library Overview</Text>
+                <Text style={styles.panelDesc}>
+                  {library.length} total titles • {library.filter((m) => !m.poster_url).length} missing posters • {downloadedItems.length} downloaded offline
+                </Text>
+                <TouchableOpacity
+                  style={styles.panelPrimaryBtn}
+                  onPress={async () => {
+                    const missing = library.filter((m) => !m.poster_url);
+                    if (missing.length === 0) {
+                      setPosterFetchProgress('All titles already have posters!');
+                      return;
+                    }
+                    let updated = 0;
+                    for (let i = 0; i < missing.length; i++) {
+                      const item = missing[i];
+                      setPosterFetchProgress(`Fetching posters: ${i + 1} / ${missing.length} (${item.title})...`);
+                      const meta = await fetchMobileMetadata(
+                        item.series_title || item.title,
+                        item.media_type === 'episode' ? 'series' : 'movie'
+                      );
+                      if (meta?.poster_url) {
+                        await upsertMobileMedia({
+                          ...item,
+                          poster_url: meta.poster_url,
+                          backdrop_url: meta.backdrop_url || meta.poster_url,
+                          overview: item.overview || meta.overview,
+                          genres: item.genres || meta.genres,
+                          year: item.year || meta.year,
+                        });
+                        updated += 1;
+                      }
+                    }
+                    await reloadLibrary();
+                    setPosterFetchProgress(`Done! Fetched ${updated} new posters.`);
+                  }}
+                >
+                  <Ionicons name="images-outline" size={18} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Fetch Missing Posters</Text>
+                </TouchableOpacity>
+                {posterFetchProgress ? (
+                  <Text style={{ color: '#38bdf8', fontSize: 12, fontWeight: '600' }}>{posterFetchProgress}</Text>
+                ) : null}
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { backgroundColor: '#7f1d1d', marginTop: 6 }]}
+                  onPress={() => {
+                    Alert.alert('Clear Library', 'Remove all imported streams and metadata from this device?', [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Clear All',
+                        style: 'destructive',
+                        onPress: async () => {
+                          await clearAllMobileMedia();
+                          await reloadLibrary();
+                          setPosterFetchProgress('Library cleared.');
+                        },
+                      },
+                    ]);
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={18} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Clear Local Library &amp; Cache</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {settingsTab === 'playback' && (
+              <View style={styles.panelCard}>
+                <Text style={styles.panelTitle}>Playback &amp; Profiles</Text>
+                <Text style={styles.inputLabel}>Preferred Stream Quality</Text>
+                <View style={styles.catRow}>
+                  {(['Auto', '1080p', '720p', '480p'] as const).map((q) => (
+                    <TouchableOpacity
+                      key={q}
+                      style={[styles.catChip, defaultQuality === q && styles.catChipActive]}
+                      onPress={() => setDefaultQuality(q)}
+                    >
+                      <Text style={[styles.catChipText, defaultQuality === q && { color: '#000' }]}>{q}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <Text style={[styles.inputLabel, { marginTop: 10 }]}>
+                  Active Profile: {profiles.find((p) => p.id === activeProfileId)?.name || 'Vivek'}
+                </Text>
+                <TextInput
+                  style={styles.panelInput}
+                  placeholder="Set or change 4-digit PIN (leave blank to remove)"
+                  placeholderTextColor="#666"
+                  keyboardType="numeric"
+                  maxLength={4}
+                  secureTextEntry
+                  value={newProfilePin}
+                  onChangeText={setNewProfilePin}
+                />
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
+                  onPress={async () => {
+                    const cleanPin = newProfilePin.replace(/\D/g, '').slice(0, 4);
+                    const next = profiles.map((p) =>
+                      p.id === activeProfileId ? { ...p, pin: cleanPin || undefined } : p
+                    );
+                    setProfiles(next);
+                    await setSetting('profiles_json', JSON.stringify(next));
+                    setNewProfilePin('');
+                    Alert.alert('Profile Updated', cleanPin ? '4-digit PIN saved.' : 'Profile PIN removed.');
+                  }}
+                >
+                  <Ionicons name="lock-closed-outline" size={17} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Save Profile PIN</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
+                  onPress={() => {
+                    setShowSettingsModal(false);
+                    setShowProfilePicker(true);
+                  }}
+                >
+                  <Ionicons name="people-outline" size={18} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Switch / Add Profiles</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {settingsTab === 'telegram' && (
+              <View style={styles.panelCard}>
+                <Text style={styles.panelTitle}>Standalone Telegram</Text>
+                <Text style={styles.panelDesc}>
+                  {tgStatus.connected
+                    ? `Signed in as ${tgStatus.user || 'Telegram User'}.`
+                    : 'Not signed in. Connect directly with your Telegram API ID & Hash — no PC required.'}
+                </Text>
+                <TouchableOpacity
+                  style={styles.panelPrimaryBtn}
+                  onPress={() => {
+                    setShowSettingsModal(false);
+                    setShowTelegramModal(true);
+                  }}
+                >
+                  <Ionicons name="paper-plane" size={17} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Open Telegram Channels</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {settingsTab === 'lan' && (
+              <View style={styles.panelCard}>
+                <Text style={styles.panelTitle}>Desktop LAN Sync (Optional)</Text>
+                <Text style={styles.panelDesc}>
+                  Optionally connect to LocalBinge Desktop on your Wi-Fi to import your PC library.
+                </Text>
+                <TextInput
+                  style={styles.panelInput}
+                  placeholder="http://192.168.1.10:48721"
+                  placeholderTextColor="#666"
+                  value={lanUrl}
+                  onChangeText={setLanUrl}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TouchableOpacity style={styles.panelPrimaryBtn} onPress={handleSyncLan} disabled={syncingLan}>
+                  {syncingLan ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.panelPrimaryText}>Sync PC Library</Text>}
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {settingsTab === 'updates' && (
+              <View style={styles.panelCard}>
+                <Text style={styles.panelTitle}>LocalBinge Android</Text>
+                <Text style={styles.panelDesc}>Installed Version: v0.1.4 • Long-press any poster to delete.</Text>
+                <TouchableOpacity
+                  style={styles.panelPrimaryBtn}
+                  onPress={async () => {
+                    setUpdateCheckStatus('Checking GitHub Releases...');
+                    try {
+                      const res = await fetch('https://api.github.com/repos/Vivek-PawarCG/LocalBinge/releases/latest');
+                      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                      const data = (await res.json()) as {
+                        tag_name?: string;
+                        html_url?: string;
+                        assets?: Array<{ name?: string; browser_download_url?: string }>;
+                      };
+                      const apk = (data.assets || []).find((a) => a.name?.endsWith('.apk'));
+                      setLatestReleaseUrl(apk?.browser_download_url || data.html_url || '');
+                      setUpdateCheckStatus(`Latest release: ${data.tag_name || 'unknown'}`);
+                    } catch (e: unknown) {
+                      setUpdateCheckStatus(e instanceof Error ? e.message : 'Update check failed');
+                    }
+                  }}
+                >
+                  <Ionicons name="refresh" size={18} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Check for Updates</Text>
+                </TouchableOpacity>
+                {updateCheckStatus ? <Text style={{ color: '#46d369', fontSize: 13 }}>{updateCheckStatus}</Text> : null}
+                {latestReleaseUrl ? (
+                  <TouchableOpacity
+                    style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
+                    onPress={() => Linking.openURL(latestReleaseUrl)}
+                  >
+                    <Ionicons name="cloud-download-outline" size={18} color="#fff" />
+                    <Text style={styles.panelPrimaryText}>Download Latest APK</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            )}
+          </ScrollView>
+        </SafeAreaView>
       </Modal>
 
-      {/* Netflix-Style Who's Watching Profile Picker */}
+      {/* Netflix-Style Who's Watching Profile Picker with PIN Lock */}
       <Modal visible={showProfilePicker && !showSplash} animationType="fade" onRequestClose={() => setShowProfilePicker(false)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
           <Image source={require('./assets/icon.png')} style={{ width: 52, height: 52, borderRadius: 12, marginBottom: 16 }} />
           <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 28 }}>Who&apos;s Watching?</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 22, marginBottom: 32 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 22, marginBottom: 28 }}>
             {profiles.map((p) => (
               <TouchableOpacity
                 key={p.id}
                 style={{ alignItems: 'center', gap: 8 }}
-                onPress={() => {
-                  setActiveProfileId(p.id);
-                  setShowProfilePicker(false);
+                onPress={async () => {
+                  if (p.pin) {
+                    setPinPromptProfile(p);
+                    setPinInput('');
+                    setPinError('');
+                  } else {
+                    setActiveProfileId(p.id);
+                    await setSetting('active_profile_id', p.id);
+                    setShowProfilePicker(false);
+                  }
                 }}
               >
                 <View
@@ -1384,35 +1616,105 @@ function MainApp() {
                   }}
                 >
                   <Text style={{ color: '#fff', fontSize: 34, fontWeight: '900' }}>{p.name[0].toUpperCase()}</Text>
+                  {p.pin ? (
+                    <View style={{ position: 'absolute', bottom: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 8, padding: 3 }}>
+                      <Ionicons name="lock-closed" size={12} color="#fff" />
+                    </View>
+                  ) : null}
                 </View>
                 <Text style={{ color: '#e5e5e5', fontSize: 14, fontWeight: '600' }}>{p.name}</Text>
               </TouchableOpacity>
             ))}
           </View>
-          <View style={{ flexDirection: 'row', gap: 8, width: '100%', maxWidth: 300 }}>
-            <TextInput
-              style={[styles.panelInput, { flex: 1 }]}
-              placeholder="New profile name..."
-              placeholderTextColor="#666"
-              value={newProfileName}
-              onChangeText={setNewProfileName}
-            />
-            <TouchableOpacity
-              style={[styles.addBtnSmall, { paddingHorizontal: 16 }]}
-              onPress={() => {
-                const n = newProfileName.trim();
-                if (!n) return;
-                const colors = ['#E50914', '#2563eb', '#16a34a', '#9333ea', '#d97706'];
-                const next = { id: String(Date.now()), name: n, color: colors[profiles.length % colors.length] };
-                setProfiles([...profiles, next]);
-                setActiveProfileId(next.id);
-                setNewProfileName('');
-                setShowProfilePicker(false);
-              }}
-            >
-              <Text style={styles.addBtnSmallText}>Add</Text>
-            </TouchableOpacity>
-          </View>
+
+          {pinPromptProfile ? (
+            <View style={{ width: '100%', maxWidth: 280, backgroundColor: '#161616', padding: 16, borderRadius: 14, gap: 10, borderWidth: 1, borderColor: '#333' }}>
+              <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15, textAlign: 'center' }}>
+                Enter PIN for {pinPromptProfile.name}
+              </Text>
+              <TextInput
+                style={[styles.panelInput, { textAlign: 'center', fontSize: 20, letterSpacing: 8 }]}
+                placeholder="••••"
+                placeholderTextColor="#666"
+                keyboardType="numeric"
+                maxLength={4}
+                secureTextEntry
+                value={pinInput}
+                onChangeText={setPinInput}
+              />
+              {pinError ? <Text style={{ color: '#f87171', fontSize: 12, textAlign: 'center' }}>{pinError}</Text> : null}
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
+                  onPress={() => setPinPromptProfile(null)}
+                >
+                  <Text style={styles.panelPrimaryText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { flex: 1 }]}
+                  onPress={async () => {
+                    if (verifyProfilePin(pinPromptProfile, pinInput)) {
+                      setActiveProfileId(pinPromptProfile.id);
+                      await setSetting('active_profile_id', pinPromptProfile.id);
+                      setPinPromptProfile(null);
+                      setShowProfilePicker(false);
+                    } else {
+                      setPinError('Incorrect PIN');
+                    }
+                  }}
+                >
+                  <Text style={styles.panelPrimaryText}>Unlock</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <View style={{ width: '100%', maxWidth: 300, gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TextInput
+                  style={[styles.panelInput, { flex: 1 }]}
+                  placeholder="New profile name..."
+                  placeholderTextColor="#666"
+                  value={newProfileName}
+                  onChangeText={setNewProfileName}
+                />
+                <TextInput
+                  style={[styles.panelInput, { width: 88, textAlign: 'center' }]}
+                  placeholder="PIN"
+                  placeholderTextColor="#666"
+                  keyboardType="numeric"
+                  maxLength={4}
+                  secureTextEntry
+                  value={newProfilePin}
+                  onChangeText={setNewProfilePin}
+                />
+              </View>
+              <TouchableOpacity
+                style={styles.panelPrimaryBtn}
+                onPress={async () => {
+                  const n = newProfileName.trim();
+                  if (!n) return;
+                  const cleanPin = newProfilePin.replace(/\D/g, '').slice(0, 4);
+                  const colors = ['#E50914', '#2563eb', '#16a34a', '#9333ea', '#d97706'];
+                  const nextProfile: MobileProfile = {
+                    id: String(Date.now()),
+                    name: n,
+                    color: colors[profiles.length % colors.length],
+                    pin: cleanPin || undefined,
+                  };
+                  const nextList = [...profiles, nextProfile];
+                  setProfiles(nextList);
+                  setActiveProfileId(nextProfile.id);
+                  await setSetting('profiles_json', JSON.stringify(nextList));
+                  await setSetting('active_profile_id', nextProfile.id);
+                  setNewProfileName('');
+                  setNewProfilePin('');
+                  setShowProfilePicker(false);
+                }}
+              >
+                <Text style={styles.panelPrimaryText}>+ Add Profile</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </SafeAreaView>
       </Modal>
 

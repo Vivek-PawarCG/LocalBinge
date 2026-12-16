@@ -2,7 +2,7 @@
   "expo": {
     "name": "LocalBinge",
     "slug": "localbinge",
-    "version": "0.1.3",
+    "version": "0.1.4",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -29,6 +29,7 @@
     "plugins": [
       "expo-video",
       "expo-sqlite",
+      "./plugins/withCleartextTraffic",
       [
         "expo-splash-screen",
         {

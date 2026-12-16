@@ -15,3 +15,10 @@ if (!proc.nextTick) {
   proc.nextTick = (fn: (...args: unknown[]) => void, ...args: unknown[]) =>
     setTimeout(() => fn(...args), 0);
 }
+
+// GramJS PromisedWebSockets calls window.addEventListener("offline", ...)
+if (typeof window !== 'undefined') {
+  const win = window as unknown as Record<string, unknown>;
+  if (typeof win.addEventListener !== 'function') win.addEventListener = () => {};
+  if (typeof win.removeEventListener !== 'function') win.removeEventListener = () => {};
+}
