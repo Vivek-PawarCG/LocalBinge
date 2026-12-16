@@ -37,9 +37,40 @@ export async function initMobileDb(): Promise<void> {
     );
   `);
 
-  // Safe migration for existing installs before profile_id existed
-  const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(media_items)');
-  if (!cols.some((c) => c.name === 'profile_id')) {
+  // Ensure every expected column exists on older installs before any migration/upsert
+  const requiredCols: Array<[string, string]> = [
+    ['profile_id', "TEXT NOT NULL DEFAULT '1'"],
+    ['offline_uri', 'TEXT'],
+    ['poster_url', 'TEXT'],
+    ['backdrop_url', 'TEXT'],
+    ['overview', 'TEXT'],
+    ['genres', 'TEXT'],
+    ['year', 'INTEGER'],
+    ['duration', 'REAL NOT NULL DEFAULT 0'],
+    ['position', 'REAL NOT NULL DEFAULT 0'],
+    ['in_my_list', 'INTEGER NOT NULL DEFAULT 0'],
+    ['series_title', 'TEXT'],
+    ['season_number', 'INTEGER'],
+    ['episode_number', 'INTEGER'],
+    ['added_at', "TEXT NOT NULL DEFAULT ''"],
+  ];
+
+  const colsBefore = await db.getAllAsync<{ name: string }>('PRAGMA table_info(media_items)');
+  const hadProfileId = colsBefore.some((c) => c.name === 'profile_id');
+  const existingColNames = new Set(colsBefore.map((c) => c.name));
+
+  for (const [colName, colDef] of requiredCols) {
+    if (!existingColNames.has(colName)) {
+      try {
+        await db.execAsync(`ALTER TABLE media_items ADD COLUMN ${colName} ${colDef};`);
+      } catch {
+        // ignore if column already exists
+      }
+    }
+  }
+
+  // Rebuild table if upgrading from old schema that lacked profile_id (to replace UNIQUE(stream_url) with UNIQUE(profile_id, stream_url))
+  if (!hadProfileId) {
     try {
       await db.execAsync('DROP TABLE IF EXISTS media_items_v2;');
       await db.execAsync(`
@@ -73,28 +104,21 @@ export async function initMobileDb(): Promise<void> {
           in_my_list, series_title, season_number, episode_number, added_at
         )
         SELECT
-          id, '1', title, media_type, category, stream_url, offline_uri,
+          id, COALESCE(profile_id, '1'), title, media_type, category, stream_url, offline_uri,
           poster_url, backdrop_url, overview, genres, year, duration, position,
-          in_my_list, series_title, season_number, episode_number, added_at
+          in_my_list, series_title, season_number, episode_number, COALESCE(added_at, '')
         FROM media_items;
       `);
       await db.execAsync('DROP TABLE media_items;');
       await db.execAsync('ALTER TABLE media_items_v2 RENAME TO media_items;');
     } catch {
-      try {
-        await db.execAsync("ALTER TABLE media_items ADD COLUMN profile_id TEXT NOT NULL DEFAULT '1';");
-      } catch {
-        // ignore if already added
-      }
-      await db.execAsync(
-        'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_profile_url ON media_items(profile_id, stream_url);'
-      );
+      // Fallback: ensure composite unique index exists
     }
-  } else {
-    await db.execAsync(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_profile_url ON media_items(profile_id, stream_url);'
-    );
   }
+
+  await db.execAsync(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_profile_url ON media_items(profile_id, stream_url);'
+  );
 }
 
 function getDb(): SQLite.SQLiteDatabase {

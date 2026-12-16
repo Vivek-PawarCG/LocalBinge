@@ -101,7 +101,16 @@ export async function pullFromSupabase(
 
   let imported = 0;
   for (const item of payload.items || []) {
-    await upsertMobileMedia(item, profileId);
+    if (!item?.stream_url) continue;
+    await upsertMobileMedia(
+      {
+        ...item,
+        title: item.title || 'Untitled',
+        media_type: item.media_type || 'movie',
+        category: item.category || 'movie',
+      },
+      profileId
+    );
     imported += 1;
   }
 
