@@ -103,11 +103,19 @@ function MainApp() {
   // Strict Profile Gate (null = locked on cold launch; Home never renders until unlocked)
   const [profiles, setProfiles] = useState<MobileProfile[]>([
     { id: '1', name: 'Vivek', color: '#E50914' },
-    { id: '2', name: 'Kids', color: '#2563eb' },
+    { id: '2', name: 'Kids', color: '#2563eb', isKids: true },
   ]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) || null,
+    [profiles, activeProfileId]
+  );
+  const [showAddProfileModal, setShowAddProfileModal] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfilePin, setNewProfilePin] = useState('');
+  const [newProfileColor, setNewProfileColor] = useState('#E50914');
+  const [newProfileIsKids, setNewProfileIsKids] = useState(false);
+  const [manageProfiles, setManageProfiles] = useState(false);
   const [pinPromptProfile, setPinPromptProfile] = useState<MobileProfile | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
@@ -241,7 +249,17 @@ function MainApp() {
     }
   }, [ready, activeProfileId, reloadLibrary]);
 
-  const groupedLibrary = useMemo(() => groupMobileLibrary(library), [library]);
+  const groupedLibrary = useMemo(() => {
+    const grouped = groupMobileLibrary(library);
+    if (activeProfile?.isKids) {
+      return grouped.filter(
+        (g) =>
+          g.category === 'anime' ||
+          /family|animation|kids|children/i.test(g.genres || '')
+      );
+    }
+    return grouped;
+  }, [library, activeProfile]);
 
   const detailGroup = useMemo(
     () => (detailKey ? groupedLibrary.find((g) => g.key === detailKey) || null : null),
@@ -548,59 +566,109 @@ function MainApp() {
           </Animated.View>
         ) : (
           <>
-            <Image source={require('./assets/icon.png')} style={{ width: 56, height: 56, borderRadius: 14, marginBottom: 16 }} />
-            <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 28 }}>Who&apos;s Watching?</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 22, marginBottom: 28 }}>
-              {profiles.map((p) => (
-                <TouchableOpacity
-                  key={p.id}
-                  style={{ alignItems: 'center', gap: 8 }}
-                  onLongPress={() => {
-                    if (profiles.length <= 1) return;
-                    Alert.alert('Delete Profile', `Delete "${p.name}"?`, [
-                      { text: 'Cancel', style: 'cancel' },
-                      {
-                        text: 'Delete',
-                        style: 'destructive',
-                        onPress: async () => {
-                          await clearAllMobileMedia(p.id);
-                          const next = profiles.filter((x) => x.id !== p.id);
-                          setProfiles(next);
-                          await setSetting('profiles_json', JSON.stringify(next));
-                        },
+            <View style={{ position: 'absolute', top: 18, left: 20, flexDirection: 'row', alignItems: 'center' }}>
+              <Text style={{ color: '#ffffff', fontSize: 22, fontWeight: '900', letterSpacing: -0.5 }}>Local</Text>
+              <Text style={{ color: '#E50914', fontSize: 22, fontWeight: '900', letterSpacing: -0.5 }}>Binge</Text>
+            </View>
+
+            <Text style={{ color: '#fff', fontSize: 26, fontWeight: '700', marginBottom: 28 }}>Who&apos;s watching?</Text>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 20, marginBottom: 28 }}>
+              {profiles.map((p) => {
+                const confirmDelete = () => {
+                  if (profiles.length <= 1) return;
+                  Alert.alert('Delete Profile', `Delete "${p.name}" and its local library?`, [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete',
+                      style: 'destructive',
+                      onPress: async () => {
+                        await clearAllMobileMedia(p.id);
+                        const next = profiles.filter((x) => x.id !== p.id);
+                        setProfiles(next);
+                        await setSetting('profiles_json', JSON.stringify(next));
                       },
-                    ]);
-                  }}
-                  onPress={() => {
-                    if (p.pin) {
-                      setPinPromptProfile(p);
-                      setPinInput('');
-                      setPinError('');
-                    } else {
-                      setActiveProfileId(p.id);
-                    }
-                  }}
-                >
-                  <View
-                    style={{
-                      width: 88,
-                      height: 88,
-                      borderRadius: 14,
-                      backgroundColor: p.color,
-                      alignItems: 'center',
-                      justifyContent: 'center',
+                    },
+                  ]);
+                };
+                return (
+                  <TouchableOpacity
+                    key={p.id}
+                    style={{ alignItems: 'center', gap: 8 }}
+                    onLongPress={confirmDelete}
+                    onPress={() => {
+                      if (manageProfiles) {
+                        confirmDelete();
+                        return;
+                      }
+                      if (p.pin) {
+                        setPinPromptProfile(p);
+                        setPinInput('');
+                        setPinError('');
+                      } else {
+                        setActiveProfileId(p.id);
+                      }
                     }}
                   >
-                    <Text style={{ color: '#fff', fontSize: 34, fontWeight: '900' }}>{p.name[0].toUpperCase()}</Text>
-                    {p.pin ? (
-                      <View style={{ position: 'absolute', bottom: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 8, padding: 3 }}>
-                        <Ionicons name="lock-closed" size={12} color="#fff" />
-                      </View>
-                    ) : null}
-                  </View>
-                  <Text style={{ color: '#e5e5e5', fontSize: 14, fontWeight: '600' }}>{p.name}</Text>
-                </TouchableOpacity>
-              ))}
+                    <View
+                      style={{
+                        width: 88,
+                        height: 88,
+                        borderRadius: 12,
+                        backgroundColor: p.color,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 34, fontWeight: '900' }}>{p.name[0].toUpperCase()}</Text>
+                      {p.pin ? (
+                        <View style={{ position: 'absolute', bottom: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 8, padding: 3 }}>
+                          <Ionicons name="lock-closed" size={12} color="#fff" />
+                        </View>
+                      ) : null}
+                      {p.isKids ? (
+                        <View style={{ position: 'absolute', top: 6, left: 6, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 }}>
+                          <Text style={{ color: '#fff', fontSize: 9, fontWeight: '800' }}>KIDS</Text>
+                        </View>
+                      ) : null}
+                      {manageProfiles && profiles.length > 1 ? (
+                        <View style={{ position: 'absolute', top: -6, right: -6, backgroundColor: '#E50914', width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#0a0a0a' }}>
+                          <Ionicons name="close" size={14} color="#fff" />
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={{ color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>{p.name}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+
+              <TouchableOpacity
+                style={{ alignItems: 'center', gap: 8 }}
+                onPress={() => {
+                  setNewProfileName('');
+                  setNewProfilePin('');
+                  setNewProfileColor('#E50914');
+                  setNewProfileIsKids(false);
+                  setShowAddProfileModal(true);
+                }}
+              >
+                <View
+                  style={{
+                    width: 88,
+                    height: 88,
+                    borderRadius: 12,
+                    borderWidth: 1.5,
+                    borderStyle: 'dashed',
+                    borderColor: '#4b5563',
+                    backgroundColor: '#1f1f1f',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name="add" size={32} color="#9ca3af" />
+                </View>
+                <Text style={{ color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Add Profile</Text>
+              </TouchableOpacity>
             </View>
 
             {pinPromptProfile ? (
@@ -642,51 +710,160 @@ function MainApp() {
                 </View>
               </View>
             ) : (
-              <View style={{ width: '100%', maxWidth: 300, gap: 8 }}>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                style={{
+                  borderWidth: 1,
+                  borderColor: manageProfiles ? '#E50914' : '#4b5563',
+                  paddingHorizontal: 20,
+                  paddingVertical: 9,
+                  borderRadius: 4,
+                }}
+                onPress={() => setManageProfiles((v) => !v)}
+              >
+                <Text style={{ color: manageProfiles ? '#E50914' : '#9ca3af', fontSize: 12, fontWeight: '700', letterSpacing: 1.5 }}>
+                  {manageProfiles ? 'DONE' : 'MANAGE PROFILES'}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            <Modal
+              visible={showAddProfileModal}
+              transparent
+              animationType="fade"
+              onRequestClose={() => setShowAddProfileModal(false)}
+            >
+              <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.82)', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+                <View style={{ width: '100%', maxWidth: 380, backgroundColor: '#141414', borderRadius: 16, padding: 22, borderWidth: 1, borderColor: '#262626' }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+                    <Text style={{ color: '#fff', fontSize: 20, fontWeight: '800' }}>Add Profile</Text>
+                    <TouchableOpacity
+                      style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: '#262626', alignItems: 'center', justifyContent: 'center' }}
+                      onPress={() => setShowAddProfileModal(false)}
+                    >
+                      <Ionicons name="close" size={18} color="#d4d4d8" />
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text style={{ color: '#9ca3af', fontSize: 12, fontWeight: '600', marginBottom: 6 }}>Profile Name</Text>
                   <TextInput
-                    style={[styles.panelInput, { flex: 1 }]}
-                    placeholder="New profile name..."
-                    placeholderTextColor="#666"
+                    style={{
+                      backgroundColor: '#1f1f1f',
+                      color: '#fff',
+                      borderRadius: 8,
+                      borderWidth: 1.5,
+                      borderColor: '#E50914',
+                      paddingHorizontal: 14,
+                      paddingVertical: 10,
+                      fontSize: 14,
+                      marginBottom: 16,
+                    }}
+                    placeholder="e.g. Vivek"
+                    placeholderTextColor="#6b7280"
                     value={newProfileName}
                     onChangeText={setNewProfileName}
+                    autoFocus
                   />
+
+                  <Text style={{ color: '#9ca3af', fontSize: 12, fontWeight: '600', marginBottom: 8 }}>Avatar Color</Text>
+                  <View style={{ flexDirection: 'row', gap: 10, marginBottom: 18 }}>
+                    {['#E50914', '#2563eb', '#22c55e', '#f59e0b', '#8b5cf6', '#ec4899'].map((col) => (
+                      <TouchableOpacity
+                        key={col}
+                        onPress={() => setNewProfileColor(col)}
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 8,
+                          backgroundColor: col,
+                          borderWidth: newProfileColor === col ? 2.5 : 0,
+                          borderColor: '#ffffff',
+                        }}
+                      />
+                    ))}
+                  </View>
+
+                  <Text style={{ color: '#9ca3af', fontSize: 12, fontWeight: '600', marginBottom: 6 }}>Optional 4-Digit PIN</Text>
                   <TextInput
-                    style={[styles.panelInput, { width: 88, textAlign: 'center' }]}
-                    placeholder="PIN"
-                    placeholderTextColor="#666"
+                    style={{
+                      backgroundColor: '#1f1f1f',
+                      color: '#fff',
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: '#3f3f46',
+                      paddingHorizontal: 14,
+                      paddingVertical: 10,
+                      fontSize: 14,
+                      marginBottom: 16,
+                    }}
+                    placeholder="Leave blank for no PIN"
+                    placeholderTextColor="#6b7280"
                     keyboardType="numeric"
                     maxLength={4}
                     secureTextEntry
                     value={newProfilePin}
                     onChangeText={setNewProfilePin}
                   />
+
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 20 }}
+                    onPress={() => setNewProfileIsKids((v) => !v)}
+                  >
+                    <View
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: 4,
+                        borderWidth: 1.5,
+                        borderColor: newProfileIsKids ? '#E50914' : '#d4d4d8',
+                        backgroundColor: newProfileIsKids ? '#E50914' : '#ffffff',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {newProfileIsKids ? <Ionicons name="checkmark" size={13} color="#fff" /> : null}
+                    </View>
+                    <Text style={{ color: '#d4d4d8', fontSize: 13, fontWeight: '600' }}>
+                      Kids Profile (Anime &amp; Family-friendly filter)
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#E50914',
+                      borderRadius: 8,
+                      paddingVertical: 13,
+                      alignItems: 'center',
+                    }}
+                    onPress={async () => {
+                      const n = newProfileName.trim();
+                      if (!n) {
+                        Alert.alert('Profile Name', 'Please enter a profile name.');
+                        return;
+                      }
+                      const cleanPin = newProfilePin.replace(/\D/g, '').slice(0, 4);
+                      const nextProfile: MobileProfile = {
+                        id: String(Date.now()),
+                        name: n,
+                        color: newProfileColor,
+                        pin: cleanPin || undefined,
+                        isKids: newProfileIsKids || undefined,
+                      };
+                      const nextList = [...profiles, nextProfile];
+                      setProfiles(nextList);
+                      await setSetting('profiles_json', JSON.stringify(nextList));
+                      setNewProfileName('');
+                      setNewProfilePin('');
+                      setNewProfileIsKids(false);
+                      setShowAddProfileModal(false);
+                      setManageProfiles(false);
+                      setActiveProfileId(nextProfile.id);
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800' }}>Create Profile</Text>
+                  </TouchableOpacity>
                 </View>
-                <TouchableOpacity
-                  style={styles.panelPrimaryBtn}
-                  onPress={async () => {
-                    const n = newProfileName.trim();
-                    if (!n) return;
-                    const cleanPin = newProfilePin.replace(/\D/g, '').slice(0, 4);
-                    const colors = ['#E50914', '#2563eb', '#16a34a', '#9333ea', '#d97706'];
-                    const nextProfile: MobileProfile = {
-                      id: String(Date.now()),
-                      name: n,
-                      color: colors[profiles.length % colors.length],
-                      pin: cleanPin || undefined,
-                    };
-                    const nextList = [...profiles, nextProfile];
-                    setProfiles(nextList);
-                    await setSetting('profiles_json', JSON.stringify(nextList));
-                    setNewProfileName('');
-                    setNewProfilePin('');
-                    setActiveProfileId(nextProfile.id);
-                  }}
-                >
-                  <Text style={styles.panelPrimaryText}>+ Add Profile</Text>
-                </TouchableOpacity>
               </View>
-            )}
+            </Modal>
           </>
         )}
       </SafeAreaView>
@@ -746,8 +923,6 @@ function MainApp() {
       </View>
     );
   };
-
-  const activeProfile = profiles.find((p) => p.id === activeProfileId);
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>

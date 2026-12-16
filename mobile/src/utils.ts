@@ -5,6 +5,7 @@ export interface MobileProfile {
   name: string;
   color: string;
   pin?: string;
+  isKids?: boolean;
 }
 
 export function cleanMobileTitle(raw: string): string {
