@@ -16,9 +16,12 @@ if (!proc.nextTick) {
     setTimeout(() => fn(...args), 0);
 }
 
-// GramJS PromisedWebSockets calls window.addEventListener("offline", ...)
+// GramJS checks window.location.protocol and window.addEventListener("offline")
 if (typeof window !== 'undefined') {
   const win = window as unknown as Record<string, unknown>;
+  if (!win.location) {
+    win.location = { protocol: 'https:', href: 'https://localhost/' };
+  }
   if (typeof win.addEventListener !== 'function') win.addEventListener = () => {};
   if (typeof win.removeEventListener !== 'function') win.removeEventListener = () => {};
 }

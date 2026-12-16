@@ -5,6 +5,7 @@ const config = getDefaultConfig(__dirname);
 
 const emptyShim = path.resolve(__dirname, 'src/empty-shim.js');
 const wsShim = path.resolve(__dirname, 'src/websocket-shim.js');
+const promisedWsRn = path.resolve(__dirname, 'src/promised-ws-rn.js');
 
 config.resolver.extraNodeModules = {
   ...config.resolver.extraNodeModules,
@@ -26,6 +27,23 @@ config.resolver.extraNodeModules = {
   path: emptyShim,
   os: emptyShim,
   vm: emptyShim,
+};
+
+const defaultResolveRequest = config.resolver.resolveRequest;
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (
+    moduleName.endsWith('PromisedWebSockets') ||
+    moduleName.endsWith('PromisedWebSockets.js')
+  ) {
+    return {
+      filePath: promisedWsRn,
+      type: 'sourceFile',
+    };
+  }
+  if (defaultResolveRequest) {
+    return defaultResolveRequest(context, moduleName, platform);
+  }
+  return context.resolveRequest(context, moduleName, platform);
 };
 
 module.exports = config;

@@ -43,8 +43,11 @@ async function getClient(): Promise<TelegramClient> {
   }
 
   const client = new TelegramClient(new StringSession(sessionStr), apiId, apiHash, {
-    connectionRetries: 5,
+    connectionRetries: 3,
     useWSS: true,
+    deviceModel: 'LocalBinge Android',
+    systemVersion: 'Android 14',
+    appVersion: '0.1.5',
   });
   await client.connect();
   activeClient = client;
@@ -85,8 +88,11 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
   await setSetting('tg_api_hash', pendingApiHash);
 
   const client = new TelegramClient(new StringSession(''), apiId, pendingApiHash, {
-    connectionRetries: 5,
+    connectionRetries: 3,
     useWSS: true,
+    deviceModel: 'LocalBinge Android',
+    systemVersion: 'Android 14',
+    appVersion: '0.1.5',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
