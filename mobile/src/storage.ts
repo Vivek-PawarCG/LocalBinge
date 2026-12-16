@@ -189,6 +189,43 @@ export async function upsertMobileMedia(
   return row;
 }
 
+export async function updateMobileGroupMetadata(
+  ids: number[],
+  meta: {
+    title?: string;
+    series_title?: string | null;
+    poster_url?: string | null;
+    backdrop_url?: string | null;
+    overview?: string | null;
+    genres?: string | null;
+    year?: number | null;
+  }
+): Promise<void> {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await getDb().runAsync(
+    `UPDATE media_items SET
+      title = COALESCE(?, title),
+      series_title = COALESCE(?, series_title),
+      poster_url = COALESCE(?, poster_url),
+      backdrop_url = COALESCE(?, backdrop_url),
+      overview = COALESCE(?, overview),
+      genres = COALESCE(?, genres),
+      year = COALESCE(?, year)
+    WHERE id IN (${placeholders})`,
+    [
+      meta.title ?? null,
+      meta.series_title ?? null,
+      meta.poster_url ?? null,
+      meta.backdrop_url ?? null,
+      meta.overview ?? null,
+      meta.genres ?? null,
+      meta.year ?? null,
+      ...ids,
+    ]
+  );
+}
+
 export async function toggleMobileMyList(ids: number[], next: boolean): Promise<void> {
   if (ids.length === 0) return;
   const placeholders = ids.map(() => '?').join(',');

@@ -80,6 +80,21 @@ let isQuitting = false;
 let mediaServerPort = 0;
 let closeMediaServer: (() => void) | null = null;
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    } else if (app.isReady()) {
+      createWindow();
+    }
+  });
+}
+
 let lastScanProgress: ScanProgress | null = null;
 
 function sendScanProgress(progress: ScanProgress) {

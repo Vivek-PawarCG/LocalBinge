@@ -1586,6 +1586,7 @@ function MainApp() {
             await reloadLibrary();
           }}
           onDelete={handleDeleteGroup}
+          onMetadataUpdated={() => reloadLibrary()}
           onSelectSuggestion={(g) => setDetailKey(g.key)}
         />
       )}

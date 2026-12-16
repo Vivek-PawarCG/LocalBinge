@@ -35,8 +35,9 @@ export function parseMobileFilename(
   const yearMatch = norm.match(/\b(19\d{2}|20\d{2})\b/);
   const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
 
-  const sxeMatch = norm.match(/^(.*?)[.\s-]*S(\d{1,2})E(\d{1,3})\b/i);
-  const epMatch = !sxeMatch ? norm.match(/^(.*?)[.\s-]+(?:Episode|Ep)\.?\s*(\d{1,3})\b/i) : null;
+  const sxeMatch = norm.match(/^(.*?)[.\s-]*S(\d{1,2})[\s._-]*E(\d{1,3})\b/i);
+  const xMatch = !sxeMatch ? norm.match(/^(.*?)[.\s-]+(\d{1,2})x(\d{2,3})\b/i) : null;
+  const epMatch = !sxeMatch && !xMatch ? norm.match(/^(.*?)[.\s-]+(?:Episode|Ep)\.?\s*(\d{1,3})\b/i) : null;
 
   let mediaType: 'movie' | 'episode' = 'movie';
   let seriesTitle: string | null = null;
@@ -49,6 +50,12 @@ export function parseMobileFilename(
     seriesTitle = cleanMobileTitle(sxeMatch[1]) || title;
     seasonNumber = parseInt(sxeMatch[2], 10);
     episodeNumber = parseInt(sxeMatch[3], 10);
+    title = `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`;
+  } else if (xMatch) {
+    mediaType = 'episode';
+    seriesTitle = cleanMobileTitle(xMatch[1]) || title;
+    seasonNumber = parseInt(xMatch[2], 10);
+    episodeNumber = parseInt(xMatch[3], 10);
     title = `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`;
   } else if (epMatch) {
     mediaType = 'episode';
@@ -100,18 +107,54 @@ export function groupMobileLibrary(items: MobileMediaItem[]): MobileGroupedItem[
   const movieGroups = new Map<string, MobileMediaItem[]>();
 
   for (const item of items) {
-    if (item.media_type === 'episode' || item.series_title) {
-      const sTitle = (item.series_title || cleanMobileTitle(item.title) || item.title).trim();
-      const key = `series:${sTitle.toLowerCase()}`;
+    const reparsed = parseMobileFilename(
+      item.title,
+      item.category === 'anime' ? 'anime' : 'auto'
+    );
+    const isEp =
+      item.media_type === 'episode' ||
+      Boolean(item.series_title) ||
+      reparsed.mediaType === 'episode';
+
+    if (isEp) {
+      const normalizedItem: MobileMediaItem =
+        item.media_type === 'episode' && item.series_title
+          ? item
+          : {
+              ...item,
+              media_type: 'episode',
+              series_title: item.series_title || reparsed.seriesTitle || cleanMobileTitle(item.title),
+              season_number: item.season_number ?? reparsed.seasonNumber ?? 1,
+              episode_number: item.episode_number ?? reparsed.episodeNumber ?? 1,
+            };
+      const sTitle = (
+        normalizedItem.series_title ||
+        cleanMobileTitle(normalizedItem.title) ||
+        normalizedItem.title
+      ).trim();
+      const key = `series:${sTitle.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
       const list = seriesGroups.get(key) || [];
-      list.push(item);
+      list.push(normalizedItem);
       seriesGroups.set(key, list);
     } else {
       const clean = cleanMobileTitle(item.title) || item.title;
-      const key = `movie:${clean.toLowerCase()}:${item.year || ''}`;
-      const list = movieGroups.get(key) || [];
+      const normClean = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const keyWithYear = `movie:${normClean}:${item.year || ''}`;
+      const existingNoYear = `movie:${normClean}:`;
+      let targetKey = keyWithYear;
+      if (!movieGroups.has(keyWithYear)) {
+        if (!item.year) {
+          const matchKey = [...movieGroups.keys()].find((k) => k.startsWith(`movie:${normClean}:`));
+          if (matchKey) targetKey = matchKey;
+        } else if (movieGroups.has(existingNoYear)) {
+          const prev = movieGroups.get(existingNoYear)!;
+          movieGroups.delete(existingNoYear);
+          movieGroups.set(keyWithYear, prev);
+        }
+      }
+      const list = movieGroups.get(targetKey) || [];
       list.push(item);
-      movieGroups.set(key, list);
+      movieGroups.set(targetKey, list);
     }
   }
 

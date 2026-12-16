@@ -4,10 +4,14 @@ const { withDangerousMod, withMainApplication } = require('expo/config-plugins')
 
 const MODULE_KT = `package com.localbinge.mobile
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.util.Base64
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -75,6 +79,46 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
     @ReactMethod
     fun stopStream(streamId: String) {
         streams.remove(streamId)
+    }
+
+    @ReactMethod
+    fun captureSnapshot(videoUrl: String, seekSec: Double, outFilePath: String, promise: Promise) {
+        pool.execute {
+            val retriever = MediaMetadataRetriever()
+            try {
+                val cleanUrl = if (videoUrl.startsWith("file://")) videoUrl.removePrefix("file://") else videoUrl
+                if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+                    retriever.setDataSource(cleanUrl, HashMap<String, String>())
+                } else {
+                    retriever.setDataSource(cleanUrl)
+                }
+                val timeUs = (maxOf(1.0, seekSec) * 1_000_000.0).toLong()
+                var bmp = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (bmp == null) {
+                    bmp = retriever.getFrameAtTime(5_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+                if (bmp == null) {
+                    promise.reject("SNAP_ERR", "Could not decode a video frame at \${seekSec}s.")
+                    return@execute
+                }
+                val cleanOut = outFilePath.removePrefix("file://")
+                val outFile = File(cleanOut)
+                outFile.parentFile?.mkdirs()
+                FileOutputStream(outFile).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                }
+                bmp.recycle()
+                promise.resolve("file://" + outFile.absolutePath)
+            } catch (e: Exception) {
+                promise.reject("SNAP_ERR", e.message ?: "Snapshot failed", e)
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     @ReactMethod

@@ -112,8 +112,8 @@ export function parseMediaPath(
   const inferredSeasonFromFolder = seasonFolderMatch
     ? parseInt(seasonFolderMatch[1], 10)
     : trailingSeasonMatch
-    ? parseInt(trailingSeasonMatch[1], 10)
-    : null;
+      ? parseInt(trailingSeasonMatch[1], 10)
+      : null;
 
   // Patterns for S01E02, 1x02, Episode 12, Ep 12, - 12
   let seasonNumber: number | null = inferredSeasonFromFolder;
@@ -124,7 +124,7 @@ export function parseMediaPath(
   // Normalize underscores so \b matches after S01E03_Title, S01E09_DDP, etc.
   const matchTarget = baseName.replace(/_/g, ' ');
 
-  const sxeMatch = matchTarget.match(/^(.*?)[.\s-]*S(\d{1,2})E(\d{1,3})\b/i);
+  const sxeMatch = matchTarget.match(/^(.*?)[.\s-]*S(\d{1,2})[\s._-]*E(\d{1,3})\b/i);
   const xMatch = !sxeMatch ? matchTarget.match(/^(.*?)[.\s-]*(\d{1,2})x(\d{1,3})\b/i) : null;
   const epMatch =
     !sxeMatch && !xMatch

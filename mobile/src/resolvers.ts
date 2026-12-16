@@ -184,6 +184,80 @@ export async function fetchMobileMetadata(
   }
 }
 
+export interface MobileMetadataCandidate {
+  id: string;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  overview: string | null;
+  genres: string | null;
+}
+
+export async function searchMobileMetadataCandidates(
+  queryTitle: string,
+  kind: 'movie' | 'series' = 'movie'
+): Promise<MobileMetadataCandidate[]> {
+  const q = queryTitle.trim();
+  if (!q) return [];
+  try {
+    const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
+    const res = await fetch(
+      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      d?: Array<{ id?: string; l?: string; y?: number; qid?: string; i?: { imageUrl?: string } }>;
+    };
+    const raw = (json.d || []).filter((it) => it.id?.startsWith('tt')).slice(0, 6);
+    const results = await Promise.all(
+      raw.map(async (match) => {
+        let poster = match.i?.imageUrl || null;
+        let backdrop = poster;
+        let overview: string | null = null;
+        let genres: string | null = null;
+        let year = match.y || null;
+        try {
+          const cRes = await fetch(`https://v3-cinemeta.strem.io/meta/${kind}/${match.id}.json`);
+          if (cRes.ok) {
+            const cJson = (await cRes.json()) as {
+              meta?: {
+                poster?: string;
+                background?: string;
+                description?: string;
+                genres?: string[];
+                releaseInfo?: string;
+              };
+            };
+            const m = cJson.meta;
+            if (m) {
+              poster = m.poster || poster;
+              backdrop = m.background || poster;
+              overview = m.description || null;
+              genres = m.genres?.slice(0, 3).join(', ') || null;
+              if (!year && m.releaseInfo) year = parseInt(m.releaseInfo, 10) || null;
+            }
+          }
+        } catch {
+          // Cinemeta optional
+        }
+        return {
+          id: match.id!,
+          title: match.l || q,
+          year,
+          poster_url: poster,
+          backdrop_url: backdrop,
+          overview,
+          genres,
+        };
+      })
+    );
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchFromLanServer(lanUrl: string): Promise<Array<Omit<MobileMediaItem, 'id' | 'position' | 'in_my_list'> & { position?: number }>> {
   const base = lanUrl.trim().replace(/\/+$/, '');
   if (!base) return [];
