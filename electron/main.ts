@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -37,7 +38,7 @@ import {
   upsertMediaItem,
 } from './db';
 import { downloadMediaOffline, DownloadProgress, getDownloadInfo } from './downloader';
-import { getFfprobePath } from './ffmpegPath';
+import { getFfmpegPath, getFfprobePath } from './ffmpegPath';
 import {
   enrichLibraryMetadata,
   fetchMovieMetadata,
@@ -54,7 +55,7 @@ import {
   resumeScan,
   stopScan,
 } from './scanControl';
-import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
+import { getLanIps, getMediaServerPort, resolveStreamUrl, startMediaServer } from './server';
 import { isTeraBoxUrl, resolveTeraBoxShare } from './terabox';
 import {
   commitEphemeralMedia,
@@ -328,6 +329,54 @@ app.whenReady().then(async () => {
     }
   );
 
+  ipcMain.handle(
+    'capture-video-snapshot',
+    async (_event, targetType: 'media' | 'series', targetId: number, seekSec = 50) => {
+      const item =
+        targetType === 'series'
+          ? getSeriesEpisodes(targetId, activeProfileId)[0] || null
+          : getMediaById(targetId, activeProfileId);
+      if (!item) throw new Error('Media item not found.');
+
+      const rawRef = item.stream_url || item.file_path;
+      let sourceUrl = item.file_path;
+      const tgMatch = rawRef.match(/^tg:\/\/([^/]+)\/(\d+)$/i);
+      if (tgMatch) {
+        sourceUrl = `http://127.0.0.1:${getMediaServerPort()}/tg-stream/${encodeURIComponent(tgMatch[1])}/${tgMatch[2]}?raw=1`;
+      } else if (/^https?:\/\//i.test(rawRef)) {
+        sourceUrl = resolveStreamUrl(rawRef);
+      }
+
+      const safeSeek = Math.max(1, Math.floor(Number(seekSec) || 50));
+      const actualSeek =
+        item.duration > 0 && item.duration <= safeSeek
+          ? Math.max(2, Math.floor(item.duration * 0.25))
+          : safeSeek;
+
+      const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+      fs.mkdirSync(thumbsDir, { recursive: true });
+      const hash = crypto.createHash('md5').update(`${rawRef}:${Date.now()}`).digest('hex');
+      const outPath = path.join(thumbsDir, `${hash}_snap_${actualSeek}.jpg`);
+
+      await execFileAsync(
+        getFfmpegPath(),
+        ['-y', '-ss', String(actualSeek), '-i', sourceUrl, '-vframes', '1', '-vf', 'scale=1280:-1', '-q:v', '3', outPath],
+        { timeout: 30000 }
+      );
+      if (!fs.existsSync(outPath)) {
+        throw new Error('FFmpeg did not produce a snapshot frame.');
+      }
+
+      if (targetType === 'series') {
+        const thumbUrl = `http://127.0.0.1:${getMediaServerPort()}/thumb?path=${encodeURIComponent(outPath)}`;
+        updateSeriesMetadata(targetId, { poster_url: thumbUrl, backdrop_url: thumbUrl, metadata_source: 'snapshot' });
+      } else {
+        updateMovieMetadata(targetId, { thumbnail_path: outPath, poster_url: null, backdrop_url: null });
+      }
+      return { ok: true, thumbnailPath: outPath };
+    }
+  );
+
   ipcMain.handle('remove-from-continue-watching', (_event, mediaId: number, profileId = 1) => {
     removeWatchHistory(mediaId, profileId);
     return true;
@@ -443,6 +492,54 @@ app.whenReady().then(async () => {
         });
       }
       return true;
+    }
+  );
+
+  ipcMain.handle(
+    'capture-video-snapshot',
+    async (_event, targetType: 'media' | 'series', targetId: number, seekSec = 50) => {
+      const item =
+        targetType === 'series'
+          ? getSeriesEpisodes(targetId, activeProfileId)[0] || null
+          : getMediaById(targetId, activeProfileId);
+      if (!item) throw new Error('Media item not found.');
+
+      const rawRef = item.stream_url || item.file_path;
+      let sourceUrl = item.file_path;
+      const tgMatch = rawRef.match(/^tg:\/\/([^/]+)\/(\d+)$/i);
+      if (tgMatch) {
+        sourceUrl = `http://127.0.0.1:${getMediaServerPort()}/tg-stream/${encodeURIComponent(tgMatch[1])}/${tgMatch[2]}?raw=1`;
+      } else if (/^https?:\/\//i.test(rawRef)) {
+        sourceUrl = resolveStreamUrl(rawRef);
+      }
+
+      const safeSeek = Math.max(1, Math.floor(Number(seekSec) || 50));
+      const actualSeek =
+        item.duration > 0 && item.duration <= safeSeek
+          ? Math.max(2, Math.floor(item.duration * 0.25))
+          : safeSeek;
+
+      const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+      fs.mkdirSync(thumbsDir, { recursive: true });
+      const hash = crypto.createHash('md5').update(`${rawRef}:${Date.now()}`).digest('hex');
+      const outPath = path.join(thumbsDir, `${hash}_snap_${actualSeek}.jpg`);
+
+      await execFileAsync(
+        getFfmpegPath(),
+        ['-y', '-ss', String(actualSeek), '-i', sourceUrl, '-vframes', '1', '-vf', 'scale=1280:-1', '-q:v', '3', outPath],
+        { timeout: 30000 }
+      );
+      if (!fs.existsSync(outPath)) {
+        throw new Error('FFmpeg did not produce a snapshot frame.');
+      }
+
+      if (targetType === 'series') {
+        const thumbUrl = `http://127.0.0.1:${getMediaServerPort()}/thumb?path=${encodeURIComponent(outPath)}`;
+        updateSeriesMetadata(targetId, { poster_url: thumbUrl, backdrop_url: thumbUrl, metadata_source: 'snapshot' });
+      } else {
+        updateMovieMetadata(targetId, { thumbnail_path: outPath, poster_url: null, backdrop_url: null });
+      }
+      return { ok: true, thumbnailPath: outPath };
     }
   );
 

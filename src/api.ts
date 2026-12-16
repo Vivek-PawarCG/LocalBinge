@@ -238,6 +238,15 @@ export const api = {
     return true;
   },
 
+  captureVideoSnapshot: async (
+    targetType: 'media' | 'series',
+    targetId: number,
+    seekSec = 50
+  ): Promise<{ ok: boolean; thumbnailPath: string }> => {
+    if (window.bingeflix) return window.bingeflix.captureVideoSnapshot(targetType, targetId, seekSec);
+    throw new Error('Video snapshot capture is only available in the desktop app.');
+  },
+
   searchOnlineSubtitles: async (
     query: string,
     season?: number | null,

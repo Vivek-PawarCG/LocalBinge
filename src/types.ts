@@ -252,6 +252,11 @@ declare global {
         targetId: number,
         meta: Record<string, unknown>
       ) => Promise<boolean>;
+      captureVideoSnapshot: (
+        targetType: 'media' | 'series',
+        targetId: number,
+        seekSec?: number
+      ) => Promise<{ ok: boolean; thumbnailPath: string }>;
       searchOnlineSubtitles: (
         query: string,
         season?: number | null,

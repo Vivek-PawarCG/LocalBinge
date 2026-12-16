@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('search-fix-match', query, kind),
   applyFixMatch: (targetType: 'media' | 'series', targetId: number, meta: Record<string, unknown>) =>
     ipcRenderer.invoke('apply-fix-match', targetType, targetId, meta),
+  captureVideoSnapshot: (targetType: 'media' | 'series', targetId: number, seekSec = 50) =>
+    ipcRenderer.invoke('capture-video-snapshot', targetType, targetId, seekSec),
   searchOnlineSubtitles: (query: string, season?: number | null, episode?: number | null) =>
     ipcRenderer.invoke('search-online-subtitles', query, season, episode),
   attachOnlineSubtitle: (mediaId: number, url: string, lang: string, label: string) =>
