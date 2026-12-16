@@ -69,6 +69,8 @@ import {
 } from './telegram';
 import { AppSettings, FolderCategory, MediaCategory, ScanProgress, UpdateStatus } from './types';
 
+import { pullDesktopFromSupabase, pushDesktopToSupabase } from './supabaseSync';
+
 const execFileAsync = promisify(execFile);
 
 let mainWindow: BrowserWindow | null = null;
@@ -228,6 +230,17 @@ app.whenReady().then(async () => {
     port: mediaServerPort,
     urls: getLanIps().map((ip) => `http://${ip}:${mediaServerPort}`),
   }));
+
+  ipcMain.handle(
+    'supabase-push',
+    async (_event, url: string, anonKey: string, syncId: string, profileId = 1) =>
+      pushDesktopToSupabase(url, anonKey, syncId, profileId)
+  );
+  ipcMain.handle(
+    'supabase-pull',
+    async (_event, url: string, anonKey: string, syncId: string) =>
+      pullDesktopFromSupabase(url, anonKey, syncId)
+  );
 
   ipcMain.handle('get-library', (_event, profileId = 1) => ({
     continueWatching: getContinueWatching(profileId, 20),

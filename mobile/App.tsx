@@ -91,10 +91,14 @@ function MainApp() {
   const [streamCategory, setStreamCategory] = useState<'movie' | 'series' | 'anime'>('movie');
   const [addingStream, setAddingStream] = useState(false);
 
-  // LAN Sync state
+  // LAN & Supabase Cloud Sync state
   const [lanUrl, setLanUrl] = useState('');
   const [syncingLan, setSyncingLan] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [supaUrl, setSupaUrl] = useState('');
+  const [supaKey, setSupaKey] = useState('');
+  const [supaSyncId, setSupaSyncId] = useState('');
+  const [supaBusy, setSupaBusy] = useState(false);
 
   // Strict Profile Gate (null = locked on cold launch; Home never renders until unlocked)
   const [profiles, setProfiles] = useState<MobileProfile[]>([
@@ -196,15 +200,21 @@ function MainApp() {
     (async () => {
       try {
         await initMobileDb();
-        const [savedLan, apiIdStr, apiHash, tgSess, tgUser, savedProfilesJson] = await Promise.all([
+        const [savedLan, apiIdStr, apiHash, tgSess, tgUser, savedProfilesJson, sUrl, sKey, sId] = await Promise.all([
           getSetting('lan_url'),
           getSetting('tg_api_id'),
           getSetting('tg_api_hash'),
           getSetting('tg_session'),
           getSetting('tg_user'),
           getSetting('profiles_json'),
+          getSetting('supa_url'),
+          getSetting('supa_key'),
+          getSetting('supa_sync_id'),
         ]);
         if (savedLan) setLanUrl(savedLan);
+        if (sUrl) setSupaUrl(sUrl);
+        if (sKey) setSupaKey(sKey);
+        if (sId) setSupaSyncId(sId);
         if (savedProfilesJson) {
           try {
             const parsed = JSON.parse(savedProfilesJson) as MobileProfile[];
@@ -1928,24 +1938,120 @@ function MainApp() {
             )}
 
             {settingsTab === 'lan' && (
-              <View style={styles.panelCard}>
-                <Text style={styles.panelTitle}>Desktop LAN Sync (Optional)</Text>
-                <Text style={styles.panelDesc}>
-                  Optionally connect to LocalBinge Desktop on your Wi-Fi to import your PC library.
-                </Text>
-                <TextInput
-                  style={styles.panelInput}
-                  placeholder="http://192.168.1.10:48721"
-                  placeholderTextColor="#666"
-                  value={lanUrl}
-                  onChangeText={setLanUrl}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <TouchableOpacity style={styles.panelPrimaryBtn} onPress={handleSyncLan} disabled={syncingLan}>
-                  {syncingLan ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.panelPrimaryText}>Sync PC Library</Text>}
-                </TouchableOpacity>
-              </View>
+              <>
+                <View style={styles.panelCard}>
+                  <Text style={styles.panelTitle}>Global Cloud Sync (Supabase — Works When PC is Offline)</Text>
+                  <Text style={styles.panelDesc}>
+                    Pull your Telegram session, movies, series &amp; posters from your Supabase project anytime — even when your PC is turned off.
+                  </Text>
+                  <TextInput
+                    style={styles.panelInput}
+                    placeholder="Supabase URL (https://xxx.supabase.co)"
+                    placeholderTextColor="#666"
+                    value={supaUrl}
+                    onChangeText={setSupaUrl}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <TextInput
+                    style={styles.panelInput}
+                    placeholder="Supabase Anon Key"
+                    placeholderTextColor="#666"
+                    secureTextEntry
+                    value={supaKey}
+                    onChangeText={setSupaKey}
+                    autoCapitalize="none"
+                  />
+                  <TextInput
+                    style={styles.panelInput}
+                    placeholder="Sync ID (e.g. vivek-home)"
+                    placeholderTextColor="#666"
+                    value={supaSyncId}
+                    onChangeText={setSupaSyncId}
+                    autoCapitalize="none"
+                  />
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <TouchableOpacity
+                      style={[styles.panelPrimaryBtn, { flex: 1 }]}
+                      disabled={supaBusy}
+                      onPress={async () => {
+                        setSupaBusy(true);
+                        try {
+                          await Promise.all([
+                            setSetting('supa_url', supaUrl.trim()),
+                            setSetting('supa_key', supaKey.trim()),
+                            setSetting('supa_sync_id', supaSyncId.trim()),
+                          ]);
+                          const { pullFromSupabase } = await import('./src/supabaseSync');
+                          const res = await pullFromSupabase(supaUrl, supaKey, supaSyncId, activeProfileId);
+                          await reloadLibrary(activeProfileId);
+                          if (res.telegramRestored) {
+                            const [apiIdStr, tgUser] = await Promise.all([
+                              getSetting('tg_api_id'),
+                              getSetting('tg_user'),
+                            ]);
+                            setTgStatus({
+                              connected: true,
+                              hasCredentials: true,
+                              user: tgUser || 'Cloud User',
+                              apiId: parseInt(apiIdStr, 10) || undefined,
+                            });
+                          }
+                          Alert.alert('Cloud Synced!', `Imported ${res.imported} items${res.telegramRestored ? ' + Telegram session restored' : ''}.`);
+                        } catch (e: unknown) {
+                          Alert.alert('Pull Failed', e instanceof Error ? e.message : 'Cloud pull failed.');
+                        } finally {
+                          setSupaBusy(false);
+                        }
+                      }}
+                    >
+                      {supaBusy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.panelPrimaryText}>Pull from Cloud</Text>}
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
+                      disabled={supaBusy}
+                      onPress={async () => {
+                        setSupaBusy(true);
+                        try {
+                          await Promise.all([
+                            setSetting('supa_url', supaUrl.trim()),
+                            setSetting('supa_key', supaKey.trim()),
+                            setSetting('supa_sync_id', supaSyncId.trim()),
+                          ]);
+                          const { pushToSupabase } = await import('./src/supabaseSync');
+                          const count = await pushToSupabase(supaUrl, supaKey, supaSyncId, activeProfileId);
+                          Alert.alert('Pushed!', `Backed up ${count} cloud items to Supabase.`);
+                        } catch (e: unknown) {
+                          Alert.alert('Push Failed', e instanceof Error ? e.message : 'Cloud push failed.');
+                        } finally {
+                          setSupaBusy(false);
+                        }
+                      }}
+                    >
+                      <Text style={styles.panelPrimaryText}>Push to Cloud</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <View style={styles.panelCard}>
+                  <Text style={styles.panelTitle}>Desktop LAN Sync (Same Wi-Fi)</Text>
+                  <Text style={styles.panelDesc}>
+                    Connect directly to LocalBinge Desktop on your Wi-Fi to import movies, series, and episodes.
+                  </Text>
+                  <TextInput
+                    style={styles.panelInput}
+                    placeholder="http://192.168.1.10:48721"
+                    placeholderTextColor="#666"
+                    value={lanUrl}
+                    onChangeText={setLanUrl}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <TouchableOpacity style={styles.panelPrimaryBtn} onPress={handleSyncLan} disabled={syncingLan}>
+                    {syncingLan ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.panelPrimaryText}>Sync PC Library</Text>}
+                  </TouchableOpacity>
+                </View>
+              </>
             )}
 
             {settingsTab === 'updates' && (

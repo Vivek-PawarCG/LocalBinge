@@ -138,6 +138,9 @@ export interface AppSettings {
   traktClientId?: string;
   traktAccessToken?: string;
   downloadDir?: string;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  supabaseSyncId?: string;
 }
 
 export interface ScanProgress {
@@ -299,6 +302,8 @@ declare global {
       onDownloadProgress: (
         callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void
       ) => () => void;
+      supabasePush: (url: string, anonKey: string, syncId: string, profileId?: number) => Promise<{ pushed: number }>;
+      supabasePull: (url: string, anonKey: string, syncId: string) => Promise<{ imported: number }>;
     };
   }
 }

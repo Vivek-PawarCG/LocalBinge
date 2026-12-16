@@ -65,6 +65,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [appVersion, setAppVersion] = useState<string>('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState<string>('');
 
   useEffect(() => {
     if (isElectron()) {
@@ -440,6 +441,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Tv size={15} />
                     <span>Open Watch on TV / Phone (LAN QR &amp; URL)</span>
                   </button>
+
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 10,
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                      marginBottom: 16,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>Global Cloud Sync (Supabase — Works When PC is Offline)</div>
+                    <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                      Syncs your Telegram session, movies, series &amp; posters to your own Supabase project so Mobile can stream anytime.
+                    </p>
+                    <input
+                      className="form-input"
+                      style={{ marginBottom: 8 }}
+                      placeholder="Supabase URL (https://xxx.supabase.co)"
+                      value={form.supabaseUrl || ''}
+                      onChange={(e) => setForm({ ...form, supabaseUrl: e.target.value })}
+                    />
+                    <input
+                      className="form-input"
+                      style={{ marginBottom: 8 }}
+                      type="password"
+                      placeholder="Supabase Anon Key"
+                      value={form.supabaseAnonKey || ''}
+                      onChange={(e) => setForm({ ...form, supabaseAnonKey: e.target.value })}
+                    />
+                    <input
+                      className="form-input"
+                      style={{ marginBottom: 10 }}
+                      placeholder="Sync ID (e.g. vivek-home)"
+                      value={form.supabaseSyncId || ''}
+                      onChange={(e) => setForm({ ...form, supabaseSyncId: e.target.value })}
+                    />
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ flex: 1 }}
+                        onClick={async () => {
+                          try {
+                            await onSave({
+                              supabaseUrl: form.supabaseUrl || '',
+                              supabaseAnonKey: form.supabaseAnonKey || '',
+                              supabaseSyncId: form.supabaseSyncId || '',
+                            });
+                            const res = await window.bingeflix!.supabasePush(
+                              form.supabaseUrl || '',
+                              form.supabaseAnonKey || '',
+                              form.supabaseSyncId || ''
+                            );
+                            setCloudNotice(`Pushed ${res.pushed} cloud/Telegram items + session to Supabase!`);
+                          } catch (err) {
+                            setCloudNotice(err instanceof Error ? err.message : 'Supabase push failed');
+                          }
+                        }}
+                      >
+                        Push to Cloud
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={async () => {
+                          try {
+                            const res = await window.bingeflix!.supabasePull(
+                              form.supabaseUrl || '',
+                              form.supabaseAnonKey || '',
+                              form.supabaseSyncId || ''
+                            );
+                            setCloudNotice(`Pulled ${res.imported} items from Supabase! Refreshing...`);
+                            onRescan();
+                          } catch (err) {
+                            setCloudNotice(err instanceof Error ? err.message : 'Supabase pull failed');
+                          }
+                        }}
+                      >
+                        Pull from Cloud
+                      </button>
+                    </div>
+                    {cloudNotice && (
+                      <div style={{ marginTop: 8, fontSize: 12, color: '#46d369' }}>{cloudNotice}</div>
+                    )}
+                  </div>
 
                   <div className="form-group">
                     <label className="form-label">AniList Access Token (auto-scrobble anime at 85%)</label>

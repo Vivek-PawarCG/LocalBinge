@@ -184,29 +184,32 @@ export async function fetchMobileMetadata(
   }
 }
 
-export async function fetchFromLanServer(lanUrl: string): Promise<MobileMediaItem[]> {
+export async function fetchFromLanServer(lanUrl: string): Promise<Array<Omit<MobileMediaItem, 'id' | 'position' | 'in_my_list'> & { position?: number }>> {
   const base = lanUrl.trim().replace(/\/+$/, '');
   if (!base) return [];
   const res = await fetch(`${base}/api/library?profileId=1`);
   if (!res.ok) throw new Error(`LAN server returned ${res.status}`);
   const data = (await res.json()) as {
+    series?: Array<Record<string, unknown>>;
     movies?: Array<Record<string, unknown>>;
     streams?: Array<Record<string, unknown>>;
   };
-  const items: MobileMediaItem[] = [];
-  for (const m of [...(data.movies || []), ...(data.streams || [])]) {
-    const id = Number(m.id);
-    const streamUrl = m.stream_url
+  const items: Array<Omit<MobileMediaItem, 'id' | 'position' | 'in_my_list'> & { position?: number }> = [];
+
+  const toStreamUrl = (m: Record<string, unknown>, id: number) =>
+    m.stream_url
       ? String(m.stream_url).startsWith('tg://')
         ? `${base}/tg-stream/${encodeURIComponent(String(m.stream_url).slice(5).split('/')[0])}/${String(m.stream_url).split('/').pop()}`
         : String(m.stream_url)
       : `${base}/stream/${id}`;
+
+  for (const m of [...(data.movies || []), ...(data.streams || [])]) {
+    const id = Number(m.id);
     items.push({
-      id,
       title: String(m.title || 'Untitled'),
       media_type: (m.media_type as MobileMediaItem['media_type']) || 'movie',
       category: (m.category as MobileMediaItem['category']) || 'movie',
-      stream_url: streamUrl,
+      stream_url: toStreamUrl(m, id),
       poster_url: (m.poster_url as string) || null,
       backdrop_url: (m.backdrop_url as string) || null,
       overview: (m.overview as string) || null,
@@ -214,8 +217,38 @@ export async function fetchFromLanServer(lanUrl: string): Promise<MobileMediaIte
       year: (m.year as number) || null,
       duration: Number(m.duration || 0),
       position: Number(m.position || 0),
-      in_my_list: 0,
     });
   }
+
+  for (const s of data.series || []) {
+    const sid = Number(s.id);
+    try {
+      const sRes = await fetch(`${base}/api/series/${sid}?profileId=1`);
+      if (!sRes.ok) continue;
+      const sData = (await sRes.json()) as { episodes?: Array<Record<string, unknown>> };
+      for (const ep of sData.episodes || []) {
+        const epId = Number(ep.id);
+        items.push({
+          title: String(ep.title || `${s.title} S${ep.season_number || 1}E${ep.episode_number || 1}`),
+          media_type: 'episode',
+          category: (s.category as MobileMediaItem['category']) === 'anime' ? 'anime' : 'series',
+          stream_url: toStreamUrl(ep, epId),
+          poster_url: (s.poster_url as string) || (ep.poster_url as string) || null,
+          backdrop_url: (s.backdrop_url as string) || (s.poster_url as string) || null,
+          overview: (s.overview as string) || null,
+          genres: (s.genres as string) || null,
+          year: (s.year as number) || null,
+          duration: Number(ep.duration || 0),
+          position: Number(ep.position || 0),
+          series_title: String(s.title || 'Series'),
+          season_number: ep.season_number ? Number(ep.season_number) : 1,
+          episode_number: ep.episode_number ? Number(ep.episode_number) : 1,
+        });
+      }
+    } catch {
+      // skip unreachable series
+    }
+  }
+
   return items;
 }

@@ -78,4 +78,8 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.on('download-progress', listener);
     return () => ipcRenderer.removeListener('download-progress', listener);
   },
+  supabasePush: (url: string, anonKey: string, syncId: string, profileId?: number) =>
+    ipcRenderer.invoke('supabase-push', url, anonKey, syncId, profileId),
+  supabasePull: (url: string, anonKey: string, syncId: string) =>
+    ipcRenderer.invoke('supabase-pull', url, anonKey, syncId),
 });
