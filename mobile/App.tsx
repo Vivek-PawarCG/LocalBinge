@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   Dimensions,
+  Easing,
   FlatList,
   Image,
   Modal,
@@ -79,6 +81,52 @@ function MainApp() {
   const [lanUrl, setLanUrl] = useState('');
   const [syncingLan, setSyncingLan] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Animated Intro Splash state
+  const [showSplash, setShowSplash] = useState(true);
+  const splashOpacity = useRef(new Animated.Value(1)).current;
+  const splashLogoScale = useRef(new Animated.Value(0.68)).current;
+  const splashWordOpacity = useRef(new Animated.Value(0)).current;
+  const splashWordY = useRef(new Animated.Value(16)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.spring(splashLogoScale, {
+        toValue: 1,
+        friction: 6,
+        tension: 75,
+        useNativeDriver: true,
+      }),
+      Animated.sequence([
+        Animated.delay(220),
+        Animated.parallel([
+          Animated.timing(splashWordOpacity, {
+            toValue: 1,
+            duration: 380,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(splashWordY, {
+            toValue: 0,
+            duration: 380,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]),
+      ]),
+    ]).start();
+
+    const timer = setTimeout(() => {
+      Animated.timing(splashOpacity, {
+        toValue: 0,
+        duration: 320,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }).start(() => setShowSplash(false));
+    }, 1250);
+
+    return () => clearTimeout(timer);
+  }, [splashLogoScale, splashOpacity, splashWordOpacity, splashWordY]);
 
   const reloadLibrary = useCallback(async () => {
     const items = await getAllMobileMedia();
@@ -364,9 +412,7 @@ function MainApp() {
           {/* Top Bar */}
           <View style={styles.topBar}>
             <View style={styles.brandLeft}>
-              <View style={styles.logoBadge}>
-                <Text style={styles.logoLetter}>L</Text>
-              </View>
+              <Image source={require('./assets/icon.png')} style={styles.logoBadge} />
               <Text style={styles.topTitle}>Home</Text>
             </View>
             <View style={styles.topActions}>
@@ -702,9 +748,7 @@ function MainApp() {
       {tab === 'mylocalbinge' && (
         <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 120, gap: 20 }}>
           <View style={styles.profileHeader}>
-            <View style={styles.profileAvatar}>
-              <Text style={styles.profileLetter}>L</Text>
-            </View>
+            <Image source={require('./assets/icon.png')} style={styles.profileAvatar} />
             <View style={{ flex: 1 }}>
               <Text style={styles.profileName}>My LocalBinge</Text>
               <Text style={styles.profileSub}>
@@ -935,6 +979,57 @@ function MainApp() {
             await reloadLibrary();
           }}
         />
+      )}
+
+      {/* Animated Netflix-style Launch Splash */}
+      {showSplash && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor: '#0a0a0a',
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: splashOpacity,
+              zIndex: 999,
+            },
+          ]}
+        >
+          <View
+            style={{
+              position: 'absolute',
+              width: 280,
+              height: 280,
+              borderRadius: 140,
+              backgroundColor: 'rgba(229, 9, 20, 0.16)',
+            }}
+          />
+          <Animated.Image
+            source={require('./assets/icon.png')}
+            style={{
+              width: 96,
+              height: 96,
+              borderRadius: 22,
+              transform: [{ scale: splashLogoScale }],
+            }}
+          />
+          <Animated.View
+            style={{
+              marginTop: 18,
+              opacity: splashWordOpacity,
+              transform: [{ translateY: splashWordY }],
+              flexDirection: 'row',
+            }}
+          >
+            <Text style={{ color: '#ffffff', fontSize: 34, fontWeight: '900', letterSpacing: -0.5 }}>
+              Local
+            </Text>
+            <Text style={{ color: '#E50914', fontSize: 34, fontWeight: '900', letterSpacing: -0.5 }}>
+              Binge
+            </Text>
+          </Animated.View>
+        </Animated.View>
       )}
     </SafeAreaView>
   );

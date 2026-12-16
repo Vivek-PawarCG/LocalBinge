@@ -26,10 +26,13 @@
     "directories": {
       "output": "release"
     },
+    "asar": true,
+    "compression": "maximum",
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "assets/**/*"
+      "assets/**/*",
+      "!assets/github-social-preview.png"
     ],
     "extraResources": [
       {
