@@ -118,10 +118,18 @@ jobs:
         working-directory: mobile
         run: npx expo prebuild --platform android --no-install
 
+      - uses: gradle/actions/setup-gradle@v4
+
       - name: Build Android Release APK
         working-directory: mobile/android
         run: |
           chmod +x gradlew
+          DIST_URL=$(grep '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | cut -d= -f2- | sed 's/\\:/:/g')
+          GRADLE_VER=$(echo "$DIST_URL" | sed -n 's/.*gradle-\([0-9.]*\)-.*\.zip/\1/p')
+          GH_URL="https://github.com/gradle/gradle-distributions/releases/download/v${GRADLE_VER}/gradle-${GRADLE_VER}-bin.zip"
+          if curl -fsSL --retry 3 -A "Mozilla/5.0" "$DIST_URL" -o /tmp/gradle-bin.zip || curl -fsSL --retry 3 -A "Mozilla/5.0" "$GH_URL" -o /tmp/gradle-bin.zip; then
+            sed -i 's|^distributionUrl=.*|distributionUrl=file:///tmp/gradle-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+          fi
           ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --console=plain
           cp app/build/outputs/apk/release/app-release.apk ../../LocalBinge-Android.apk
 
