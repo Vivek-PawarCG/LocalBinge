@@ -44,6 +44,12 @@ import { DetailModal } from './src/components/DetailModal';
 import { PlayerModal } from './src/components/PlayerModal';
 import type { MobileTgDialog, MobileTgStatus } from './src/telegram';
 import { groupMobileLibrary, MobileProfile, verifyProfilePin } from './src/utils';
+import {
+  cancelMobileDownload,
+  pauseMobileDownload,
+  resumeMobileDownload,
+  useActiveDownloads,
+} from './src/downloadManager';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -68,6 +74,7 @@ function formatMb(bytes: number): string {
 function MainApp() {
   const [ready, setReady] = useState(false);
   const [library, setLibrary] = useState<MobileMediaItem[]>([]);
+  const activeDownloads = useActiveDownloads();
   const [tab, setTab] = useState<MobileTab>('home');
   const [homePill, setHomePill] = useState<HomePill>('all');
   const [collectionsMode, setCollectionsMode] = useState<'all' | 'collections'>('collections');
@@ -538,6 +545,22 @@ function MainApp() {
                 <TouchableOpacity
                   key={p.id}
                   style={{ alignItems: 'center', gap: 8 }}
+                  onLongPress={() => {
+                    if (profiles.length <= 1) return;
+                    Alert.alert('Delete Profile', `Delete "${p.name}"?`, [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Delete',
+                        style: 'destructive',
+                        onPress: async () => {
+                          await clearAllMobileMedia(p.id);
+                          const next = profiles.filter((x) => x.id !== p.id);
+                          setProfiles(next);
+                          await setSetting('profiles_json', JSON.stringify(next));
+                        },
+                      },
+                    ]);
+                  }}
                   onPress={() => {
                     if (p.pin) {
                       setPinPromptProfile(p);
@@ -1147,13 +1170,44 @@ function MainApp() {
             </TouchableOpacity>
           </View>
 
-          {/* Offline Downloads */}
+          {/* Offline Downloads (Active + Completed) */}
           <View style={styles.panelCard}>
             <View style={styles.panelHeader}>
               <Ionicons name="download" size={20} color="#22c55e" />
-              <Text style={styles.panelTitle}>Offline Downloads ({downloadedItems.length})</Text>
+              <Text style={styles.panelTitle}>
+                Offline Downloads ({downloadedItems.length}{activeDownloads.length > 0 ? ` • ${activeDownloads.length} active` : ''})
+              </Text>
             </View>
-            {downloadedItems.length === 0 ? (
+            {activeDownloads.map((dl) => (
+              <View key={dl.id} style={[styles.listItemRow, { flexDirection: 'column', alignItems: 'stretch', gap: 6 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <ActivityIndicator size="small" color={dl.status === 'paused' ? '#888' : '#38bdf8'} />
+                  <Text style={styles.listItemText} numberOfLines={1}>
+                    {dl.title}
+                  </Text>
+                  <Text style={{ color: '#38bdf8', fontSize: 12, fontWeight: '700' }}>
+                    {dl.status === 'paused' ? `Paused ${dl.pct}%` : `${dl.pct}%`}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => (dl.status === 'paused' ? resumeMobileDownload(dl.id) : pauseMobileDownload(dl.id))}
+                  >
+                    <Ionicons name={dl.status === 'paused' ? 'play' : 'pause'} size={18} color="#fff" />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => cancelMobileDownload(dl.id)}>
+                    <Ionicons name="close-circle-outline" size={18} color="#f87171" />
+                  </TouchableOpacity>
+                </View>
+                <View style={{ height: 3, backgroundColor: '#262626', borderRadius: 2, overflow: 'hidden' }}>
+                  <View style={{ height: 3, width: `${dl.pct}%`, backgroundColor: '#38bdf8' }} />
+                </View>
+                {dl.totalBytes > 0 ? (
+                  <Text style={{ color: '#888', fontSize: 11 }}>
+                    {formatMb(dl.downloadedBytes)} / {formatMb(dl.totalBytes)}
+                  </Text>
+                ) : null}
+              </View>
+            ))}
+            {downloadedItems.length === 0 && activeDownloads.length === 0 ? (
               <Text style={styles.panelDesc}>
                 Tap Download inside any movie or episode to save it for offline playback.
               </Text>

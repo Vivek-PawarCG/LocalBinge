@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -8,11 +8,17 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import * as FileSystem from 'expo-file-system/legacy';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileGroupedItem, MobileMediaItem } from '../types';
 import { detectMobileQuality } from '../utils';
+import {
+  cancelMobileDownload,
+  pauseMobileDownload,
+  resumeMobileDownload,
+  startMobileDownload,
+  useActiveDownloads,
+} from '../downloadManager';
 
 interface DetailModalProps {
   group: MobileGroupedItem;
@@ -35,8 +41,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onDelete,
   onSelectSuggestion,
 }) => {
-  const [downloadPctById, setDownloadPctById] = useState<Record<number, number>>({});
-  const [downloadErr, setDownloadErr] = useState<string | null>(null);
+  const activeDownloads = useActiveDownloads();
   const [selectedVersionId, setSelectedVersionId] = useState<number>(group.primaryItem.id);
 
   const seasons = useMemo(() => {
@@ -50,6 +55,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const [selectedSeason, setSelectedSeason] = useState<number>(seasons[0] || 1);
 
+  useEffect(() => {
+    setSelectedSeason(seasons[0] || 1);
+    setSelectedVersionId(group.primaryItem.id);
+  }, [group.key, group.primaryItem.id, seasons]);
+
   const activeMovieItem = useMemo(() => {
     if (group.isSeries) return group.primaryItem;
     return group.versions.find((v) => v.id === selectedVersionId) || group.primaryItem;
@@ -62,52 +72,17 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const bg = group.backdrop_url || group.poster_url;
   const isPrimaryOffline = Boolean(activeMovieItem.offline_uri);
-  const primaryPct = downloadPctById[activeMovieItem.id];
+  const primaryActiveDl = activeDownloads.find((d) => d.id === activeMovieItem.id);
 
-  const handleDownloadItem = async (target: MobileMediaItem) => {
-    const isTg = target.stream_url?.startsWith('tg://');
-    if (!target.stream_url || (!isTg && !/^https?:\/\//i.test(target.stream_url))) {
-      setDownloadErr('Only Telegram, HTTP/LAN, TeraBox, or Drive links can be downloaded.');
+  const handleDownloadItem = (target: MobileMediaItem) => {
+    const existing = activeDownloads.find((d) => d.id === target.id);
+    if (existing) {
+      if (existing.status === 'paused') resumeMobileDownload(target.id);
+      else if (existing.status === 'downloading') pauseMobileDownload(target.id);
+      else cancelMobileDownload(target.id);
       return;
     }
-    setDownloadErr(null);
-    setDownloadPctById((prev) => ({ ...prev, [target.id]: 0 }));
-    try {
-      const safeName = target.title.replace(/[^a-z0-9._-]+/gi, '_');
-      const dest = `${FileSystem.documentDirectory}${safeName}_${target.id}.mp4`;
-      if (isTg) {
-        const { downloadMobileTelegramVideo } = await import('../telegram');
-        const localUri = await downloadMobileTelegramVideo(target.stream_url, dest, (pct) =>
-          setDownloadPctById((prev) => ({ ...prev, [target.id]: pct }))
-        );
-        setDownloadPctById((prev) => ({ ...prev, [target.id]: 100 }));
-        onDownloaded(target.id, localUri);
-        return;
-      }
-      const resumable = FileSystem.createDownloadResumable(
-        target.stream_url,
-        dest,
-        {},
-        (prog) => {
-          if (prog.totalBytesExpectedToWrite > 0) {
-            const pct = Math.round((prog.totalBytesWritten / prog.totalBytesExpectedToWrite) * 100);
-            setDownloadPctById((prev) => ({ ...prev, [target.id]: pct }));
-          }
-        }
-      );
-      const res = await resumable.downloadAsync();
-      if (res?.uri) {
-        setDownloadPctById((prev) => ({ ...prev, [target.id]: 100 }));
-        onDownloaded(target.id, res.uri);
-      }
-    } catch (err) {
-      setDownloadPctById((prev) => {
-        const copy = { ...prev };
-        delete copy[target.id];
-        return copy;
-      });
-      setDownloadErr(err instanceof Error ? err.message : 'Download failed');
-    }
+    startMobileDownload(target, onDownloaded);
   };
 
   const playLabel = group.isSeries
@@ -189,21 +164,38 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             {!group.isSeries && (
               <TouchableOpacity
                 style={styles.actionBtn}
-                disabled={isPrimaryOffline || (primaryPct !== undefined && primaryPct < 100)}
+                disabled={isPrimaryOffline}
                 onPress={() => handleDownloadItem(activeMovieItem)}
               >
                 <Ionicons
-                  name={isPrimaryOffline || primaryPct === 100 ? 'checkmark-circle' : 'download-outline'}
+                  name={
+                    isPrimaryOffline
+                      ? 'checkmark-circle'
+                      : primaryActiveDl?.status === 'paused'
+                      ? 'play-circle-outline'
+                      : primaryActiveDl
+                      ? 'pause-circle-outline'
+                      : 'download-outline'
+                  }
                   size={22}
-                  color={isPrimaryOffline || primaryPct === 100 ? '#46d369' : '#fff'}
+                  color={isPrimaryOffline ? '#46d369' : primaryActiveDl ? '#38bdf8' : '#fff'}
                 />
                 <Text style={styles.actionLabel}>
-                  {isPrimaryOffline || primaryPct === 100
+                  {isPrimaryOffline
                     ? 'Saved'
-                    : primaryPct !== undefined
-                    ? `${primaryPct}%`
+                    : primaryActiveDl?.status === 'paused'
+                    ? `Paused ${primaryActiveDl.pct}%`
+                    : primaryActiveDl
+                    ? `${primaryActiveDl.pct}%`
                     : 'Download'}
                 </Text>
+              </TouchableOpacity>
+            )}
+
+            {!group.isSeries && primaryActiveDl && (
+              <TouchableOpacity style={styles.actionBtn} onPress={() => cancelMobileDownload(activeMovieItem.id)}>
+                <Ionicons name="close-circle-outline" size={22} color="#f87171" />
+                <Text style={[styles.actionLabel, { color: '#f87171' }]}>Stop</Text>
               </TouchableOpacity>
             )}
 
@@ -215,7 +207,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             )}
           </View>
 
-          {downloadErr && <Text style={styles.errText}>{downloadErr}</Text>}
+          {primaryActiveDl?.error && <Text style={styles.errText}>{primaryActiveDl.error}</Text>}
 
           {group.overview ? <Text style={styles.overview}>{group.overview}</Text> : null}
 
@@ -238,7 +230,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
               <View style={{ gap: 10 }}>
                 {seasonEpisodes.map((ep) => {
-                  const epPct = downloadPctById[ep.id];
+                  const epDl = activeDownloads.find((d) => d.id === ep.id);
                   const epOffline = Boolean(ep.offline_uri);
                   return (
                     <TouchableOpacity
@@ -258,21 +250,35 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           {ep.title}
                         </Text>
                         <Text style={styles.epMeta}>
-                          {epOffline ? 'Downloaded Offline' : ep.position > 5 ? 'In Progress' : 'Tap to play'}
+                          {epOffline
+                            ? 'Downloaded Offline'
+                            : epDl
+                            ? `${epDl.status === 'paused' ? 'Paused' : 'Downloading'} ${epDl.pct}%`
+                            : ep.position > 5
+                            ? 'In Progress'
+                            : 'Tap to play'}
                         </Text>
                       </View>
                       <TouchableOpacity
                         style={{ padding: 8 }}
-                        disabled={epOffline || (epPct !== undefined && epPct < 100)}
+                        disabled={epOffline}
                         onPress={() => handleDownloadItem(ep)}
                       >
                         <Ionicons
-                          name={epOffline || epPct === 100 ? 'checkmark-circle' : 'download-outline'}
+                          name={
+                            epOffline
+                              ? 'checkmark-circle'
+                              : epDl?.status === 'paused'
+                              ? 'play-circle-outline'
+                              : epDl
+                              ? 'pause-circle-outline'
+                              : 'download-outline'
+                          }
                           size={20}
-                          color={epOffline || epPct === 100 ? '#46d369' : '#d4d4d4'}
+                          color={epOffline ? '#46d369' : epDl ? '#38bdf8' : '#d4d4d4'}
                         />
-                        {epPct !== undefined && epPct < 100 ? (
-                          <Text style={{ color: '#38bdf8', fontSize: 10, textAlign: 'center' }}>{epPct}%</Text>
+                        {epDl ? (
+                          <Text style={{ color: '#38bdf8', fontSize: 10, textAlign: 'center' }}>{epDl.pct}%</Text>
                         ) : null}
                       </TouchableOpacity>
                     </TouchableOpacity>

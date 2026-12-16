@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite';
+import * as FileSystem from 'expo-file-system/legacy';
 import { MobileMediaItem } from './types';
 
 let db: SQLite.SQLiteDatabase | null = null;
@@ -171,17 +172,41 @@ export async function saveMobileOfflineUri(id: number, localUri: string): Promis
   await getDb().runAsync('UPDATE media_items SET offline_uri = ? WHERE id = ?', [localUri, id]);
 }
 
+async function deleteLocalFileIfOwned(uri?: string | null) {
+  if (!uri || !FileSystem.documentDirectory) return;
+  if (!uri.startsWith(FileSystem.documentDirectory)) return;
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // ignore cleanup error
+  }
+}
+
 export async function deleteMobileMediaIds(ids: number[]): Promise<void> {
   if (ids.length === 0) return;
   const placeholders = ids.map(() => '?').join(',');
+  const rows = await getDb().getAllAsync<{ offline_uri: string | null }>(
+    `SELECT offline_uri FROM media_items WHERE id IN (${placeholders})`,
+    ids
+  );
+  for (const r of rows) {
+    await deleteLocalFileIfOwned(r.offline_uri);
+  }
   await getDb().runAsync(`DELETE FROM media_items WHERE id IN (${placeholders})`, ids);
 }
 
 export async function deleteMobileMedia(id: number): Promise<void> {
-  await getDb().runAsync('DELETE FROM media_items WHERE id = ?', [id]);
+  await deleteMobileMediaIds([id]);
 }
 
 export async function clearAllMobileMedia(profileId = '1'): Promise<void> {
+  const rows = await getDb().getAllAsync<{ offline_uri: string | null }>(
+    'SELECT offline_uri FROM media_items WHERE profile_id = ?',
+    [profileId]
+  );
+  for (const r of rows) {
+    await deleteLocalFileIfOwned(r.offline_uri);
+  }
   await getDb().runAsync('DELETE FROM media_items WHERE profile_id = ?', [profileId]);
 }
 

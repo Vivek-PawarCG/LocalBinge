@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileMediaItem } from '../types';
 
@@ -40,16 +41,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
     return () => {
       statusSub.remove();
       clearInterval(sub);
+      ScreenOrientation.unlockAsync().catch(() => {});
     };
   }, [player]);
 
   const handleClose = () => {
+    let finalPos = pos;
+    let finalDur = dur;
     try {
+      if (Number.isFinite(player.currentTime)) finalPos = player.currentTime;
+      if (Number.isFinite(player.duration) && player.duration > 0) finalDur = player.duration;
       player.pause();
     } catch {
       // Ignore
     }
-    onClose(pos, dur);
+    ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
+      .then(() => ScreenOrientation.unlockAsync())
+      .catch(() => {});
+    onClose(finalPos, finalDur);
   };
 
   return (
@@ -72,6 +81,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
           player={player}
           allowsPictureInPicture
           nativeControls
+          onFullscreenEnter={() => {
+            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+          }}
+          onFullscreenExit={() => {
+            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
+              .then(() => ScreenOrientation.unlockAsync())
+              .catch(() => {});
+          }}
         />
         {playerErr ? (
           <View style={{ padding: 14, backgroundColor: '#7f1d1d' }}>
@@ -86,24 +103,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   topBar: {
-    paddingTop: 42,
-    paddingHorizontal: 16,
-    paddingBottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(0,0,0,0.85)',
+    paddingTop: 44,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    backgroundColor: 'rgba(0,0,0,0.8)',
   },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, marginRight: 12 },
-  title: { color: '#fff', fontSize: 16, fontWeight: '700', flex: 1 },
-  stopBtn: {
-    backgroundColor: 'rgba(229,9,20,0.25)',
-    borderColor: '#e50914',
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  stopText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  title: { color: '#fff', fontSize: 16, fontWeight: '600', flex: 1 },
+  stopBtn: { backgroundColor: '#e50914', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 6 },
+  stopText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   video: { flex: 1, width: '100%' },
 });
