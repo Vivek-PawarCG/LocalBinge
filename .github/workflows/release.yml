@@ -130,7 +130,16 @@ jobs:
           if curl -fsSL --retry 3 -A "Mozilla/5.0" "$DIST_URL" -o /tmp/gradle-bin.zip || curl -fsSL --retry 3 -A "Mozilla/5.0" "$GH_URL" -o /tmp/gradle-bin.zip; then
             sed -i 's|^distributionUrl=.*|distributionUrl=file:///tmp/gradle-bin.zip|' gradle/wrapper/gradle-wrapper.properties
           fi
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --console=plain
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --console=plain; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Gradle attempt $attempt failed, retrying in 15s..."
+            sleep 15
+          done
           cp app/build/outputs/apk/release/app-release.apk ../../LocalBinge-Android.apk
 
       - name: Upload Android APK to Release
