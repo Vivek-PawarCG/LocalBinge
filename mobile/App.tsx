@@ -20,6 +20,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import * as FileSystem from 'expo-file-system/legacy';
 import { HomePill, MobileMediaItem, MobileTab } from './src/types';
 import {
   clearAllMobileMedia,
@@ -40,6 +41,17 @@ import {
 } from './src/resolvers';
 import { DetailModal } from './src/components/DetailModal';
 import { PlayerModal } from './src/components/PlayerModal';
+import {
+  downloadMobileTelegramVideo,
+  getMobileJoinedChannels,
+  getMobileTelegramStatus,
+  logoutMobileTelegram,
+  MobileTgDialog,
+  MobileTgStatus,
+  scanMobileTelegramChannel,
+  sendMobileTelegramCode,
+  verifyMobileTelegramCode,
+} from './src/telegram';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -92,12 +104,23 @@ function MainApp() {
   const [showProfilePicker, setShowProfilePicker] = useState(true);
   const [newProfileName, setNewProfileName] = useState('');
 
-  // Settings & Telegram state
+  // Settings & Standalone Telegram state
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [defaultQuality, setDefaultQuality] = useState<'Auto' | '1080p' | '720p' | '480p'>('Auto');
+  const [tgStatus, setTgStatus] = useState<MobileTgStatus>({ connected: false, hasCredentials: false });
+  const [tgApiId, setTgApiId] = useState('');
+  const [tgApiHash, setTgApiHash] = useState('');
+  const [tgPhone, setTgPhone] = useState('');
+  const [tgCode, setTgCode] = useState('');
+  const [tgPassword, setTgPassword] = useState('');
+  const [tgAuthStep, setTgAuthStep] = useState<'creds' | 'code' | '2fa'>('creds');
+  const [tgBusy, setTgBusy] = useState(false);
   const [tgChannelInput, setTgChannelInput] = useState('');
-  const [tgChannels, setTgChannels] = useState<string[]>([]);
+  const [tgScanStatus, setTgScanStatus] = useState('');
+  const [tgDialogs, setTgDialogs] = useState<MobileTgDialog[]>([]);
+  const [tgBufferingTitle, setTgBufferingTitle] = useState<string | null>(null);
+  const [tgBufferingPct, setTgBufferingPct] = useState(0);
 
   // Animated Intro Splash state
   const [showSplash, setShowSplash] = useState(true);
@@ -154,12 +177,14 @@ function MainApp() {
     (async () => {
       try {
         await initMobileDb();
-        const [items, savedLan] = await Promise.all([
+        const [items, savedLan, tgs] = await Promise.all([
           getAllMobileMedia(),
           getSetting('lan_url'),
+          getMobileTelegramStatus(),
         ]);
         setLibrary(items);
         if (savedLan) setLanUrl(savedLan);
+        setTgStatus(tgs);
       } finally {
         setReady(true);
       }
@@ -254,6 +279,32 @@ function MainApp() {
       }
     },
     [detailItem, reloadLibrary]
+  );
+
+  const handlePlayItem = useCallback(
+    async (item: MobileMediaItem) => {
+      if (item.offline_uri || !item.stream_url?.startsWith('tg://')) {
+        setPlayingItem(item);
+        return;
+      }
+      setTgBufferingTitle(item.title);
+      setTgBufferingPct(0);
+      try {
+        const safeName = item.title.replace(/[^a-z0-9._-]+/gi, '_');
+        const dest = `${FileSystem.documentDirectory}${safeName}_${item.id}.mp4`;
+        const localUri = await downloadMobileTelegramVideo(item.stream_url, dest, (pct) =>
+          setTgBufferingPct(pct)
+        );
+        await saveMobileOfflineUri(item.id, localUri);
+        await reloadLibrary();
+        setTgBufferingTitle(null);
+        setPlayingItem({ ...item, offline_uri: localUri });
+      } catch (e: unknown) {
+        setTgBufferingTitle(null);
+        Alert.alert('Telegram Playback Failed', e instanceof Error ? e.message : 'Could not fetch video.');
+      }
+    },
+    [reloadLibrary]
   );
 
   const handleDeleteItem = useCallback(
@@ -548,9 +599,9 @@ function MainApp() {
                   <Ionicons name="add" size={18} color="#000" />
                   <Text style={styles.emptyPrimaryText}>Add Stream / TeraBox</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.emptySecondaryBtn} onPress={() => setTab('mylocalbinge')}>
-                  <Ionicons name="wifi" size={17} color="#fff" />
-                  <Text style={styles.emptySecondaryText}>Connect PC LAN</Text>
+                <TouchableOpacity style={styles.emptySecondaryBtn} onPress={() => setShowTelegramModal(true)}>
+                  <Ionicons name="paper-plane" size={17} color="#fff" />
+                  <Text style={styles.emptySecondaryText}>Connect Telegram</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -994,7 +1045,7 @@ function MainApp() {
           onClose={() => setDetailItem(null)}
           onPlay={(item) => {
             setDetailItem(null);
-            setPlayingItem(item);
+            handlePlayItem(item);
           }}
           onToggleMyList={handleToggleMyList}
           onDownloaded={async (id, localUri) => {
@@ -1007,70 +1058,239 @@ function MainApp() {
         />
       )}
 
-      {/* Telegram Connect Modal */}
+      {/* Standalone Telegram Connect & Channel Scanner Modal */}
       <Modal visible={showTelegramModal} animationType="slide" transparent onRequestClose={() => setShowTelegramModal(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <ScrollView style={{ maxHeight: '85%' }} contentContainerStyle={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Telegram Channels</Text>
               <TouchableOpacity onPress={() => setShowTelegramModal(false)}>
                 <Ionicons name="close" size={24} color="#fff" />
               </TouchableOpacity>
             </View>
-            <Text style={styles.panelDesc}>
-              Connect your PC LocalBinge LAN Server to browse &amp; stream all your Desktop Telegram channels directly on Android, or save channel handles below.
-            </Text>
-            <Text style={styles.inputLabel}>PC LAN Server URL (bridges Telegram streams)</Text>
-            <TextInput
-              style={styles.panelInput}
-              placeholder="http://192.168.1.10:48721"
-              placeholderTextColor="#666"
-              value={lanUrl}
-              onChangeText={setLanUrl}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <TouchableOpacity style={styles.panelPrimaryBtn} onPress={handleSyncLan} disabled={syncingLan}>
-              {syncingLan ? (
-                <ActivityIndicator color="#fff" size="small" />
-              ) : (
-                <Text style={styles.panelPrimaryText}>Sync Telegram &amp; Library via LAN</Text>
-              )}
-            </TouchableOpacity>
-            <Text style={[styles.inputLabel, { marginTop: 6 }]}>Save Channel (@username or t.me link)</Text>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <TextInput
-                style={[styles.panelInput, { flex: 1 }]}
-                placeholder="@channelname"
-                placeholderTextColor="#666"
-                value={tgChannelInput}
-                onChangeText={setTgChannelInput}
-                autoCapitalize="none"
-              />
-              <TouchableOpacity
-                style={[styles.addBtnSmall, { paddingHorizontal: 16 }]}
-                onPress={() => {
-                  const ch = tgChannelInput.trim();
-                  if (!ch) return;
-                  if (!tgChannels.includes(ch)) setTgChannels([...tgChannels, ch]);
-                  setTgChannelInput('');
-                }}
-              >
-                <Text style={styles.addBtnSmallText}>Save</Text>
-              </TouchableOpacity>
-            </View>
-            {tgChannels.map((ch) => (
-              <View key={ch} style={styles.listItemRow}>
-                <Ionicons name="paper-plane" size={16} color="#38bdf8" />
-                <Text style={styles.listItemText}>{ch}</Text>
-                <TouchableOpacity onPress={() => setTgChannels(tgChannels.filter((c) => c !== ch))}>
-                  <Ionicons name="trash-outline" size={16} color="#888" />
-                </TouchableOpacity>
+
+            {!tgStatus.connected ? (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.panelDesc}>
+                  Sign in directly on your phone (no PC needed). Get your API ID &amp; Hash from my.telegram.org.
+                </Text>
+                {tgAuthStep === 'creds' && (
+                  <>
+                    <TextInput
+                      style={styles.panelInput}
+                      placeholder="API ID (e.g. 12345678)"
+                      placeholderTextColor="#666"
+                      keyboardType="numeric"
+                      value={tgApiId}
+                      onChangeText={setTgApiId}
+                    />
+                    <TextInput
+                      style={styles.panelInput}
+                      placeholder="API Hash"
+                      placeholderTextColor="#666"
+                      value={tgApiHash}
+                      onChangeText={setTgApiHash}
+                      autoCapitalize="none"
+                    />
+                    <TextInput
+                      style={styles.panelInput}
+                      placeholder="Phone (+919876543210)"
+                      placeholderTextColor="#666"
+                      keyboardType="phone-pad"
+                      value={tgPhone}
+                      onChangeText={setTgPhone}
+                    />
+                    <TouchableOpacity
+                      style={styles.panelPrimaryBtn}
+                      disabled={tgBusy}
+                      onPress={async () => {
+                        const idNum = parseInt(tgApiId.trim(), 10);
+                        if (!idNum || !tgApiHash.trim() || !tgPhone.trim()) {
+                          Alert.alert('Missing Fields', 'Enter API ID, API Hash, and Phone Number.');
+                          return;
+                        }
+                        setTgBusy(true);
+                        try {
+                          await sendMobileTelegramCode(idNum, tgApiHash, tgPhone);
+                          setTgAuthStep('code');
+                        } catch (e: unknown) {
+                          Alert.alert('Telegram Error', e instanceof Error ? e.message : 'Failed to send code.');
+                        } finally {
+                          setTgBusy(false);
+                        }
+                      }}
+                    >
+                      {tgBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.panelPrimaryText}>Send Login Code</Text>}
+                    </TouchableOpacity>
+                  </>
+                )}
+
+                {(tgAuthStep === 'code' || tgAuthStep === '2fa') && (
+                  <>
+                    <TextInput
+                      style={styles.panelInput}
+                      placeholder="OTP Code from Telegram"
+                      placeholderTextColor="#666"
+                      keyboardType="numeric"
+                      value={tgCode}
+                      onChangeText={setTgCode}
+                    />
+                    {tgAuthStep === '2fa' && (
+                      <TextInput
+                        style={styles.panelInput}
+                        placeholder="2FA Cloud Password"
+                        placeholderTextColor="#666"
+                        secureTextEntry
+                        value={tgPassword}
+                        onChangeText={setTgPassword}
+                      />
+                    )}
+                    <TouchableOpacity
+                      style={styles.panelPrimaryBtn}
+                      disabled={tgBusy}
+                      onPress={async () => {
+                        setTgBusy(true);
+                        try {
+                          const st = await verifyMobileTelegramCode(tgCode, tgPassword);
+                          setTgStatus(st);
+                          setTgAuthStep('creds');
+                        } catch (e: unknown) {
+                          const msg = e instanceof Error ? e.message : String(e);
+                          if (msg === '2FA_REQUIRED') {
+                            setTgAuthStep('2fa');
+                          } else {
+                            Alert.alert('Verification Failed', msg);
+                          }
+                        } finally {
+                          setTgBusy(false);
+                        }
+                      }}
+                    >
+                      {tgBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.panelPrimaryText}>Verify &amp; Sign In</Text>}
+                    </TouchableOpacity>
+                  </>
+                )}
               </View>
-            ))}
-          </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={{ color: '#46d369', fontSize: 13, fontWeight: '700' }}>
+                    Signed in as {tgStatus.user || 'Telegram User'}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      await logoutMobileTelegram();
+                      setTgStatus({ connected: false, hasCredentials: false });
+                      setTgDialogs([]);
+                    }}
+                  >
+                    <Text style={{ color: '#f87171', fontSize: 13, fontWeight: '600' }}>Sign Out</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={styles.inputLabel}>Channel Link, @username, or &quot;me&quot;</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    style={[styles.panelInput, { flex: 1 }]}
+                    placeholder="@channelname or me"
+                    placeholderTextColor="#666"
+                    value={tgChannelInput}
+                    onChangeText={setTgChannelInput}
+                    autoCapitalize="none"
+                  />
+                  <TouchableOpacity
+                    style={[styles.addBtnSmall, { paddingHorizontal: 14 }]}
+                    disabled={tgBusy}
+                    onPress={async () => {
+                      if (!tgChannelInput.trim()) return;
+                      setTgBusy(true);
+                      setTgScanStatus('Starting scan...');
+                      try {
+                        const count = await scanMobileTelegramChannel(tgChannelInput.trim(), 'auto', setTgScanStatus);
+                        await reloadLibrary();
+                        setTgScanStatus(`Done! Imported ${count} videos.`);
+                      } catch (e: unknown) {
+                        setTgScanStatus('');
+                        Alert.alert('Scan Failed', e instanceof Error ? e.message : 'Could not scan channel.');
+                      } finally {
+                        setTgBusy(false);
+                      }
+                    }}
+                  >
+                    <Text style={styles.addBtnSmallText}>Scan</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
+                  disabled={tgBusy}
+                  onPress={async () => {
+                    setTgBusy(true);
+                    try {
+                      const list = await getMobileJoinedChannels();
+                      setTgDialogs(list);
+                    } catch (e: unknown) {
+                      Alert.alert('Error', e instanceof Error ? e.message : 'Could not load joined channels.');
+                    } finally {
+                      setTgBusy(false);
+                    }
+                  }}
+                >
+                  <Ionicons name="list" size={17} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Browse Joined Channels</Text>
+                </TouchableOpacity>
+
+                {tgScanStatus ? (
+                  <Text style={{ color: '#38bdf8', fontSize: 12, fontWeight: '600' }}>{tgScanStatus}</Text>
+                ) : null}
+
+                {tgDialogs.map((d) => (
+                  <View key={d.id} style={styles.listItemRow}>
+                    <Ionicons name="paper-plane" size={16} color="#38bdf8" />
+                    <Text style={styles.listItemText} numberOfLines={1}>
+                      {d.title}
+                    </Text>
+                    <TouchableOpacity
+                      disabled={tgBusy}
+                      onPress={async () => {
+                        setTgBusy(true);
+                        setTgScanStatus(`Scanning ${d.title}...`);
+                        try {
+                          const count = await scanMobileTelegramChannel(d.target, 'auto', setTgScanStatus);
+                          await reloadLibrary();
+                          setTgScanStatus(`Done! Imported ${count} videos from ${d.title}.`);
+                        } catch (e: unknown) {
+                          setTgScanStatus('');
+                          Alert.alert('Scan Failed', e instanceof Error ? e.message : 'Failed to scan.');
+                        } finally {
+                          setTgBusy(false);
+                        }
+                      }}
+                    >
+                      <Text style={{ color: '#46d369', fontWeight: '700', fontSize: 13 }}>+ Scan</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            )}
+          </ScrollView>
         </View>
       </Modal>
+
+      {/* Telegram Video Buffering Overlay */}
+      {tgBufferingTitle && (
+        <Modal visible transparent animationType="fade">
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.86)', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+            <ActivityIndicator size="large" color="#E50914" />
+            <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
+              Fetching from Telegram... {tgBufferingPct}%
+            </Text>
+            <Text style={{ color: '#9ca3af', fontSize: 13, marginTop: 6, textAlign: 'center' }} numberOfLines={1}>
+              {tgBufferingTitle}
+            </Text>
+          </View>
+        </Modal>
+      )}
 
       {/* Settings Modal */}
       <Modal visible={showSettingsModal} animationType="slide" transparent onRequestClose={() => setShowSettingsModal(false)}>

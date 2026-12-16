@@ -12,6 +12,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileMediaItem } from '../types';
+import { downloadMobileTelegramVideo } from '../telegram';
 
 interface DetailModalProps {
   media: MobileMediaItem;
@@ -41,8 +42,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const isOffline = Boolean(media.offline_uri);
 
   const handleDownload = async () => {
-    if (!media.stream_url || !/^https?:\/\//i.test(media.stream_url)) {
-      setDownloadErr('Only HTTP/LAN/TeraBox/Drive links can be downloaded.');
+    const isTg = media.stream_url?.startsWith('tg://');
+    if (!media.stream_url || (!isTg && !/^https?:\/\//i.test(media.stream_url))) {
+      setDownloadErr('Only Telegram, HTTP/LAN, TeraBox, or Drive links can be downloaded.');
       return;
     }
     setDownloadErr(null);
@@ -50,6 +52,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     try {
       const safeName = media.title.replace(/[^a-z0-9._-]+/gi, '_');
       const dest = `${FileSystem.documentDirectory}${safeName}_${media.id}.mp4`;
+      if (isTg) {
+        const localUri = await downloadMobileTelegramVideo(media.stream_url, dest, (pct) =>
+          setDownloadPct(pct)
+        );
+        setDownloadPct(100);
+        onDownloaded(media.id, localUri);
+        return;
+      }
       const resumable = FileSystem.createDownloadResumable(
         media.stream_url,
         dest,
