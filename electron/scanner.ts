@@ -438,9 +438,10 @@ async function generateThumbnail(
 
 export async function scanAllFolders(
   userDataDir: string,
-  onProgress?: (progress: ScanProgress) => void
+  onProgress?: (progress: ScanProgress) => void,
+  profileId = 1
 ): Promise<{ totalScanned: number }> {
-  const folders = getFolders();
+  const folders = getFolders(profileId);
   const thumbsDir = path.join(userDataDir, 'thumbnails');
 
   const folderFiles: Array<{ folderId: number; rootPath: string; category: FolderCategory; files: string[] }> = [];
@@ -478,7 +479,7 @@ export async function scanAllFolders(
       });
 
       const parsed = parseMediaPath(filePath, entry.rootPath, entry.category);
-      const existing = getMediaByFilePath(filePath);
+      const existing = getMediaByFilePath(filePath, profileId);
       const externalSubs = findExternalSubtitles(filePath);
 
       // Reuse probe info if already scanned, HD thumbnail exists, and subtitles were probed
@@ -500,6 +501,7 @@ export async function scanAllFolders(
             title: parsed.seriesTitle,
             cleanTitle: parsed.cleanSeriesTitle,
             category: parsed.category === 'anime' ? 'anime' : 'series',
+            profileId,
           });
           seriesId = series.id;
         }
@@ -514,6 +516,7 @@ export async function scanAllFolders(
         const mergedSubs = [...externalSubs, ...embeddedSubs];
 
         upsertMediaItem({
+          profile_id: profileId,
           series_id: seriesId,
           folder_id: entry.folderId,
           title: parsed.episodeTitle,
@@ -545,6 +548,7 @@ export async function scanAllFolders(
           title: parsed.seriesTitle,
           cleanTitle: parsed.cleanSeriesTitle,
           category: parsed.category === 'anime' ? 'anime' : 'series',
+          profileId,
         });
         seriesId = series.id;
       }
@@ -552,6 +556,7 @@ export async function scanAllFolders(
       const allSubs = [...externalSubs, ...probe.embeddedSubtitles];
 
       upsertMediaItem({
+        profile_id: profileId,
         series_id: seriesId,
         folder_id: entry.folderId,
         title: parsed.episodeTitle,

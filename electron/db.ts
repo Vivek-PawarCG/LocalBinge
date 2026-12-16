@@ -166,6 +166,128 @@ export async function initDatabase(userDataDir: string): Promise<void> {
     `);
   }
 
+  // Migrate folders, series, media_items, telegram_channels to include profile_id
+  const folderCols = queryAll<{ name: string }>('PRAGMA table_info(folders)');
+  if (!folderCols.some((c) => c.name === 'profile_id')) {
+    db.run(`
+      CREATE TABLE folders_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id INTEGER NOT NULL DEFAULT 1,
+        path TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'auto',
+        added_at TEXT NOT NULL,
+        UNIQUE(profile_id, path)
+      );
+      INSERT INTO folders_new (id, profile_id, path, category, added_at)
+      SELECT id, 1, path, category, added_at FROM folders;
+      DROP TABLE folders;
+      ALTER TABLE folders_new RENAME TO folders;
+    `);
+  }
+
+  const seriesCols = queryAll<{ name: string }>('PRAGMA table_info(series)');
+  if (!seriesCols.some((c) => c.name === 'profile_id')) {
+    db.run(`
+      CREATE TABLE series_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL,
+        clean_title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        poster_url TEXT,
+        backdrop_url TEXT,
+        logo_url TEXT,
+        overview TEXT,
+        genres TEXT,
+        year INTEGER,
+        rating REAL,
+        total_episodes INTEGER,
+        metadata_source TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE(profile_id, clean_title, category)
+      );
+      INSERT INTO series_new (
+        id, profile_id, title, clean_title, category, poster_url, backdrop_url, logo_url,
+        overview, genres, year, rating, total_episodes, metadata_source, updated_at
+      )
+      SELECT
+        id, 1, title, clean_title, category, poster_url, backdrop_url, logo_url,
+        overview, genres, year, rating, total_episodes, metadata_source, updated_at
+      FROM series;
+      DROP TABLE series;
+      ALTER TABLE series_new RENAME TO series;
+    `);
+  }
+
+  const mediaCols = queryAll<{ name: string }>('PRAGMA table_info(media_items)');
+  if (!mediaCols.some((c) => c.name === 'profile_id')) {
+    db.run(`
+      CREATE TABLE media_items_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id INTEGER NOT NULL DEFAULT 1,
+        series_id INTEGER REFERENCES series(id) ON DELETE CASCADE,
+        folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        stream_url TEXT,
+        media_type TEXT NOT NULL,
+        category TEXT NOT NULL,
+        season_number INTEGER,
+        episode_number INTEGER,
+        duration REAL NOT NULL DEFAULT 0,
+        video_codec TEXT,
+        audio_codec TEXT,
+        width INTEGER,
+        height INTEGER,
+        thumbnail_path TEXT,
+        poster_url TEXT,
+        backdrop_url TEXT,
+        logo_url TEXT,
+        overview TEXT,
+        genres TEXT,
+        year INTEGER,
+        subtitles_json TEXT NOT NULL DEFAULT '[]',
+        audio_tracks_json TEXT NOT NULL DEFAULT '[]',
+        chapters_json TEXT NOT NULL DEFAULT '[]',
+        added_at TEXT NOT NULL,
+        UNIQUE(profile_id, file_path)
+      );
+      INSERT INTO media_items_new (
+        id, profile_id, series_id, folder_id, title, file_path, stream_url, media_type, category,
+        season_number, episode_number, duration, video_codec, audio_codec, width, height,
+        thumbnail_path, poster_url, backdrop_url, logo_url, overview, genres, year,
+        subtitles_json, audio_tracks_json, chapters_json, added_at
+      )
+      SELECT
+        id, 1, series_id, folder_id, title, file_path, stream_url, media_type, category,
+        season_number, episode_number, duration, video_codec, audio_codec, width, height,
+        thumbnail_path, poster_url, backdrop_url, logo_url, overview, genres, year,
+        subtitles_json, audio_tracks_json, chapters_json, added_at
+      FROM media_items;
+      DROP TABLE media_items;
+      ALTER TABLE media_items_new RENAME TO media_items;
+    `);
+  }
+
+  const tgChCols = queryAll<{ name: string }>('PRAGMA table_info(telegram_channels)');
+  if (!tgChCols.some((c) => c.name === 'profile_id')) {
+    db.run(`
+      CREATE TABLE telegram_channels_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id INTEGER NOT NULL DEFAULT 1,
+        channel TEXT NOT NULL,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'auto',
+        added_at TEXT NOT NULL,
+        UNIQUE(profile_id, channel)
+      );
+      INSERT INTO telegram_channels_new (id, profile_id, channel, title, category, added_at)
+      SELECT id, 1, channel, title, category, added_at FROM telegram_channels;
+      DROP TABLE telegram_channels;
+      ALTER TABLE telegram_channels_new RENAME TO telegram_channels;
+    `);
+  }
+
   saveDatabase();
 }
 
@@ -203,19 +325,23 @@ function execute(sql: string, params: (string | number | null)[] = []): number {
 }
 
 // --- Folders ---
-export function getFolders(): LibraryFolder[] {
-  return queryAll<LibraryFolder>('SELECT * FROM folders ORDER BY added_at DESC');
+export function getFolders(profileId = 1): LibraryFolder[] {
+  return queryAll<LibraryFolder>('SELECT * FROM folders WHERE profile_id = ? ORDER BY added_at DESC', [profileId]);
 }
 
-export function addFolder(folderPath: string, category: string): LibraryFolder {
+export function addFolder(folderPath: string, category: string, profileId = 1): LibraryFolder {
   const now = new Date().toISOString();
-  const existing = queryOne<LibraryFolder>('SELECT * FROM folders WHERE path = ?', [folderPath]);
+  const existing = queryOne<LibraryFolder>('SELECT * FROM folders WHERE profile_id = ? AND path = ?', [
+    profileId,
+    folderPath,
+  ]);
   if (existing) {
     execute('UPDATE folders SET category = ? WHERE id = ?', [category, existing.id]);
     saveDatabase();
     return { ...existing, category: category as LibraryFolder['category'] };
   }
-  const id = execute('INSERT INTO folders (path, category, added_at) VALUES (?, ?, ?)', [
+  const id = execute('INSERT INTO folders (profile_id, path, category, added_at) VALUES (?, ?, ?, ?)', [
+    profileId,
     folderPath,
     category,
     now,
@@ -236,17 +362,19 @@ export function upsertSeries(params: {
   title: string;
   cleanTitle: string;
   category: 'series' | 'anime';
+  profileId?: number;
 }): SeriesItem {
+  const pid = params.profileId ?? 1;
   const existing = queryOne<SeriesItem>(
-    'SELECT * FROM series WHERE clean_title = ? AND category = ?',
-    [params.cleanTitle, params.category]
+    'SELECT * FROM series WHERE profile_id = ? AND clean_title = ? AND category = ?',
+    [pid, params.cleanTitle, params.category]
   );
   if (existing) return existing;
 
   const now = new Date().toISOString();
   const id = execute(
-    `INSERT INTO series (title, clean_title, category, updated_at) VALUES (?, ?, ?, ?)`,
-    [params.title, params.cleanTitle, params.category, now]
+    `INSERT INTO series (profile_id, title, clean_title, category, updated_at) VALUES (?, ?, ?, ?, ?)`,
+    [pid, params.title, params.cleanTitle, params.category, now]
   );
   saveDatabase();
   return queryOne<SeriesItem>('SELECT * FROM series WHERE id = ?', [id])!;
@@ -313,13 +441,14 @@ export function getAllSeries(profileId = 1): SeriesItem[] {
       COUNT(m.id) as episode_count,
       SUM(CASE WHEN wh.completed = 1 THEN 1 ELSE 0 END) as watched_count
     FROM series s
-    LEFT JOIN media_items m ON m.series_id = s.id
+    LEFT JOIN media_items m ON m.series_id = s.id AND m.profile_id = ?
     LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
+    WHERE s.profile_id = ?
     GROUP BY s.id
     HAVING episode_count > 0
     ORDER BY s.title ASC
     `,
-    [profileId]
+    [profileId, profileId, profileId]
   );
 }
 
@@ -344,8 +473,11 @@ export function getSeriesEpisodes(seriesId: number, profileId = 1): MediaItem[] 
 }
 
 // --- Media Items ---
-export function getMediaByFilePath(filePath: string): MediaItem | null {
-  return queryOne<MediaItem>('SELECT * FROM media_items WHERE file_path = ?', [filePath]);
+export function getMediaByFilePath(filePath: string, profileId = 1): MediaItem | null {
+  return queryOne<MediaItem>('SELECT * FROM media_items WHERE profile_id = ? AND file_path = ?', [
+    profileId,
+    filePath,
+  ]);
 }
 
 export function getMediaById(id: number, profileId = 1): MediaItem | null {
@@ -369,6 +501,7 @@ export function getMediaById(id: number, profileId = 1): MediaItem | null {
 }
 
 export function upsertMediaItem(item: {
+  profile_id?: number;
   series_id: number | null;
   folder_id: number | null;
   title: string;
@@ -394,7 +527,8 @@ export function upsertMediaItem(item: {
   audio_tracks_json?: string;
   chapters_json?: string;
 }): MediaItem {
-  const existing = getMediaByFilePath(item.file_path);
+  const pid = item.profile_id ?? 1;
+  const existing = getMediaByFilePath(item.file_path, pid);
   const now = new Date().toISOString();
 
   if (existing) {
@@ -447,11 +581,12 @@ export function upsertMediaItem(item: {
 
   const id = execute(
     `INSERT INTO media_items (
-      series_id, folder_id, title, file_path, stream_url, media_type, category,
+      profile_id, series_id, folder_id, title, file_path, stream_url, media_type, category,
       season_number, episode_number, duration, video_codec, audio_codec,
       width, height, thumbnail_path, poster_url, backdrop_url, logo_url, overview, genres, year, subtitles_json, audio_tracks_json, chapters_json, added_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      pid,
       item.series_id,
       item.folder_id,
       item.title,
@@ -528,10 +663,10 @@ export function getMovies(profileId = 1): MediaItem[] {
       wh.last_watched_at
     FROM media_items m
     LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
-    WHERE m.media_type = 'movie'
+    WHERE m.profile_id = ? AND m.media_type = 'movie'
     ORDER BY COALESCE(m.height, 0) DESC, m.added_at DESC, m.title ASC
     `,
-    [profileId]
+    [profileId, profileId]
   );
 
   // Deduplicate movies with the same normalized title (keep highest resolution / watched copy)
@@ -561,10 +696,10 @@ export function getStreams(profileId = 1): MediaItem[] {
       wh.last_watched_at
     FROM media_items m
     LEFT JOIN watch_history wh ON wh.media_id = m.id AND wh.profile_id = ?
-    WHERE m.media_type = 'stream'
+    WHERE m.profile_id = ? AND m.media_type = 'stream'
     ORDER BY m.added_at DESC
     `,
-    [profileId]
+    [profileId, profileId]
   );
 }
 
@@ -578,9 +713,14 @@ export function deleteSeries(seriesId: number): void {
   saveDatabase();
 }
 
-export function clearLibraryMedia(): void {
-  execute('DELETE FROM media_items');
-  execute('DELETE FROM series');
+export function clearLibraryMedia(profileId?: number): void {
+  if (profileId !== undefined) {
+    execute('DELETE FROM media_items WHERE profile_id = ?', [profileId]);
+    execute('DELETE FROM series WHERE profile_id = ?', [profileId]);
+  } else {
+    execute('DELETE FROM media_items');
+    execute('DELETE FROM series');
+  }
   saveDatabase();
 }
 
@@ -834,19 +974,24 @@ export function saveTelegramConfig(partial: {
   saveDatabase();
 }
 
-export function getTelegramChannels(): TelegramChannel[] {
-  return queryAll<TelegramChannel>('SELECT * FROM telegram_channels ORDER BY added_at DESC');
+export function getTelegramChannels(profileId = 1): TelegramChannel[] {
+  return queryAll<TelegramChannel>(
+    'SELECT * FROM telegram_channels WHERE profile_id = ? ORDER BY added_at DESC',
+    [profileId]
+  );
 }
 
 export function addTelegramChannel(
   channel: string,
   title: string,
-  category: string
+  category: string,
+  profileId = 1
 ): TelegramChannel {
   const now = new Date().toISOString();
-  const existing = queryOne<TelegramChannel>('SELECT * FROM telegram_channels WHERE channel = ?', [
-    channel,
-  ]);
+  const existing = queryOne<TelegramChannel>(
+    'SELECT * FROM telegram_channels WHERE profile_id = ? AND channel = ?',
+    [profileId, channel]
+  );
   if (existing) {
     execute('UPDATE telegram_channels SET title = ?, category = ? WHERE id = ?', [
       title,
@@ -857,8 +1002,8 @@ export function addTelegramChannel(
     return { ...existing, title, category: category as TelegramChannel['category'] };
   }
   const id = execute(
-    'INSERT INTO telegram_channels (channel, title, category, added_at) VALUES (?, ?, ?, ?)',
-    [channel, title, category, now]
+    'INSERT INTO telegram_channels (profile_id, channel, title, category, added_at) VALUES (?, ?, ?, ?, ?)',
+    [profileId, channel, title, category, now]
   );
   saveDatabase();
   return {
@@ -870,12 +1015,16 @@ export function addTelegramChannel(
   };
 }
 
-export function removeTelegramChannel(id: number, channel: string): void {
-  execute('DELETE FROM telegram_channels WHERE id = ?', [id]);
+export function removeTelegramChannel(id: number, channel: string, profileId = 1): void {
+  execute('DELETE FROM telegram_channels WHERE id = ? AND profile_id = ?', [id, profileId]);
   // Remove media items belonging to this telegram channel (file_path starts with tg://<channel>/)
-  execute('DELETE FROM media_items WHERE file_path LIKE ?', [`tg://${channel}/%`]);
+  execute('DELETE FROM media_items WHERE profile_id = ? AND file_path LIKE ?', [
+    profileId,
+    `tg://${channel}/%`,
+  ]);
   execute(
-    'DELETE FROM series WHERE id NOT IN (SELECT DISTINCT series_id FROM media_items WHERE series_id IS NOT NULL)'
+    'DELETE FROM series WHERE profile_id = ? AND id NOT IN (SELECT DISTINCT series_id FROM media_items WHERE series_id IS NOT NULL)',
+    [profileId]
   );
   saveDatabase();
 }

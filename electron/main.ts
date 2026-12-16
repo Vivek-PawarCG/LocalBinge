@@ -190,14 +190,16 @@ app.whenReady().then(async () => {
       });
   };
 
+  let activeProfileId = 1;
+
   const runFullScan = async () => {
     if (isScanning) return;
     isScanning = true;
     resetScanControl();
     try {
-      await scanAllFolders(userDataDir, sendScanProgress);
+      await scanAllFolders(userDataDir, sendScanProgress, activeProfileId);
       if (!isScanStopped()) {
-        await scanAllTelegramChannels(sendScanProgress);
+        await scanAllTelegramChannels(sendScanProgress, activeProfileId);
       }
       if (isScanStopped()) {
         sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan stopped', paused: false });
@@ -242,16 +244,19 @@ app.whenReady().then(async () => {
       pullDesktopFromSupabase(url, anonKey, syncId)
   );
 
-  ipcMain.handle('get-library', (_event, profileId = 1) => ({
-    continueWatching: getContinueWatching(profileId, 20),
-    series: getAllSeries(profileId),
-    movies: getMovies(profileId),
-    streams: getStreams(profileId),
-    myList: getMyList(profileId),
-    profiles: getProfiles(),
-    folders: getFolders(),
-    settings: getSettings(),
-  }));
+  ipcMain.handle('get-library', (_event, profileId = 1) => {
+    activeProfileId = profileId;
+    return {
+      continueWatching: getContinueWatching(profileId, 20),
+      series: getAllSeries(profileId),
+      movies: getMovies(profileId),
+      streams: getStreams(profileId),
+      myList: getMyList(profileId),
+      profiles: getProfiles(),
+      folders: getFolders(profileId),
+      settings: getSettings(),
+    };
+  });
 
   ipcMain.handle('get-profiles', () => getProfiles());
   ipcMain.handle(
@@ -278,7 +283,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('add-folder-and-scan', async (_event, folderPath: string, category: FolderCategory) => {
-    addFolder(folderPath, category);
+    addFolder(folderPath, category, activeProfileId);
     refreshFolderWatchers(() => runFullScan());
     await runFullScan();
     return true;
@@ -296,7 +301,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('clear-and-rescan', async () => {
-    clearLibraryMedia();
+    clearLibraryMedia(activeProfileId);
     await runFullScan();
     return true;
   });
@@ -365,6 +370,7 @@ app.whenReady().then(async () => {
       finalTitle !== 'Untitled Stream' ? await fetchMovieMetadata(finalTitle, null) : null;
 
     return upsertMediaItem({
+      profile_id: activeProfileId,
       series_id: null,
       folder_id: null,
       title: meta?.title || finalTitle,
@@ -478,7 +484,7 @@ app.whenReady().then(async () => {
     signInTelegram(code, password)
   );
   ipcMain.handle('tg-logout', () => logoutTelegram());
-  ipcMain.handle('tg-get-channels', () => getTelegramChannels());
+  ipcMain.handle('tg-get-channels', () => getTelegramChannels(activeProfileId));
   ipcMain.handle('tg-list-dialogs', () => listJoinedTelegramDialogs());
   ipcMain.handle('pause-scan', () => {
     pauseScan();
@@ -517,7 +523,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('tg-add-channel', async (_event, channel: string, category: FolderCategory) => {
     resetScanControl();
-    const res = await scanTelegramChannel(channel, category, sendScanProgress);
+    const res = await scanTelegramChannel(channel, category, sendScanProgress, activeProfileId);
     if (isScanStopped()) {
       sendScanProgress({ status: 'done', total: 1, processed: 1, message: 'Scan stopped', paused: false });
       return res;
@@ -527,14 +533,14 @@ app.whenReady().then(async () => {
     return res;
   });
   ipcMain.handle('tg-remove-channel', (_event, id: number, channel: string) => {
-    removeTelegramChannel(id, channel);
+    removeTelegramChannel(id, channel, activeProfileId);
     return true;
   });
   ipcMain.handle('tg-search-channels', (_event, query: string) =>
-    searchAndFetchTelegramChannels(query)
+    searchAndFetchTelegramChannels(query, activeProfileId)
   );
   ipcMain.handle('commit-ephemeral-media', (_event, item: import('./types').MediaItem) =>
-    commitEphemeralMedia(item)
+    commitEphemeralMedia(item, activeProfileId)
   );
   ipcMain.handle('get-download-info', (_event, mediaId: number) =>
     getDownloadInfo(mediaId, userDataDir)

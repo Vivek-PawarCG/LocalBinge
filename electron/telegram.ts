@@ -228,7 +228,8 @@ export async function logoutTelegram(): Promise<void> {
 export async function scanTelegramChannel(
   channelInput: string,
   category: FolderCategory,
-  onProgress?: (progress: ScanProgress) => void
+  onProgress?: (progress: ScanProgress) => void,
+  profileId = 1
 ): Promise<{ added: number; title: string }> {
   const normalized = normalizeChannelName(channelInput);
   const client = await getClient();
@@ -245,7 +246,7 @@ export async function scanTelegramChannel(
       (entity as { username?: string }).username ||
       normalized;
 
-  addTelegramChannel(normalized, channelTitle, category);
+  addTelegramChannel(normalized, channelTitle, category, profileId);
 
   onProgress?.({
     status: 'scanning',
@@ -312,7 +313,7 @@ export async function scanTelegramChannel(
       return post.dataUrl;
     };
 
-    for (const s of getAllSeries()) {
+    for (const s of getAllSeries(profileId)) {
       if (s.poster_url) continue;
       const match = findMatchingPhoto(s.clean_title || s.title);
       if (!match) continue;
@@ -327,7 +328,7 @@ export async function scanTelegramChannel(
       }
     }
 
-    for (const m of getMovies()) {
+    for (const m of getMovies(profileId)) {
       if (m.poster_url) continue;
       if (!m.stream_url?.startsWith(`tg://${normalized}/`)) continue;
       const match = findMatchingPhoto(cleanName(m.title));
@@ -355,12 +356,14 @@ export async function scanTelegramChannel(
           title: item.parsed.seriesTitle,
           cleanTitle: item.parsed.cleanSeriesTitle,
           category: item.parsed.category === 'anime' ? 'anime' : 'series',
+          profileId,
         });
         seriesId = series.id;
       }
 
       const tgUri = `tg://${normalized}/${item.msgId}`;
       upsertMediaItem({
+        profile_id: profileId,
         series_id: seriesId,
         folder_id: null,
         title: item.parsed.episodeTitle,
@@ -552,16 +555,17 @@ export async function scanTelegramChannel(
 }
 
 export async function scanAllTelegramChannels(
-  onProgress?: (progress: ScanProgress) => void
+  onProgress?: (progress: ScanProgress) => void,
+  profileId = 1
 ): Promise<void> {
-  const channels = getTelegramChannels();
+  const channels = getTelegramChannels(profileId);
   if (channels.length === 0) return;
   const status = await getTelegramStatus();
   if (!status.authorized) return;
 
   for (const ch of channels) {
     try {
-      await scanTelegramChannel(ch.channel, ch.category, onProgress);
+      await scanTelegramChannel(ch.channel, ch.category, onProgress, profileId);
     } catch {
       // Skip unreachable channel
     }
@@ -569,7 +573,8 @@ export async function scanAllTelegramChannels(
 }
 
 export async function searchAndFetchTelegramChannels(
-  query: string
+  query: string,
+  profileId = 1
 ): Promise<{
   added: number;
   matched: number;
@@ -579,7 +584,7 @@ export async function searchAndFetchTelegramChannels(
   const q = query.trim();
   if (q.length < 2) return { added: 0, matched: 0 };
 
-  const channels = getTelegramChannels();
+  const channels = getTelegramChannels(profileId);
   if (channels.length === 0) return { added: 0, matched: 0 };
   const status = await getTelegramStatus();
   if (!status.authorized) return { added: 0, matched: 0 };
@@ -861,7 +866,7 @@ export async function searchAndFetchTelegramChannels(
   return { added: totalAdded, matched: totalMatched };
 }
 
-export function commitEphemeralMedia(item: MediaItem): MediaItem {
+export function commitEphemeralMedia(item: MediaItem, profileId = 1): MediaItem {
   if (item.id > 0) return item;
   let seriesId: number | null = null;
   if (item.media_type === 'episode' && item.series_title) {
@@ -869,11 +874,13 @@ export function commitEphemeralMedia(item: MediaItem): MediaItem {
       title: item.series_title,
       cleanTitle: item.series_title.toLowerCase(),
       category: item.category === 'anime' ? 'anime' : 'series',
+      profileId,
     });
     seriesId = series.id;
   }
 
   const saved = upsertMediaItem({
+    profile_id: profileId,
     series_id: seriesId,
     folder_id: null,
     title: item.title,
@@ -900,7 +907,7 @@ export function commitEphemeralMedia(item: MediaItem): MediaItem {
 
   if (item.versions && item.versions.length > 1) {
     const savedVersions = item.versions.map((v) =>
-      v.id === item.id ? saved : commitEphemeralMedia({ ...v, versions: undefined })
+      v.id === item.id ? saved : commitEphemeralMedia({ ...v, versions: undefined }, profileId)
     );
     return { ...saved, versions: savedVersions };
   }
