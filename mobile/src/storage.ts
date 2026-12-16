@@ -4,32 +4,82 @@ import { MobileMediaItem } from './types';
 let db: SQLite.SQLiteDatabase | null = null;
 
 export async function initMobileDb(): Promise<void> {
+  if (db) return;
   db = await SQLite.openDatabaseAsync('localbinge_mobile.db');
   await db.execAsync(`
+    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS media_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id TEXT NOT NULL DEFAULT '1',
       title TEXT NOT NULL,
       media_type TEXT NOT NULL,
       category TEXT NOT NULL,
-      stream_url TEXT NOT NULL UNIQUE,
+      stream_url TEXT NOT NULL,
       offline_uri TEXT,
       poster_url TEXT,
       backdrop_url TEXT,
       overview TEXT,
       genres TEXT,
       year INTEGER,
-      duration REAL DEFAULT 0,
-      position REAL DEFAULT 0,
-      in_my_list INTEGER DEFAULT 0,
+      duration REAL NOT NULL DEFAULT 0,
+      position REAL NOT NULL DEFAULT 0,
+      in_my_list INTEGER NOT NULL DEFAULT 0,
       series_title TEXT,
       season_number INTEGER,
-      episode_number INTEGER
+      episode_number INTEGER,
+      added_at TEXT NOT NULL
     );
+
     CREATE TABLE IF NOT EXISTS kv_store (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
   `);
+
+  // Safe migration for existing installs before profile_id existed
+  const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(media_items)');
+  if (!cols.some((c) => c.name === 'profile_id')) {
+    await db.execAsync(`
+      CREATE TABLE media_items_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id TEXT NOT NULL DEFAULT '1',
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        category TEXT NOT NULL,
+        stream_url TEXT NOT NULL,
+        offline_uri TEXT,
+        poster_url TEXT,
+        backdrop_url TEXT,
+        overview TEXT,
+        genres TEXT,
+        year INTEGER,
+        duration REAL NOT NULL DEFAULT 0,
+        position REAL NOT NULL DEFAULT 0,
+        in_my_list INTEGER NOT NULL DEFAULT 0,
+        series_title TEXT,
+        season_number INTEGER,
+        episode_number INTEGER,
+        added_at TEXT NOT NULL,
+        UNIQUE(profile_id, stream_url)
+      );
+      INSERT INTO media_items_v2 (
+        id, profile_id, title, media_type, category, stream_url, offline_uri,
+        poster_url, backdrop_url, overview, genres, year, duration, position,
+        in_my_list, series_title, season_number, episode_number, added_at
+      )
+      SELECT
+        id, '1', title, media_type, category, stream_url, offline_uri,
+        poster_url, backdrop_url, overview, genres, year, duration, position,
+        in_my_list, series_title, season_number, episode_number, added_at
+      FROM media_items;
+      DROP TABLE media_items;
+      ALTER TABLE media_items_v2 RENAME TO media_items;
+    `);
+  } else {
+    await db.execAsync(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_profile_url ON media_items(profile_id, stream_url);'
+    );
+  }
 }
 
 function getDb(): SQLite.SQLiteDatabase {
@@ -37,28 +87,42 @@ function getDb(): SQLite.SQLiteDatabase {
   return db;
 }
 
-export async function getAllMobileMedia(): Promise<MobileMediaItem[]> {
-  return getDb().getAllAsync<MobileMediaItem>('SELECT * FROM media_items ORDER BY id DESC');
+export async function getAllMobileMedia(profileId = '1'): Promise<MobileMediaItem[]> {
+  return getDb().getAllAsync<MobileMediaItem>(
+    'SELECT * FROM media_items WHERE profile_id = ? ORDER BY id DESC',
+    [profileId]
+  );
 }
 
 export async function upsertMobileMedia(
-  item: Omit<MobileMediaItem, 'id' | 'position' | 'in_my_list'>
+  item: Omit<MobileMediaItem, 'id' | 'position' | 'in_my_list'> & {
+    position?: number;
+    in_my_list?: number;
+  },
+  profileId = '1'
 ): Promise<MobileMediaItem> {
   const database = getDb();
+  const now = new Date().toISOString();
   await database.runAsync(
     `INSERT INTO media_items (
-      title, media_type, category, stream_url, offline_uri,
-      poster_url, backdrop_url, overview, genres, year,
-      duration, series_title, season_number, episode_number
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(stream_url) DO UPDATE SET
+      profile_id, title, media_type, category, stream_url, offline_uri, poster_url, backdrop_url,
+      overview, genres, year, duration, position, in_my_list, series_title, season_number, episode_number, added_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(profile_id, stream_url) DO UPDATE SET
       title = excluded.title,
+      category = excluded.category,
+      offline_uri = COALESCE(excluded.offline_uri, media_items.offline_uri),
       poster_url = COALESCE(excluded.poster_url, media_items.poster_url),
       backdrop_url = COALESCE(excluded.backdrop_url, media_items.backdrop_url),
       overview = COALESCE(excluded.overview, media_items.overview),
       genres = COALESCE(excluded.genres, media_items.genres),
-      year = COALESCE(excluded.year, media_items.year)`,
+      year = COALESCE(excluded.year, media_items.year),
+      duration = CASE WHEN excluded.duration > 0 THEN excluded.duration ELSE media_items.duration END,
+      series_title = COALESCE(excluded.series_title, media_items.series_title),
+      season_number = COALESCE(excluded.season_number, media_items.season_number),
+      episode_number = COALESCE(excluded.episode_number, media_items.episode_number)`,
     [
+      profileId,
       item.title,
       item.media_type,
       item.category,
@@ -70,21 +134,29 @@ export async function upsertMobileMedia(
       item.genres ?? null,
       item.year ?? null,
       item.duration || 0,
+      item.position || 0,
+      item.in_my_list || 0,
       item.series_title ?? null,
       item.season_number ?? null,
       item.episode_number ?? null,
+      now,
     ]
   );
   const row = await database.getFirstAsync<MobileMediaItem>(
-    'SELECT * FROM media_items WHERE stream_url = ?',
-    [item.stream_url]
+    'SELECT * FROM media_items WHERE profile_id = ? AND stream_url = ?',
+    [profileId, item.stream_url]
   );
   if (!row) throw new Error('Failed to read inserted media');
   return row;
 }
 
-export async function toggleMobileMyList(id: number, next: boolean): Promise<void> {
-  await getDb().runAsync('UPDATE media_items SET in_my_list = ? WHERE id = ?', [next ? 1 : 0, id]);
+export async function toggleMobileMyList(ids: number[], next: boolean): Promise<void> {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await getDb().runAsync(
+    `UPDATE media_items SET in_my_list = ? WHERE id IN (${placeholders})`,
+    [next ? 1 : 0, ...ids]
+  );
 }
 
 export async function saveMobileProgress(id: number, position: number, duration: number): Promise<void> {
@@ -99,12 +171,18 @@ export async function saveMobileOfflineUri(id: number, localUri: string): Promis
   await getDb().runAsync('UPDATE media_items SET offline_uri = ? WHERE id = ?', [localUri, id]);
 }
 
+export async function deleteMobileMediaIds(ids: number[]): Promise<void> {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await getDb().runAsync(`DELETE FROM media_items WHERE id IN (${placeholders})`, ids);
+}
+
 export async function deleteMobileMedia(id: number): Promise<void> {
   await getDb().runAsync('DELETE FROM media_items WHERE id = ?', [id]);
 }
 
-export async function clearAllMobileMedia(): Promise<void> {
-  await getDb().runAsync('DELETE FROM media_items');
+export async function clearAllMobileMedia(profileId = '1'): Promise<void> {
+  await getDb().runAsync('DELETE FROM media_items WHERE profile_id = ?', [profileId]);
 }
 
 export async function getSetting(key: string): Promise<string> {

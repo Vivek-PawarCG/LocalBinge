@@ -22,10 +22,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
-import { HomePill, MobileMediaItem, MobileTab } from './src/types';
+import { HomePill, MobileGroupedItem, MobileMediaItem, MobileTab } from './src/types';
 import {
   clearAllMobileMedia,
-  deleteMobileMedia,
+  deleteMobileMediaIds,
   getAllMobileMedia,
   getSetting,
   initMobileDb,
@@ -43,7 +43,7 @@ import {
 import { DetailModal } from './src/components/DetailModal';
 import { PlayerModal } from './src/components/PlayerModal';
 import type { MobileTgDialog, MobileTgStatus } from './src/telegram';
-import { MobileProfile, verifyProfilePin } from './src/utils';
+import { groupMobileLibrary, MobileProfile, verifyProfilePin } from './src/utils';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -61,6 +61,10 @@ function inferTitleFromUrl(rawUrl: string): string {
   }
 }
 
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function MainApp() {
   const [ready, setReady] = useState(false);
   const [library, setLibrary] = useState<MobileMediaItem[]>([]);
@@ -69,10 +73,8 @@ function MainApp() {
   const [collectionsMode, setCollectionsMode] = useState<'all' | 'collections'>('collections');
   const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
 
-  const [detailItem, setDetailItem] = useState<MobileMediaItem | null>(null);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
   const [playingItem, setPlayingItem] = useState<MobileMediaItem | null>(null);
-
-  // Search state
   const [searchQuery, setSearchQuery] = useState('');
 
   // Add Stream / TeraBox / Drive state
@@ -87,26 +89,26 @@ function MainApp() {
   const [syncingLan, setSyncingLan] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Profiles state (Netflix-style with optional 4-digit PIN)
+  // Strict Profile Gate (null = locked on cold launch; Home never renders until unlocked)
   const [profiles, setProfiles] = useState<MobileProfile[]>([
     { id: '1', name: 'Vivek', color: '#E50914' },
     { id: '2', name: 'Kids', color: '#2563eb' },
   ]);
-  const [activeProfileId, setActiveProfileId] = useState('1');
-  const [showProfilePicker, setShowProfilePicker] = useState(true);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfilePin, setNewProfilePin] = useState('');
   const [pinPromptProfile, setPinPromptProfile] = useState<MobileProfile | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
 
-  // Settings & Standalone Telegram state
+  // Settings, Scan Control, & Telegram state
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'library' | 'playback' | 'telegram' | 'lan' | 'updates'>('library');
   const [posterFetchProgress, setPosterFetchProgress] = useState('');
   const [updateCheckStatus, setUpdateCheckStatus] = useState('');
   const [latestReleaseUrl, setLatestReleaseUrl] = useState('');
   const [showTelegramModal, setShowTelegramModal] = useState(false);
+  const [showScanModal, setShowScanModal] = useState(false);
   const [defaultQuality, setDefaultQuality] = useState<'Auto' | '1080p' | '720p' | '480p'>('Auto');
   const [tgStatus, setTgStatus] = useState<MobileTgStatus>({ connected: false, hasCredentials: false });
   const [tgApiId, setTgApiId] = useState('');
@@ -118,9 +120,14 @@ function MainApp() {
   const [tgBusy, setTgBusy] = useState(false);
   const [tgChannelInput, setTgChannelInput] = useState('');
   const [tgScanStatus, setTgScanStatus] = useState('');
+  const [tgScanPaused, setTgScanPaused] = useState(false);
   const [tgDialogs, setTgDialogs] = useState<MobileTgDialog[]>([]);
+
+  // Cancelable Telegram Buffering state
   const [tgBufferingTitle, setTgBufferingTitle] = useState<string | null>(null);
   const [tgBufferingPct, setTgBufferingPct] = useState(0);
+  const [tgBufferingBytes, setTgBufferingBytes] = useState({ done: 0, total: 0 });
+  const tgAbortRef = useRef<AbortController | null>(null);
 
   // Animated Intro Splash state
   const [showSplash, setShowSplash] = useState(true);
@@ -163,41 +170,42 @@ function MainApp() {
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }).start(() => setShowSplash(false));
-    }, 1250);
+    }, 1150);
 
     return () => clearTimeout(timer);
   }, [splashLogoScale, splashOpacity, splashWordOpacity, splashWordY]);
 
-  const reloadLibrary = useCallback(async () => {
-    const items = await getAllMobileMedia();
+  const reloadLibrary = useCallback(async (pid?: string | null) => {
+    const targetPid = pid ?? activeProfileId;
+    if (!targetPid) {
+      setLibrary([]);
+      return;
+    }
+    const items = await getAllMobileMedia(targetPid);
     setLibrary(items);
-  }, []);
+  }, [activeProfileId]);
 
   useEffect(() => {
     (async () => {
       try {
         await initMobileDb();
-        const [items, savedLan, apiIdStr, apiHash, tgSess, tgUser, savedProfilesJson, savedActivePid] = await Promise.all([
-          getAllMobileMedia(),
+        const [savedLan, apiIdStr, apiHash, tgSess, tgUser, savedProfilesJson] = await Promise.all([
           getSetting('lan_url'),
           getSetting('tg_api_id'),
           getSetting('tg_api_hash'),
           getSetting('tg_session'),
           getSetting('tg_user'),
           getSetting('profiles_json'),
-          getSetting('active_profile_id'),
         ]);
-        setLibrary(items);
         if (savedLan) setLanUrl(savedLan);
         if (savedProfilesJson) {
           try {
             const parsed = JSON.parse(savedProfilesJson) as MobileProfile[];
             if (Array.isArray(parsed) && parsed.length > 0) setProfiles(parsed);
           } catch {
-            // ignore corrupt JSON
+            // ignore
           }
         }
-        if (savedActivePid) setActiveProfileId(savedActivePid);
         setTgStatus({
           connected: Boolean(apiIdStr && apiHash && tgSess),
           hasCredentials: Boolean(apiIdStr && apiHash),
@@ -210,24 +218,39 @@ function MainApp() {
     })();
   }, []);
 
+  useEffect(() => {
+    if (ready && activeProfileId) {
+      reloadLibrary(activeProfileId);
+    }
+  }, [ready, activeProfileId, reloadLibrary]);
+
+  const groupedLibrary = useMemo(() => groupMobileLibrary(library), [library]);
+
+  const detailGroup = useMemo(
+    () => (detailKey ? groupedLibrary.find((g) => g.key === detailKey) || null : null),
+    [detailKey, groupedLibrary]
+  );
+
   const handleRefresh = useCallback(async () => {
+    if (!activeProfileId) return;
     setRefreshing(true);
     try {
       if (lanUrl.trim()) {
         const remote = await fetchFromLanServer(lanUrl.trim());
         for (const r of remote) {
-          await upsertMobileMedia(r);
+          await upsertMobileMedia(r, activeProfileId);
         }
       }
-      await reloadLibrary();
-    } catch (e: any) {
-      Alert.alert('Refresh failed', e?.message || 'Could not reach LAN server.');
+      await reloadLibrary(activeProfileId);
+    } catch (e: unknown) {
+      Alert.alert('Refresh failed', e instanceof Error ? e.message : 'Could not reach LAN server.');
     } finally {
       setRefreshing(false);
     }
-  }, [lanUrl, reloadLibrary]);
+  }, [activeProfileId, lanUrl, reloadLibrary]);
 
   const handleSyncLan = useCallback(async () => {
+    if (!activeProfileId) return;
     const trimmed = lanUrl.trim();
     if (!trimmed) {
       Alert.alert('LAN URL Required', 'Enter your desktop LocalBinge LAN URL (e.g. http://192.168.1.5:48721).');
@@ -238,21 +261,39 @@ function MainApp() {
       await setSetting('lan_url', trimmed);
       const remote = await fetchFromLanServer(trimmed);
       for (const r of remote) {
-        await upsertMobileMedia(r);
+        await upsertMobileMedia(r, activeProfileId);
       }
-      await reloadLibrary();
-      Alert.alert('Synced!', `Imported ${remote.length} items from your PC LocalBinge server.`);
-    } catch (e: any) {
-      Alert.alert('Sync Failed', e?.message || 'Could not connect to PC LAN server.');
+      await reloadLibrary(activeProfileId);
+      Alert.alert('Synced!', `Imported ${remote.length} items into this profile.`);
+    } catch (e: unknown) {
+      Alert.alert('Sync Failed', e instanceof Error ? e.message : 'Could not connect to PC LAN server.');
     } finally {
       setSyncingLan(false);
     }
-  }, [lanUrl, reloadLibrary]);
+  }, [activeProfileId, lanUrl, reloadLibrary]);
+
+  const handleScanLocalFolder = useCallback(async () => {
+    if (!activeProfileId) return;
+    setTgBusy(true);
+    setTgScanStatus('Opening folder picker...');
+    try {
+      const { scanLocalPhoneFolder } = await import('./src/localScanner');
+      const count = await scanLocalPhoneFolder(activeProfileId, setTgScanStatus);
+      await reloadLibrary(activeProfileId);
+      setTgScanStatus(count > 0 ? `Imported ${count} local videos!` : 'No new videos imported.');
+    } catch (e: unknown) {
+      setTgScanStatus('');
+      Alert.alert('Folder Scan Failed', e instanceof Error ? e.message : 'Could not scan folder.');
+    } finally {
+      setTgBusy(false);
+    }
+  }, [activeProfileId, reloadLibrary]);
 
   const handleAddStream = useCallback(async () => {
+    if (!activeProfileId) return;
     const rawUrl = streamUrlInput.trim();
     if (!rawUrl) {
-      Alert.alert('URL Required', 'Paste a TeraBox link, Google Drive link, or direct MP4/M3U8 URL.');
+      Alert.alert('URL Required', 'Paste a TeraBox link, Diskwala link, Google Drive link, or direct MP4/M3U8 URL.');
       return;
     }
     setAddingStream(true);
@@ -263,41 +304,65 @@ function MainApp() {
         resolved.title || hint,
         streamCategory === 'series' ? 'series' : 'movie'
       );
-      const saved = await upsertMobileMedia({
-        title: meta?.title || resolved.title || hint,
-        media_type: streamCategory === 'series' ? 'episode' : 'movie',
-        category: streamCategory,
-        stream_url: resolved.streamUrl,
-        offline_uri: null,
-        poster_url: meta?.poster_url || null,
-        backdrop_url: meta?.backdrop_url || null,
-        overview: meta?.overview || null,
-        genres: meta?.genres || null,
-        year: meta?.year || null,
-        duration: 0,
-      });
-      await reloadLibrary();
+      await upsertMobileMedia(
+        {
+          title: meta?.title || resolved.title || hint,
+          media_type: streamCategory === 'series' ? 'episode' : 'movie',
+          category: streamCategory,
+          stream_url: resolved.streamUrl,
+          offline_uri: null,
+          poster_url: meta?.poster_url || null,
+          backdrop_url: meta?.backdrop_url || null,
+          overview: meta?.overview || null,
+          genres: meta?.genres || null,
+          year: meta?.year || null,
+          duration: 0,
+        },
+        activeProfileId
+      );
+      await reloadLibrary(activeProfileId);
       setStreamUrlInput('');
       setStreamTitleInput('');
       setShowAddModal(false);
-      setDetailItem(saved);
-    } catch (e: any) {
-      Alert.alert('Could Not Add Stream', e?.message || 'Failed to resolve stream URL.');
+    } catch (e: unknown) {
+      Alert.alert('Could Not Add Stream', e instanceof Error ? e.message : 'Failed to resolve stream URL.');
     } finally {
       setAddingStream(false);
     }
-  }, [streamUrlInput, streamTitleInput, streamCategory, reloadLibrary]);
+  }, [activeProfileId, streamUrlInput, streamTitleInput, streamCategory, reloadLibrary]);
 
   const handleToggleMyList = useCallback(
-    async (item: MobileMediaItem) => {
-      const next = !item.in_my_list;
-      await toggleMobileMyList(item.id, next);
+    async (group: MobileGroupedItem) => {
+      const next = !group.in_my_list;
+      const ids = group.isSeries
+        ? group.episodes.map((e) => e.id)
+        : group.versions.map((v) => v.id);
+      await toggleMobileMyList(ids, next);
       await reloadLibrary();
-      if (detailItem?.id === item.id) {
-        setDetailItem({ ...item, in_my_list: next ? 1 : 0 });
-      }
     },
-    [detailItem, reloadLibrary]
+    [reloadLibrary]
+  );
+
+  const handleDeleteGroup = useCallback(
+    (group: MobileGroupedItem) => {
+      const ids = group.isSeries
+        ? group.episodes.map((e) => e.id)
+        : group.versions.map((v) => v.id);
+      const label = group.isSeries ? `${group.title} (${ids.length} episodes)` : group.title;
+      Alert.alert('Remove Item', `Remove "${label}" from this profile?`, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteMobileMediaIds(ids);
+            if (detailKey === group.key) setDetailKey(null);
+            await reloadLibrary();
+          },
+        },
+      ]);
+    },
+    [detailKey, reloadLibrary]
   );
 
   const handlePlayItem = useCallback(
@@ -306,14 +371,23 @@ function MainApp() {
         setPlayingItem(item);
         return;
       }
+      const controller = new AbortController();
+      tgAbortRef.current = controller;
       setTgBufferingTitle(item.title);
       setTgBufferingPct(0);
+      setTgBufferingBytes({ done: 0, total: 0 });
       try {
         const safeName = item.title.replace(/[^a-z0-9._-]+/gi, '_');
         const dest = `${FileSystem.documentDirectory}${safeName}_${item.id}.mp4`;
         const { downloadMobileTelegramVideo } = await import('./src/telegram');
-        const localUri = await downloadMobileTelegramVideo(item.stream_url, dest, (pct) =>
-          setTgBufferingPct(pct)
+        const localUri = await downloadMobileTelegramVideo(
+          item.stream_url,
+          dest,
+          (pct, done, total) => {
+            setTgBufferingPct(pct);
+            setTgBufferingBytes({ done, total });
+          },
+          controller.signal
         );
         await saveMobileOfflineUri(item.id, localUri);
         await reloadLibrary();
@@ -321,75 +395,60 @@ function MainApp() {
         setPlayingItem({ ...item, offline_uri: localUri });
       } catch (e: unknown) {
         setTgBufferingTitle(null);
-        Alert.alert('Telegram Playback Failed', e instanceof Error ? e.message : 'Could not fetch video.');
+        const msg = e instanceof Error ? e.message : 'Could not fetch video.';
+        if (msg !== 'CANCELLED') {
+          Alert.alert('Telegram Playback Failed', msg);
+        }
+      } finally {
+        tgAbortRef.current = null;
       }
     },
     [reloadLibrary]
   );
 
-  const handleDeleteItem = useCallback(
-    (item: MobileMediaItem) => {
-      Alert.alert('Remove Item', `Remove "${item.title}" from LocalBinge?`, [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            await deleteMobileMedia(item.id);
-            if (detailItem?.id === item.id) setDetailItem(null);
-            await reloadLibrary();
-          },
-        },
-      ]);
-    },
-    [detailItem, reloadLibrary]
-  );
-
   const filteredHome = useMemo(() => {
-    if (homePill === 'all') return library;
-    if (homePill === 'series') return library.filter((m) => m.category === 'series' || m.media_type === 'episode');
-    if (homePill === 'movies') return library.filter((m) => m.category === 'movie');
-    if (homePill === 'anime') return library.filter((m) => m.category === 'anime');
-    return library;
-  }, [library, homePill]);
+    if (homePill === 'all') return groupedLibrary;
+    if (homePill === 'series') return groupedLibrary.filter((g) => g.isSeries || g.category === 'series');
+    if (homePill === 'movies') return groupedLibrary.filter((g) => !g.isSeries && g.category === 'movie');
+    if (homePill === 'anime') return groupedLibrary.filter((g) => g.category === 'anime');
+    if (homePill === 'mylist') return groupedLibrary.filter((g) => g.in_my_list === 1);
+    return groupedLibrary;
+  }, [groupedLibrary, homePill]);
 
-  const heroItem = useMemo(() => {
-    const withPoster = filteredHome.filter((m) => m.poster_url || m.backdrop_url);
+  const heroGroup = useMemo(() => {
+    const withPoster = filteredHome.filter((g) => g.poster_url || g.backdrop_url);
     return withPoster[0] || filteredHome[0] || null;
   }, [filteredHome]);
 
   const continueWatching = useMemo(
-    () => filteredHome.filter((m) => m.position > 10),
+    () => filteredHome.filter((g) => g.position > 5),
     [filteredHome]
   );
-  const myListItems = useMemo(() => library.filter((m) => m.in_my_list === 1), [library]);
-  const downloadedItems = useMemo(() => library.filter((m) => !!m.offline_uri), [library]);
-  const moviesRow = useMemo(() => filteredHome.filter((m) => m.category === 'movie'), [filteredHome]);
-  const seriesRow = useMemo(
-    () => filteredHome.filter((m) => m.category === 'series' || m.media_type === 'episode'),
-    [filteredHome]
-  );
-  const animeRow = useMemo(() => filteredHome.filter((m) => m.category === 'anime'), [filteredHome]);
+  const myListItems = useMemo(() => groupedLibrary.filter((g) => g.in_my_list === 1), [groupedLibrary]);
+  const downloadedItems = useMemo(() => groupedLibrary.filter((g) => !!g.offline_uri), [groupedLibrary]);
+  const moviesRow = useMemo(() => filteredHome.filter((g) => !g.isSeries && g.category === 'movie'), [filteredHome]);
+  const seriesRow = useMemo(() => filteredHome.filter((g) => g.isSeries), [filteredHome]);
+  const animeRow = useMemo(() => filteredHome.filter((g) => g.category === 'anime'), [filteredHome]);
 
   const collections = useMemo(() => {
-    const map = new Map<string, MobileMediaItem[]>();
-    const addTo = (key: string, item: MobileMediaItem) => {
+    const map = new Map<string, MobileGroupedItem[]>();
+    const addTo = (key: string, g: MobileGroupedItem) => {
       const list = map.get(key) || [];
-      if (!list.some((x) => x.id === item.id)) list.push(item);
+      if (!list.some((x) => x.key === g.key)) list.push(g);
       map.set(key, list);
     };
 
-    for (const item of library) {
-      if (item.category === 'anime') addTo('Anime', item);
-      else if (item.category === 'series' || item.media_type === 'episode') addTo('TV Shows', item);
-      else addTo('Movies', item);
+    for (const g of groupedLibrary) {
+      if (g.category === 'anime') addTo('Anime', g);
+      else if (g.isSeries) addTo('TV Shows', g);
+      else addTo('Movies', g);
 
-      if (item.offline_uri) addTo('Downloaded', item);
+      if (g.offline_uri) addTo('Downloaded', g);
 
-      if (item.genres) {
-        const parts = item.genres.split(',').map((g) => g.trim()).filter(Boolean);
-        for (const g of parts.slice(0, 2)) {
-          addTo(g, item);
+      if (g.genres) {
+        const parts = g.genres.split(',').map((x) => x.trim()).filter(Boolean);
+        for (const genre of parts.slice(0, 2)) {
+          addTo(genre, g);
         }
       }
     }
@@ -401,33 +460,33 @@ function MainApp() {
         cover: items.find((i) => i.poster_url || i.backdrop_url)?.poster_url || items[0]?.backdrop_url || null,
       }))
       .sort((a, b) => b.items.length - a.items.length);
-  }, [library]);
+  }, [groupedLibrary]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return library.slice(0, 24);
+    if (!q) return groupedLibrary.slice(0, 24);
     const terms = q.split(/\s+/).filter(Boolean);
-    return library.filter((item) => {
-      const hay = `${item.title} ${item.genres || ''} ${item.overview || ''} ${item.year || ''} ${item.category}`.toLowerCase();
+    return groupedLibrary.filter((g) => {
+      const hay = `${g.title} ${g.genres || ''} ${g.overview || ''} ${g.year || ''} ${g.category}`.toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
-  }, [library, searchQuery]);
+  }, [groupedLibrary, searchQuery]);
 
   const getSuggestions = useCallback(
-    (item: MobileMediaItem) => {
-      const others = library.filter((m) => m.id !== item.id);
-      const itemGenres = (item.genres || '').toLowerCase();
+    (group: MobileGroupedItem) => {
+      const others = groupedLibrary.filter((g) => g.key !== group.key);
+      const itemGenres = (group.genres || '').toLowerCase();
       return others
         .sort((a, b) => {
-          const aSameCat = a.category === item.category ? 1 : 0;
-          const bSameCat = b.category === item.category ? 1 : 0;
+          const aSameCat = a.category === group.category ? 1 : 0;
+          const bSameCat = b.category === group.category ? 1 : 0;
           const aGenre = itemGenres && a.genres && itemGenres.includes(a.genres.split(',')[0].trim().toLowerCase()) ? 1 : 0;
           const bGenre = itemGenres && b.genres && itemGenres.includes(b.genres.split(',')[0].trim().toLowerCase()) ? 1 : 0;
           return bSameCat + bGenre - (aSameCat + aGenre);
         })
         .slice(0, 9);
     },
-    [library]
+    [groupedLibrary]
   );
 
   if (!ready) {
@@ -438,7 +497,170 @@ function MainApp() {
     );
   }
 
-  const renderPosterRow = (title: string, items: MobileMediaItem[], showProgress = false) => {
+  // STRICT PRIVACY GATE: Never render Home until splash ends AND a profile is unlocked!
+  if (showSplash || !activeProfileId) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <StatusBar barStyle="light-content" />
+        {showSplash ? (
+          <Animated.View style={{ alignItems: 'center', justifyContent: 'center', opacity: splashOpacity }}>
+            <View
+              style={{
+                position: 'absolute',
+                width: 280,
+                height: 280,
+                borderRadius: 140,
+                backgroundColor: 'rgba(229, 9, 20, 0.16)',
+              }}
+            />
+            <Animated.Image
+              source={require('./assets/icon.png')}
+              style={{ width: 96, height: 96, borderRadius: 22, transform: [{ scale: splashLogoScale }] }}
+            />
+            <Animated.View
+              style={{
+                marginTop: 18,
+                opacity: splashWordOpacity,
+                transform: [{ translateY: splashWordY }],
+                flexDirection: 'row',
+              }}
+            >
+              <Text style={{ color: '#ffffff', fontSize: 34, fontWeight: '900', letterSpacing: -0.5 }}>Local</Text>
+              <Text style={{ color: '#E50914', fontSize: 34, fontWeight: '900', letterSpacing: -0.5 }}>Binge</Text>
+            </Animated.View>
+          </Animated.View>
+        ) : (
+          <>
+            <Image source={require('./assets/icon.png')} style={{ width: 56, height: 56, borderRadius: 14, marginBottom: 16 }} />
+            <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 28 }}>Who&apos;s Watching?</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 22, marginBottom: 28 }}>
+              {profiles.map((p) => (
+                <TouchableOpacity
+                  key={p.id}
+                  style={{ alignItems: 'center', gap: 8 }}
+                  onPress={() => {
+                    if (p.pin) {
+                      setPinPromptProfile(p);
+                      setPinInput('');
+                      setPinError('');
+                    } else {
+                      setActiveProfileId(p.id);
+                    }
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 88,
+                      height: 88,
+                      borderRadius: 14,
+                      backgroundColor: p.color,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 34, fontWeight: '900' }}>{p.name[0].toUpperCase()}</Text>
+                    {p.pin ? (
+                      <View style={{ position: 'absolute', bottom: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 8, padding: 3 }}>
+                        <Ionicons name="lock-closed" size={12} color="#fff" />
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={{ color: '#e5e5e5', fontSize: 14, fontWeight: '600' }}>{p.name}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {pinPromptProfile ? (
+              <View style={{ width: '100%', maxWidth: 280, backgroundColor: '#161616', padding: 16, borderRadius: 14, gap: 10, borderWidth: 1, borderColor: '#333' }}>
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15, textAlign: 'center' }}>
+                  Enter PIN for {pinPromptProfile.name}
+                </Text>
+                <TextInput
+                  style={[styles.panelInput, { textAlign: 'center', fontSize: 20, letterSpacing: 8 }]}
+                  placeholder="••••"
+                  placeholderTextColor="#666"
+                  keyboardType="numeric"
+                  maxLength={4}
+                  secureTextEntry
+                  value={pinInput}
+                  onChangeText={setPinInput}
+                />
+                {pinError ? <Text style={{ color: '#f87171', fontSize: 12, textAlign: 'center' }}>{pinError}</Text> : null}
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
+                    onPress={() => setPinPromptProfile(null)}
+                  >
+                    <Text style={styles.panelPrimaryText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.panelPrimaryBtn, { flex: 1 }]}
+                    onPress={() => {
+                      if (verifyProfilePin(pinPromptProfile, pinInput)) {
+                        setActiveProfileId(pinPromptProfile.id);
+                        setPinPromptProfile(null);
+                      } else {
+                        setPinError('Incorrect PIN');
+                      }
+                    }}
+                  >
+                    <Text style={styles.panelPrimaryText}>Unlock</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <View style={{ width: '100%', maxWidth: 300, gap: 8 }}>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    style={[styles.panelInput, { flex: 1 }]}
+                    placeholder="New profile name..."
+                    placeholderTextColor="#666"
+                    value={newProfileName}
+                    onChangeText={setNewProfileName}
+                  />
+                  <TextInput
+                    style={[styles.panelInput, { width: 88, textAlign: 'center' }]}
+                    placeholder="PIN"
+                    placeholderTextColor="#666"
+                    keyboardType="numeric"
+                    maxLength={4}
+                    secureTextEntry
+                    value={newProfilePin}
+                    onChangeText={setNewProfilePin}
+                  />
+                </View>
+                <TouchableOpacity
+                  style={styles.panelPrimaryBtn}
+                  onPress={async () => {
+                    const n = newProfileName.trim();
+                    if (!n) return;
+                    const cleanPin = newProfilePin.replace(/\D/g, '').slice(0, 4);
+                    const colors = ['#E50914', '#2563eb', '#16a34a', '#9333ea', '#d97706'];
+                    const nextProfile: MobileProfile = {
+                      id: String(Date.now()),
+                      name: n,
+                      color: colors[profiles.length % colors.length],
+                      pin: cleanPin || undefined,
+                    };
+                    const nextList = [...profiles, nextProfile];
+                    setProfiles(nextList);
+                    await setSetting('profiles_json', JSON.stringify(nextList));
+                    setNewProfileName('');
+                    setNewProfilePin('');
+                    setActiveProfileId(nextProfile.id);
+                  }}
+                >
+                  <Text style={styles.panelPrimaryText}>+ Add Profile</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </>
+        )}
+      </SafeAreaView>
+    );
+  }
+
+  const renderPosterRow = (title: string, items: MobileGroupedItem[], showProgress = false) => {
     if (items.length === 0) return null;
     return (
       <View style={styles.rowSection}>
@@ -447,7 +669,7 @@ function MainApp() {
           horizontal
           showsHorizontalScrollIndicator={false}
           data={items}
-          keyExtractor={(i) => String(i.id)}
+          keyExtractor={(i) => i.key}
           contentContainerStyle={{ paddingHorizontal: 16, gap: 10 }}
           renderItem={({ item }) => {
             const img = item.poster_url || item.backdrop_url;
@@ -456,8 +678,8 @@ function MainApp() {
               <TouchableOpacity
                 style={styles.posterCard}
                 activeOpacity={0.85}
-                onPress={() => setDetailItem(item)}
-                onLongPress={() => handleDeleteItem(item)}
+                onPress={() => setDetailKey(item.key)}
+                onLongPress={() => handleDeleteGroup(item)}
               >
                 {img ? (
                   <Image source={{ uri: img }} style={styles.posterImage} />
@@ -467,6 +689,11 @@ function MainApp() {
                     <Text style={styles.posterFallbackText} numberOfLines={2}>
                       {item.title}
                     </Text>
+                  </View>
+                )}
+                {item.isSeries && (
+                  <View style={styles.epCountBadge}>
+                    <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
                   </View>
                 )}
                 {item.offline_uri && (
@@ -487,6 +714,8 @@ function MainApp() {
     );
   };
 
+  const activeProfile = profiles.find((p) => p.id === activeProfileId);
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <StatusBar barStyle="light-content" />
@@ -505,6 +734,11 @@ function MainApp() {
               <Text style={styles.topTitle}>Home</Text>
             </View>
             <View style={styles.topActions}>
+              {(tgBusy || tgScanStatus) && (
+                <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowScanModal(true)}>
+                  <Ionicons name="sync" size={21} color={tgBusy ? '#E50914' : '#46d369'} />
+                </TouchableOpacity>
+              )}
               <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowTelegramModal(true)}>
                 <Ionicons name="paper-plane-outline" size={21} color="#fff" />
               </TouchableOpacity>
@@ -519,14 +753,17 @@ function MainApp() {
                   width: 28,
                   height: 28,
                   borderRadius: 6,
-                  backgroundColor: profiles.find((p) => p.id === activeProfileId)?.color || '#E50914',
+                  backgroundColor: activeProfile?.color || '#E50914',
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
-                onPress={() => setShowProfilePicker(true)}
+                onPress={() => {
+                  setLibrary([]);
+                  setActiveProfileId(null);
+                }}
               >
                 <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
-                  {(profiles.find((p) => p.id === activeProfileId)?.name || 'V')[0].toUpperCase()}
+                  {(activeProfile?.name || 'V')[0].toUpperCase()}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -544,6 +781,7 @@ function MainApp() {
                 { id: 'series', label: 'Shows' },
                 { id: 'movies', label: 'Movies' },
                 { id: 'anime', label: 'Anime' },
+                { id: 'mylist', label: 'My List' },
               ] as { id: HomePill; label: string }[]
             ).map((p) => {
               const active = homePill === p.id;
@@ -560,15 +798,15 @@ function MainApp() {
           </ScrollView>
 
           {/* Featured Poster Hero Card */}
-          {heroItem ? (
+          {heroGroup ? (
             <TouchableOpacity
               style={styles.heroCard}
               activeOpacity={0.92}
-              onPress={() => setDetailItem(heroItem)}
+              onPress={() => setDetailKey(heroGroup.key)}
             >
-              {heroItem.poster_url || heroItem.backdrop_url ? (
+              {heroGroup.poster_url || heroGroup.backdrop_url ? (
                 <Image
-                  source={{ uri: (heroItem.poster_url || heroItem.backdrop_url)! }}
+                  source={{ uri: (heroGroup.poster_url || heroGroup.backdrop_url)! }}
                   style={styles.heroImage}
                 />
               ) : (
@@ -581,27 +819,32 @@ function MainApp() {
                 style={styles.heroGradient}
               >
                 <Text style={styles.heroTitle} numberOfLines={2}>
-                  {heroItem.title}
+                  {heroGroup.title}
                 </Text>
                 <Text style={styles.heroMeta} numberOfLines={1}>
-                  {[heroItem.year, heroItem.genres?.split(',').slice(0, 3).join(' • ')].filter(Boolean).join(' • ') ||
-                    heroItem.category.toUpperCase()}
+                  {[
+                    heroGroup.year,
+                    heroGroup.genres?.split(',').slice(0, 3).join(' • '),
+                    heroGroup.isSeries ? `${heroGroup.episodes.length} Episodes` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' • ') || heroGroup.category.toUpperCase()}
                 </Text>
                 <View style={styles.heroButtons}>
                   <TouchableOpacity
                     style={styles.heroPlayBtn}
-                    onPress={() => setPlayingItem(heroItem)}
+                    onPress={() => handlePlayItem(heroGroup.primaryItem)}
                   >
                     <Ionicons name="play" size={18} color="#000" />
                     <Text style={styles.heroPlayText}>Play</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.heroListBtn}
-                    onPress={() => handleToggleMyList(heroItem)}
+                    onPress={() => handleToggleMyList(heroGroup)}
                   >
-                    <Ionicons name={heroItem.in_my_list ? 'checkmark' : 'add'} size={18} color="#fff" />
+                    <Ionicons name={heroGroup.in_my_list ? 'checkmark' : 'add'} size={18} color="#fff" />
                     <Text style={styles.heroListText}>
-                      {heroItem.in_my_list ? 'In My List' : 'My List'}
+                      {heroGroup.in_my_list ? 'In My List' : 'My List'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -610,18 +853,18 @@ function MainApp() {
           ) : (
             <View style={styles.emptyHero}>
               <Ionicons name="film-outline" size={46} color="#555" />
-              <Text style={styles.emptyHeroTitle}>Welcome to LocalBinge Mobile</Text>
+              <Text style={styles.emptyHeroTitle}>Welcome, {activeProfile?.name || 'Viewer'}</Text>
               <Text style={styles.emptyHeroSub}>
-                Stream TeraBox, Google Drive, direct video links, or sync directly from your PC LocalBinge library.
+                Connect your Telegram channels, scan local phone folders, or add TeraBox / Drive / direct streams.
               </Text>
               <View style={styles.emptyActions}>
-                <TouchableOpacity style={styles.emptyPrimaryBtn} onPress={() => setShowAddModal(true)}>
-                  <Ionicons name="add" size={18} color="#000" />
-                  <Text style={styles.emptyPrimaryText}>Add Stream / TeraBox</Text>
+                <TouchableOpacity style={styles.emptyPrimaryBtn} onPress={() => setShowTelegramModal(true)}>
+                  <Ionicons name="paper-plane" size={17} color="#000" />
+                  <Text style={styles.emptyPrimaryText}>Connect Telegram</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.emptySecondaryBtn} onPress={() => setShowTelegramModal(true)}>
-                  <Ionicons name="paper-plane" size={17} color="#fff" />
-                  <Text style={styles.emptySecondaryText}>Connect Telegram</Text>
+                <TouchableOpacity style={styles.emptySecondaryBtn} onPress={handleScanLocalFolder}>
+                  <Ionicons name="folder-open" size={17} color="#fff" />
+                  <Text style={styles.emptySecondaryText}>Local Folder</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -630,7 +873,6 @@ function MainApp() {
           {/* Rows */}
           {renderPosterRow('Continue Watching', continueWatching, true)}
           {renderPosterRow('My List', myListItems)}
-          {renderPosterRow('Only on LocalBinge', filteredHome.slice(0, 15))}
           {renderPosterRow('TV Shows', seriesRow)}
           {renderPosterRow('Movies', moviesRow)}
           {renderPosterRow('Anime', animeRow)}
@@ -677,14 +919,14 @@ function MainApp() {
                 key="selected-grid-3"
                 data={collections.find((c) => c.name === selectedCollection)?.items || []}
                 numColumns={3}
-                keyExtractor={(i) => String(i.id)}
+                keyExtractor={(i) => i.key}
                 contentContainerStyle={{ padding: 14, paddingBottom: 110, gap: 10 }}
                 columnWrapperStyle={{ gap: 10 }}
                 renderItem={({ item }) => (
                   <TouchableOpacity
                     style={styles.gridPosterItem}
-                    onPress={() => setDetailItem(item)}
-                    onLongPress={() => handleDeleteItem(item)}
+                    onPress={() => setDetailKey(item.key)}
+                    onLongPress={() => handleDeleteGroup(item)}
                   >
                     {item.poster_url || item.backdrop_url ? (
                       <Image
@@ -698,6 +940,11 @@ function MainApp() {
                         </Text>
                       </View>
                     )}
+                    {item.isSeries && (
+                      <View style={styles.epCountBadge}>
+                        <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
+                      </View>
+                    )}
                   </TouchableOpacity>
                 )}
               />
@@ -705,19 +952,19 @@ function MainApp() {
           ) : collectionsMode === 'all' ? (
             <FlatList
               key="all-grid-3"
-              data={library}
+              data={groupedLibrary}
               numColumns={3}
-              keyExtractor={(i) => String(i.id)}
+              keyExtractor={(i) => i.key}
               contentContainerStyle={{ padding: 14, paddingBottom: 110, gap: 10 }}
               columnWrapperStyle={{ gap: 10 }}
               ListEmptyComponent={
-                <Text style={styles.emptySmall}>No media yet. Add a stream or sync from your PC.</Text>
+                <Text style={styles.emptySmall}>No media yet. Connect Telegram or scan a phone folder.</Text>
               }
               renderItem={({ item }) => (
                 <TouchableOpacity
                   style={styles.gridPosterItem}
-                  onPress={() => setDetailItem(item)}
-                  onLongPress={() => handleDeleteItem(item)}
+                  onPress={() => setDetailKey(item.key)}
+                  onLongPress={() => handleDeleteGroup(item)}
                 >
                   {item.poster_url || item.backdrop_url ? (
                     <Image
@@ -729,6 +976,11 @@ function MainApp() {
                       <Text style={styles.posterFallbackText} numberOfLines={2}>
                         {item.title}
                       </Text>
+                    </View>
+                  )}
+                  {item.isSeries && (
+                    <View style={styles.epCountBadge}>
+                      <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -813,15 +1065,16 @@ function MainApp() {
 
           <FlatList
             data={searchResults}
-            keyExtractor={(i) => String(i.id)}
+            keyExtractor={(i) => i.key}
             contentContainerStyle={{ padding: 16, paddingBottom: 110, gap: 12 }}
             ListEmptyComponent={
-              <Text style={styles.emptySmall}>No matches found for "{searchQuery}".</Text>
+              <Text style={styles.emptySmall}>No matches found for &quot;{searchQuery}&quot;.</Text>
             }
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={styles.searchRow}
-                onPress={() => setDetailItem(item)}
+                onPress={() => setDetailKey(item.key)}
+                onLongPress={() => handleDeleteGroup(item)}
               >
                 {item.poster_url || item.backdrop_url ? (
                   <Image
@@ -838,12 +1091,18 @@ function MainApp() {
                     {item.title}
                   </Text>
                   <Text style={styles.searchRowMeta} numberOfLines={1}>
-                    {[item.year, item.category.toUpperCase(), item.genres].filter(Boolean).join(' • ')}
+                    {[
+                      item.year,
+                      item.isSeries ? `${item.episodes.length} Episodes` : item.category.toUpperCase(),
+                      item.genres,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
                   </Text>
                 </View>
                 <TouchableOpacity
                   style={styles.searchPlayBtn}
-                  onPress={() => setPlayingItem(item)}
+                  onPress={() => handlePlayItem(item.primaryItem)}
                 >
                   <Ionicons name="play-circle" size={32} color="#fff" />
                 </TouchableOpacity>
@@ -855,13 +1114,13 @@ function MainApp() {
 
       {/* MY LOCALBINGE TAB */}
       {tab === 'mylocalbinge' && (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 120, gap: 20 }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 120, gap: 16 }}>
           <View style={styles.profileHeader}>
             <Image source={require('./assets/icon.png')} style={styles.profileAvatar} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.profileName}>My LocalBinge</Text>
+              <Text style={styles.profileName}>{activeProfile?.name || 'My LocalBinge'}</Text>
               <Text style={styles.profileSub}>
-                {library.length} titles • {downloadedItems.length} downloaded offline
+                {groupedLibrary.length} titles ({library.length} files) • {downloadedItems.length} offline
               </Text>
             </View>
             <TouchableOpacity style={styles.addBtnSmall} onPress={() => setShowAddModal(true)}>
@@ -870,15 +1129,60 @@ function MainApp() {
             </TouchableOpacity>
           </View>
 
+          {/* Quick Actions: Telegram + Local Phone Folders */}
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <TouchableOpacity
+              style={[styles.panelPrimaryBtn, { flex: 1 }]}
+              onPress={() => setShowTelegramModal(true)}
+            >
+              <Ionicons name="paper-plane" size={17} color="#fff" />
+              <Text style={styles.panelPrimaryText}>Telegram</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
+              onPress={handleScanLocalFolder}
+            >
+              <Ionicons name="folder-open" size={17} color="#fff" />
+              <Text style={styles.panelPrimaryText}>Local Folder</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Offline Downloads */}
+          <View style={styles.panelCard}>
+            <View style={styles.panelHeader}>
+              <Ionicons name="download" size={20} color="#22c55e" />
+              <Text style={styles.panelTitle}>Offline Downloads ({downloadedItems.length})</Text>
+            </View>
+            {downloadedItems.length === 0 ? (
+              <Text style={styles.panelDesc}>
+                Tap Download inside any movie or episode to save it for offline playback.
+              </Text>
+            ) : (
+              downloadedItems.map((g) => (
+                <TouchableOpacity
+                  key={g.key}
+                  style={styles.listItemRow}
+                  onPress={() => setDetailKey(g.key)}
+                  onLongPress={() => handleDeleteGroup(g)}
+                >
+                  <Ionicons name="checkmark-circle" size={18} color="#22c55e" />
+                  <Text style={styles.listItemText} numberOfLines={1}>
+                    {g.title}
+                  </Text>
+                  <TouchableOpacity onPress={() => handlePlayItem(g.primaryItem)}>
+                    <Ionicons name="play" size={18} color="#fff" />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+
           {/* Connect PC LAN Server */}
           <View style={styles.panelCard}>
             <View style={styles.panelHeader}>
               <Ionicons name="wifi" size={20} color="#E50914" />
-              <Text style={styles.panelTitle}>Connect PC LocalBinge (LAN)</Text>
+              <Text style={styles.panelTitle}>PC LAN Sync (Optional)</Text>
             </View>
-            <Text style={styles.panelDesc}>
-              Open LocalBinge on your Windows/Mac PC, enable LAN Server in Settings, and enter its URL below to stream & download your library.
-            </Text>
             <TextInput
               style={styles.panelInput}
               placeholder="http://192.168.1.10:48721"
@@ -903,67 +1207,10 @@ function MainApp() {
               )}
             </TouchableOpacity>
           </View>
-
-          {/* Offline Downloads */}
-          <View style={styles.panelCard}>
-            <View style={styles.panelHeader}>
-              <Ionicons name="download" size={20} color="#22c55e" />
-              <Text style={styles.panelTitle}>Offline Downloads ({downloadedItems.length})</Text>
-            </View>
-            {downloadedItems.length === 0 ? (
-              <Text style={styles.panelDesc}>
-                Tap Download inside any movie or show to watch offline without internet.
-              </Text>
-            ) : (
-              downloadedItems.map((item) => (
-                <TouchableOpacity
-                  key={item.id}
-                  style={styles.listItemRow}
-                  onPress={() => setDetailItem(item)}
-                  onLongPress={() => handleDeleteItem(item)}
-                >
-                  <Ionicons name="checkmark-circle" size={18} color="#22c55e" />
-                  <Text style={styles.listItemText} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  <TouchableOpacity onPress={() => setPlayingItem(item)}>
-                    <Ionicons name="play" size={18} color="#fff" />
-                  </TouchableOpacity>
-                </TouchableOpacity>
-              ))
-            )}
-          </View>
-
-          {/* Manage All Library Items */}
-          <View style={styles.panelCard}>
-            <View style={styles.panelHeader}>
-              <Ionicons name="library-outline" size={20} color="#fff" />
-              <Text style={styles.panelTitle}>All Saved Streams ({library.length})</Text>
-            </View>
-            {library.length === 0 ? (
-              <Text style={styles.panelDesc}>No saved streams yet.</Text>
-            ) : (
-              library.slice(0, 30).map((item) => (
-                <TouchableOpacity
-                  key={item.id}
-                  style={styles.listItemRow}
-                  onPress={() => setDetailItem(item)}
-                >
-                  <Ionicons name="film-outline" size={17} color="#888" />
-                  <Text style={styles.listItemText} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  <TouchableOpacity onPress={() => handleDeleteItem(item)}>
-                    <Ionicons name="trash-outline" size={17} color="#888" />
-                  </TouchableOpacity>
-                </TouchableOpacity>
-              ))
-            )}
-          </View>
         </ScrollView>
       )}
 
-      {/* Floating Translucent Bottom Tab Bar (matching reference) */}
+      {/* Floating Translucent Bottom Tab Bar */}
       <View style={styles.bottomBarOuter} pointerEvents="box-none">
         <View style={styles.bottomBar}>
           {(
@@ -996,7 +1243,7 @@ function MainApp() {
         </View>
       </View>
 
-      {/* Add TeraBox / Google Drive / Stream URL Modal */}
+      {/* Add TeraBox / Diskwala / Drive / Stream URL Modal */}
       <Modal visible={showAddModal} animationType="slide" transparent onRequestClose={() => setShowAddModal(false)}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
@@ -1010,7 +1257,7 @@ function MainApp() {
             <Text style={styles.inputLabel}>Video Link (TeraBox, Diskwala, Google Drive, MP4, M3U8)</Text>
             <TextInput
               style={styles.panelInput}
-              placeholder="https://terabox.com/s/... or https://diskwala.com/app/..."
+              placeholder="https://terabox.com/s/... or https://drive.google.com/..."
               placeholderTextColor="#666"
               value={streamUrlInput}
               onChangeText={setStreamUrlInput}
@@ -1050,38 +1297,37 @@ function MainApp() {
               {addingStream ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
-                <Text style={styles.panelPrimaryText}>Resolve & Add to Library</Text>
+                <Text style={styles.panelPrimaryText}>Resolve &amp; Add to Library</Text>
               )}
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* Detail Modal */}
-      {detailItem && (
+      {/* Detail Modal (Series Episodes + Movie Versions) */}
+      {detailGroup && (
         <DetailModal
-          media={detailItem}
-          suggestions={getSuggestions(detailItem)}
-          onClose={() => setDetailItem(null)}
+          group={detailGroup}
+          suggestions={getSuggestions(detailGroup)}
+          onClose={() => setDetailKey(null)}
           onPlay={(item) => {
-            setDetailItem(null);
+            setDetailKey(null);
             handlePlayItem(item);
           }}
           onToggleMyList={handleToggleMyList}
           onDownloaded={async (id, localUri) => {
             await saveMobileOfflineUri(id, localUri);
             await reloadLibrary();
-            setDetailItem((prev) => (prev && prev.id === id ? { ...prev, offline_uri: localUri } : prev));
           }}
-          onDelete={handleDeleteItem}
-          onSelectSuggestion={(item) => setDetailItem(item)}
+          onDelete={handleDeleteGroup}
+          onSelectSuggestion={(g) => setDetailKey(g.key)}
         />
       )}
 
-      {/* Standalone Telegram Connect & Channel Scanner Modal */}
+      {/* Standalone Telegram Connect & 100-Batch Channel Scanner Modal */}
       <Modal visible={showTelegramModal} animationType="slide" transparent onRequestClose={() => setShowTelegramModal(false)}>
         <View style={styles.modalBackdrop}>
-          <ScrollView style={{ maxHeight: '85%' }} contentContainerStyle={styles.modalCard}>
+          <ScrollView style={{ maxHeight: '88%' }} contentContainerStyle={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Telegram Channels</Text>
               <TouchableOpacity onPress={() => setShowTelegramModal(false)}>
@@ -1178,11 +1424,8 @@ function MainApp() {
                           setTgAuthStep('creds');
                         } catch (e: unknown) {
                           const msg = e instanceof Error ? e.message : String(e);
-                          if (msg === '2FA_REQUIRED') {
-                            setTgAuthStep('2fa');
-                          } else {
-                            Alert.alert('Verification Failed', msg);
-                          }
+                          if (msg === '2FA_REQUIRED') setTgAuthStep('2fa');
+                          else Alert.alert('Verification Failed', msg);
                         } finally {
                           setTgBusy(false);
                         }
@@ -1225,13 +1468,20 @@ function MainApp() {
                     style={[styles.addBtnSmall, { paddingHorizontal: 14 }]}
                     disabled={tgBusy}
                     onPress={async () => {
-                      if (!tgChannelInput.trim()) return;
+                      if (!tgChannelInput.trim() || !activeProfileId) return;
                       setTgBusy(true);
-                      setTgScanStatus('Starting scan...');
+                      setTgScanPaused(false);
+                      setTgScanStatus('Starting 100-batch scan...');
                       try {
                         const { scanMobileTelegramChannel } = await import('./src/telegram');
-                        const count = await scanMobileTelegramChannel(tgChannelInput.trim(), 'auto', setTgScanStatus);
-                        await reloadLibrary();
+                        const count = await scanMobileTelegramChannel(
+                          tgChannelInput.trim(),
+                          activeProfileId,
+                          'auto',
+                          setTgScanStatus,
+                          async () => reloadLibrary(activeProfileId)
+                        );
+                        await reloadLibrary(activeProfileId);
                         setTgScanStatus(`Done! Imported ${count} videos.`);
                       } catch (e: unknown) {
                         setTgScanStatus('');
@@ -1244,6 +1494,36 @@ function MainApp() {
                     <Text style={styles.addBtnSmallText}>Scan</Text>
                   </TouchableOpacity>
                 </View>
+
+                {tgBusy && (
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TouchableOpacity
+                      style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
+                      onPress={async () => {
+                        const tg = await import('./src/telegram');
+                        if (tgScanPaused) {
+                          tg.resumeMobileScan();
+                          setTgScanPaused(false);
+                        } else {
+                          tg.pauseMobileScan();
+                          setTgScanPaused(true);
+                        }
+                      }}
+                    >
+                      <Text style={styles.panelPrimaryText}>{tgScanPaused ? 'Resume' : 'Pause'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#7f1d1d' }]}
+                      onPress={async () => {
+                        const tg = await import('./src/telegram');
+                        tg.stopMobileScan();
+                        setTgScanStatus('Scan stopped.');
+                      }}
+                    >
+                      <Text style={styles.panelPrimaryText}>Stop</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
 
                 <TouchableOpacity
                   style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
@@ -1278,12 +1558,20 @@ function MainApp() {
                     <TouchableOpacity
                       disabled={tgBusy}
                       onPress={async () => {
+                        if (!activeProfileId) return;
                         setTgBusy(true);
+                        setTgScanPaused(false);
                         setTgScanStatus(`Scanning ${d.title}...`);
                         try {
                           const { scanMobileTelegramChannel } = await import('./src/telegram');
-                          const count = await scanMobileTelegramChannel(d.target, 'auto', setTgScanStatus);
-                          await reloadLibrary();
+                          const count = await scanMobileTelegramChannel(
+                            d.target,
+                            activeProfileId,
+                            'auto',
+                            setTgScanStatus,
+                            async () => reloadLibrary(activeProfileId)
+                          );
+                          await reloadLibrary(activeProfileId);
                           setTgScanStatus(`Done! Imported ${count} videos from ${d.title}.`);
                         } catch (e: unknown) {
                           setTgScanStatus('');
@@ -1303,17 +1591,72 @@ function MainApp() {
         </View>
       </Modal>
 
-      {/* Telegram Video Buffering Overlay */}
+      {/* Header Scan Status Modal (Pause / Resume / Stop) */}
+      <Modal visible={showScanModal} animationType="fade" transparent onRequestClose={() => setShowScanModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Scan Status</Text>
+              <TouchableOpacity onPress={() => setShowScanModal(false)}>
+                <Ionicons name="close" size={24} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.panelDesc}>{tgScanStatus || 'Idle'}</Text>
+            {tgBusy && (
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
+                  onPress={async () => {
+                    const tg = await import('./src/telegram');
+                    if (tgScanPaused) {
+                      tg.resumeMobileScan();
+                      setTgScanPaused(false);
+                    } else {
+                      tg.pauseMobileScan();
+                      setTgScanPaused(true);
+                    }
+                  }}
+                >
+                  <Text style={styles.panelPrimaryText}>{tgScanPaused ? 'Resume' : 'Pause'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#7f1d1d' }]}
+                  onPress={async () => {
+                    const tg = await import('./src/telegram');
+                    tg.stopMobileScan();
+                    setShowScanModal(false);
+                  }}
+                >
+                  <Text style={styles.panelPrimaryText}>Stop</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Cancelable Telegram Video Buffering Overlay */}
       {tgBufferingTitle && (
         <Modal visible transparent animationType="fade">
-          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.86)', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.88)', alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14 }}>
             <ActivityIndicator size="large" color="#E50914" />
-            <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
+            <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700', textAlign: 'center' }}>
               Fetching from Telegram... {tgBufferingPct}%
             </Text>
-            <Text style={{ color: '#9ca3af', fontSize: 13, marginTop: 6, textAlign: 'center' }} numberOfLines={1}>
+            {tgBufferingBytes.total > 0 && (
+              <Text style={{ color: '#38bdf8', fontSize: 13, fontWeight: '600' }}>
+                {formatMb(tgBufferingBytes.done)} / {formatMb(tgBufferingBytes.total)}
+              </Text>
+            )}
+            <Text style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center' }} numberOfLines={2}>
               {tgBufferingTitle}
             </Text>
+            <TouchableOpacity
+              style={{ backgroundColor: '#262626', paddingHorizontal: 24, paddingVertical: 10, borderRadius: 999, marginTop: 6 }}
+              onPress={() => tgAbortRef.current?.abort()}
+            >
+              <Text style={{ color: '#fff', fontWeight: '700' }}>Cancel</Text>
+            </TouchableOpacity>
           </View>
         </Modal>
       )}
@@ -1331,7 +1674,6 @@ function MainApp() {
             </TouchableOpacity>
           </View>
 
-          {/* Settings Category Tabs */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -1372,10 +1714,20 @@ function MainApp() {
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18, gap: 16 }}>
             {settingsTab === 'library' && (
               <View style={styles.panelCard}>
-                <Text style={styles.panelTitle}>Library Overview</Text>
+                <Text style={styles.panelTitle}>Library Overview ({activeProfile?.name})</Text>
                 <Text style={styles.panelDesc}>
-                  {library.length} total titles • {library.filter((m) => !m.poster_url).length} missing posters • {downloadedItems.length} downloaded offline
+                  {groupedLibrary.length} titles ({library.length} files) • {groupedLibrary.filter((m) => !m.poster_url).length} missing posters • {downloadedItems.length} offline
                 </Text>
+                <TouchableOpacity
+                  style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
+                  onPress={() => {
+                    setShowSettingsModal(false);
+                    handleScanLocalFolder();
+                  }}
+                >
+                  <Ionicons name="folder-open-outline" size={18} color="#fff" />
+                  <Text style={styles.panelPrimaryText}>Scan Local Phone Folder</Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.panelPrimaryBtn}
                   onPress={async () => {
@@ -1393,18 +1745,21 @@ function MainApp() {
                         item.media_type === 'episode' ? 'series' : 'movie'
                       );
                       if (meta?.poster_url) {
-                        await upsertMobileMedia({
-                          ...item,
-                          poster_url: meta.poster_url,
-                          backdrop_url: meta.backdrop_url || meta.poster_url,
-                          overview: item.overview || meta.overview,
-                          genres: item.genres || meta.genres,
-                          year: item.year || meta.year,
-                        });
+                        await upsertMobileMedia(
+                          {
+                            ...item,
+                            poster_url: meta.poster_url,
+                            backdrop_url: meta.backdrop_url || meta.poster_url,
+                            overview: item.overview || meta.overview,
+                            genres: item.genres || meta.genres,
+                            year: item.year || meta.year,
+                          },
+                          activeProfileId
+                        );
                         updated += 1;
                       }
                     }
-                    await reloadLibrary();
+                    await reloadLibrary(activeProfileId);
                     setPosterFetchProgress(`Done! Fetched ${updated} new posters.`);
                   }}
                 >
@@ -1417,22 +1772,22 @@ function MainApp() {
                 <TouchableOpacity
                   style={[styles.panelPrimaryBtn, { backgroundColor: '#7f1d1d', marginTop: 6 }]}
                   onPress={() => {
-                    Alert.alert('Clear Library', 'Remove all imported streams and metadata from this device?', [
+                    Alert.alert('Clear Profile Library', `Remove all imported media from "${activeProfile?.name}"?`, [
                       { text: 'Cancel', style: 'cancel' },
                       {
                         text: 'Clear All',
                         style: 'destructive',
                         onPress: async () => {
-                          await clearAllMobileMedia();
-                          await reloadLibrary();
-                          setPosterFetchProgress('Library cleared.');
+                          await clearAllMobileMedia(activeProfileId);
+                          await reloadLibrary(activeProfileId);
+                          setPosterFetchProgress('Profile library cleared.');
                         },
                       },
                     ]);
                   }}
                 >
                   <Ionicons name="trash-outline" size={18} color="#fff" />
-                  <Text style={styles.panelPrimaryText}>Clear Local Library &amp; Cache</Text>
+                  <Text style={styles.panelPrimaryText}>Clear Profile Library &amp; Cache</Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -1454,7 +1809,7 @@ function MainApp() {
                 </View>
 
                 <Text style={[styles.inputLabel, { marginTop: 10 }]}>
-                  Active Profile: {profiles.find((p) => p.id === activeProfileId)?.name || 'Vivek'}
+                  Active Profile: {activeProfile?.name || 'Vivek'}
                 </Text>
                 <TextInput
                   style={styles.panelInput}
@@ -1487,11 +1842,12 @@ function MainApp() {
                   style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
                   onPress={() => {
                     setShowSettingsModal(false);
-                    setShowProfilePicker(true);
+                    setLibrary([]);
+                    setActiveProfileId(null);
                   }}
                 >
                   <Ionicons name="people-outline" size={18} color="#fff" />
-                  <Text style={styles.panelPrimaryText}>Switch / Add Profiles</Text>
+                  <Text style={styles.panelPrimaryText}>Lock &amp; Switch Profile</Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -1541,7 +1897,7 @@ function MainApp() {
             {settingsTab === 'updates' && (
               <View style={styles.panelCard}>
                 <Text style={styles.panelTitle}>LocalBinge Android</Text>
-                <Text style={styles.panelDesc}>Installed Version: v0.1.4 • Long-press any poster to delete.</Text>
+                <Text style={styles.panelDesc}>Installed Version: v0.1.6 • Long-press any poster to delete.</Text>
                 <TouchableOpacity
                   style={styles.panelPrimaryBtn}
                   onPress={async () => {
@@ -1581,143 +1937,6 @@ function MainApp() {
         </SafeAreaView>
       </Modal>
 
-      {/* Netflix-Style Who's Watching Profile Picker with PIN Lock */}
-      <Modal visible={showProfilePicker && !showSplash} animationType="fade" onRequestClose={() => setShowProfilePicker(false)}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-          <Image source={require('./assets/icon.png')} style={{ width: 52, height: 52, borderRadius: 12, marginBottom: 16 }} />
-          <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 28 }}>Who&apos;s Watching?</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 22, marginBottom: 28 }}>
-            {profiles.map((p) => (
-              <TouchableOpacity
-                key={p.id}
-                style={{ alignItems: 'center', gap: 8 }}
-                onPress={async () => {
-                  if (p.pin) {
-                    setPinPromptProfile(p);
-                    setPinInput('');
-                    setPinError('');
-                  } else {
-                    setActiveProfileId(p.id);
-                    await setSetting('active_profile_id', p.id);
-                    setShowProfilePicker(false);
-                  }
-                }}
-              >
-                <View
-                  style={{
-                    width: 88,
-                    height: 88,
-                    borderRadius: 14,
-                    backgroundColor: p.color,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderWidth: activeProfileId === p.id ? 2.5 : 0,
-                    borderColor: '#fff',
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 34, fontWeight: '900' }}>{p.name[0].toUpperCase()}</Text>
-                  {p.pin ? (
-                    <View style={{ position: 'absolute', bottom: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 8, padding: 3 }}>
-                      <Ionicons name="lock-closed" size={12} color="#fff" />
-                    </View>
-                  ) : null}
-                </View>
-                <Text style={{ color: '#e5e5e5', fontSize: 14, fontWeight: '600' }}>{p.name}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          {pinPromptProfile ? (
-            <View style={{ width: '100%', maxWidth: 280, backgroundColor: '#161616', padding: 16, borderRadius: 14, gap: 10, borderWidth: 1, borderColor: '#333' }}>
-              <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15, textAlign: 'center' }}>
-                Enter PIN for {pinPromptProfile.name}
-              </Text>
-              <TextInput
-                style={[styles.panelInput, { textAlign: 'center', fontSize: 20, letterSpacing: 8 }]}
-                placeholder="••••"
-                placeholderTextColor="#666"
-                keyboardType="numeric"
-                maxLength={4}
-                secureTextEntry
-                value={pinInput}
-                onChangeText={setPinInput}
-              />
-              {pinError ? <Text style={{ color: '#f87171', fontSize: 12, textAlign: 'center' }}>{pinError}</Text> : null}
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <TouchableOpacity
-                  style={[styles.panelPrimaryBtn, { flex: 1, backgroundColor: '#262626' }]}
-                  onPress={() => setPinPromptProfile(null)}
-                >
-                  <Text style={styles.panelPrimaryText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.panelPrimaryBtn, { flex: 1 }]}
-                  onPress={async () => {
-                    if (verifyProfilePin(pinPromptProfile, pinInput)) {
-                      setActiveProfileId(pinPromptProfile.id);
-                      await setSetting('active_profile_id', pinPromptProfile.id);
-                      setPinPromptProfile(null);
-                      setShowProfilePicker(false);
-                    } else {
-                      setPinError('Incorrect PIN');
-                    }
-                  }}
-                >
-                  <Text style={styles.panelPrimaryText}>Unlock</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          ) : (
-            <View style={{ width: '100%', maxWidth: 300, gap: 8 }}>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <TextInput
-                  style={[styles.panelInput, { flex: 1 }]}
-                  placeholder="New profile name..."
-                  placeholderTextColor="#666"
-                  value={newProfileName}
-                  onChangeText={setNewProfileName}
-                />
-                <TextInput
-                  style={[styles.panelInput, { width: 88, textAlign: 'center' }]}
-                  placeholder="PIN"
-                  placeholderTextColor="#666"
-                  keyboardType="numeric"
-                  maxLength={4}
-                  secureTextEntry
-                  value={newProfilePin}
-                  onChangeText={setNewProfilePin}
-                />
-              </View>
-              <TouchableOpacity
-                style={styles.panelPrimaryBtn}
-                onPress={async () => {
-                  const n = newProfileName.trim();
-                  if (!n) return;
-                  const cleanPin = newProfilePin.replace(/\D/g, '').slice(0, 4);
-                  const colors = ['#E50914', '#2563eb', '#16a34a', '#9333ea', '#d97706'];
-                  const nextProfile: MobileProfile = {
-                    id: String(Date.now()),
-                    name: n,
-                    color: colors[profiles.length % colors.length],
-                    pin: cleanPin || undefined,
-                  };
-                  const nextList = [...profiles, nextProfile];
-                  setProfiles(nextList);
-                  setActiveProfileId(nextProfile.id);
-                  await setSetting('profiles_json', JSON.stringify(nextList));
-                  await setSetting('active_profile_id', nextProfile.id);
-                  setNewProfileName('');
-                  setNewProfilePin('');
-                  setShowProfilePicker(false);
-                }}
-              >
-                <Text style={styles.panelPrimaryText}>+ Add Profile</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-        </SafeAreaView>
-      </Modal>
-
       {/* Native ExoPlayer Modal */}
       {playingItem && (
         <PlayerModal
@@ -1729,57 +1948,6 @@ function MainApp() {
             await reloadLibrary();
           }}
         />
-      )}
-
-      {/* Animated Netflix-style Launch Splash */}
-      {showSplash && (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              backgroundColor: '#0a0a0a',
-              alignItems: 'center',
-              justifyContent: 'center',
-              opacity: splashOpacity,
-              zIndex: 999,
-            },
-          ]}
-        >
-          <View
-            style={{
-              position: 'absolute',
-              width: 280,
-              height: 280,
-              borderRadius: 140,
-              backgroundColor: 'rgba(229, 9, 20, 0.16)',
-            }}
-          />
-          <Animated.Image
-            source={require('./assets/icon.png')}
-            style={{
-              width: 96,
-              height: 96,
-              borderRadius: 22,
-              transform: [{ scale: splashLogoScale }],
-            }}
-          />
-          <Animated.View
-            style={{
-              marginTop: 18,
-              opacity: splashWordOpacity,
-              transform: [{ translateY: splashWordY }],
-              flexDirection: 'row',
-            }}
-          >
-            <Text style={{ color: '#ffffff', fontSize: 34, fontWeight: '900', letterSpacing: -0.5 }}>
-              Local
-            </Text>
-            <Text style={{ color: '#E50914', fontSize: 34, fontWeight: '900', letterSpacing: -0.5 }}>
-              Binge
-            </Text>
-          </Animated.View>
-        </Animated.View>
       )}
     </SafeAreaView>
   );
@@ -1857,14 +2025,6 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 6,
-    backgroundColor: '#E50914',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoLetter: {
-    color: '#fff',
-    fontWeight: '900',
-    fontSize: 17,
   },
   topTitle: {
     color: '#fff',
@@ -1874,7 +2034,7 @@ const styles = StyleSheet.create({
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 12,
   },
   topIconBtn: {
     padding: 4,
@@ -2073,6 +2233,20 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 6,
   },
+  epCountBadge: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    backgroundColor: 'rgba(229,9,20,0.88)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  epCountText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '800',
+  },
   offlineBadge: {
     position: 'absolute',
     top: 6,
@@ -2235,14 +2409,6 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 10,
-    backgroundColor: '#E50914',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  profileLetter: {
-    color: '#fff',
-    fontSize: 22,
-    fontWeight: '900',
   },
   profileName: {
     color: '#fff',

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanMobileTitle,
+  detectMobileQuality,
+  groupMobileLibrary,
   isCombinedOrSplit,
   parseMobileFilename,
   verifyProfilePin,
@@ -72,5 +74,72 @@ describe('mobile stream URL detection & resolution', () => {
 
     const direct = await resolveMobileStreamUrl('https://cdn.example.com/movie.mp4', 'Direct Film');
     expect(direct.streamUrl).toBe('https://cdn.example.com/movie.mp4');
+  });
+});
+
+describe('mobile library grouping', () => {
+  it('groups episodes into 1 Series card and multi-quality movies into 1 Movie card', () => {
+    const grouped = groupMobileLibrary([
+      {
+        id: 1,
+        title: 'The Good Doctor S01E02',
+        media_type: 'episode',
+        category: 'series',
+        stream_url: 'tg://ch/2',
+        series_title: 'The Good Doctor',
+        season_number: 1,
+        episode_number: 2,
+        duration: 2400,
+        position: 0,
+        in_my_list: 0,
+      },
+      {
+        id: 2,
+        title: 'The Good Doctor S01E01',
+        media_type: 'episode',
+        category: 'series',
+        stream_url: 'tg://ch/1',
+        series_title: 'The Good Doctor',
+        season_number: 1,
+        episode_number: 1,
+        duration: 2400,
+        position: 120,
+        in_my_list: 1,
+      },
+      {
+        id: 3,
+        title: 'Inception 720p.mkv',
+        media_type: 'movie',
+        category: 'movie',
+        stream_url: 'tg://ch/3',
+        year: 2010,
+        duration: 7200,
+        position: 0,
+        in_my_list: 0,
+      },
+      {
+        id: 4,
+        title: 'Inception 1080p.mkv',
+        media_type: 'movie',
+        category: 'movie',
+        stream_url: 'tg://ch/4',
+        year: 2010,
+        duration: 7200,
+        position: 0,
+        in_my_list: 0,
+      },
+    ]);
+
+    expect(grouped).toHaveLength(2);
+    const series = grouped.find((g) => g.isSeries)!;
+    expect(series.title).toBe('The Good Doctor');
+    expect(series.episodes).toHaveLength(2);
+    expect(series.episodes[0].episode_number).toBe(1);
+    expect(series.in_my_list).toBe(1);
+
+    const movie = grouped.find((g) => !g.isSeries)!;
+    expect(movie.title).toBe('Inception');
+    expect(movie.versions).toHaveLength(2);
+    expect(detectMobileQuality(movie.primaryItem.title)).toBe(1080);
   });
 });

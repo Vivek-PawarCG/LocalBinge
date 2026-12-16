@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -11,21 +11,22 @@ import {
 import * as FileSystem from 'expo-file-system/legacy';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { MobileMediaItem } from '../types';
+import { MobileGroupedItem, MobileMediaItem } from '../types';
+import { detectMobileQuality } from '../utils';
 
 interface DetailModalProps {
-  media: MobileMediaItem;
-  suggestions: MobileMediaItem[];
+  group: MobileGroupedItem;
+  suggestions: MobileGroupedItem[];
   onClose: () => void;
   onPlay: (item: MobileMediaItem) => void;
-  onToggleMyList: (item: MobileMediaItem) => void;
+  onToggleMyList: (group: MobileGroupedItem) => void;
   onDownloaded: (id: number, localUri: string) => void;
-  onDelete?: (item: MobileMediaItem) => void;
-  onSelectSuggestion: (item: MobileMediaItem) => void;
+  onDelete?: (group: MobileGroupedItem) => void;
+  onSelectSuggestion: (group: MobileGroupedItem) => void;
 }
 
 export const DetailModal: React.FC<DetailModalProps> = ({
-  media,
+  group,
   suggestions,
   onClose,
   onPlay,
@@ -34,58 +35,92 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onDelete,
   onSelectSuggestion,
 }) => {
-  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [downloadPctById, setDownloadPctById] = useState<Record<number, number>>({});
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
+  const [selectedVersionId, setSelectedVersionId] = useState<number>(group.primaryItem.id);
 
-  const bg = media.backdrop_url || media.poster_url;
-  const isOffline = Boolean(media.offline_uri);
+  const seasons = useMemo(() => {
+    if (!group.isSeries) return [];
+    const set = new Set<number>();
+    for (const ep of group.episodes) {
+      set.add(ep.season_number || 1);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [group]);
 
-  const handleDownload = async () => {
-    const isTg = media.stream_url?.startsWith('tg://');
-    if (!media.stream_url || (!isTg && !/^https?:\/\//i.test(media.stream_url))) {
+  const [selectedSeason, setSelectedSeason] = useState<number>(seasons[0] || 1);
+
+  const activeMovieItem = useMemo(() => {
+    if (group.isSeries) return group.primaryItem;
+    return group.versions.find((v) => v.id === selectedVersionId) || group.primaryItem;
+  }, [group, selectedVersionId]);
+
+  const seasonEpisodes = useMemo(() => {
+    if (!group.isSeries) return [];
+    return group.episodes.filter((e) => (e.season_number || 1) === selectedSeason);
+  }, [group, selectedSeason]);
+
+  const bg = group.backdrop_url || group.poster_url;
+  const isPrimaryOffline = Boolean(activeMovieItem.offline_uri);
+  const primaryPct = downloadPctById[activeMovieItem.id];
+
+  const handleDownloadItem = async (target: MobileMediaItem) => {
+    const isTg = target.stream_url?.startsWith('tg://');
+    if (!target.stream_url || (!isTg && !/^https?:\/\//i.test(target.stream_url))) {
       setDownloadErr('Only Telegram, HTTP/LAN, TeraBox, or Drive links can be downloaded.');
       return;
     }
     setDownloadErr(null);
-    setDownloadPct(0);
+    setDownloadPctById((prev) => ({ ...prev, [target.id]: 0 }));
     try {
-      const safeName = media.title.replace(/[^a-z0-9._-]+/gi, '_');
-      const dest = `${FileSystem.documentDirectory}${safeName}_${media.id}.mp4`;
+      const safeName = target.title.replace(/[^a-z0-9._-]+/gi, '_');
+      const dest = `${FileSystem.documentDirectory}${safeName}_${target.id}.mp4`;
       if (isTg) {
         const { downloadMobileTelegramVideo } = await import('../telegram');
-        const localUri = await downloadMobileTelegramVideo(media.stream_url, dest, (pct) =>
-          setDownloadPct(pct)
+        const localUri = await downloadMobileTelegramVideo(target.stream_url, dest, (pct) =>
+          setDownloadPctById((prev) => ({ ...prev, [target.id]: pct }))
         );
-        setDownloadPct(100);
-        onDownloaded(media.id, localUri);
+        setDownloadPctById((prev) => ({ ...prev, [target.id]: 100 }));
+        onDownloaded(target.id, localUri);
         return;
       }
       const resumable = FileSystem.createDownloadResumable(
-        media.stream_url,
+        target.stream_url,
         dest,
         {},
         (prog) => {
           if (prog.totalBytesExpectedToWrite > 0) {
-            setDownloadPct(
-              Math.round((prog.totalBytesWritten / prog.totalBytesExpectedToWrite) * 100)
-            );
+            const pct = Math.round((prog.totalBytesWritten / prog.totalBytesExpectedToWrite) * 100);
+            setDownloadPctById((prev) => ({ ...prev, [target.id]: pct }));
           }
         }
       );
       const res = await resumable.downloadAsync();
       if (res?.uri) {
-        setDownloadPct(100);
-        onDownloaded(media.id, res.uri);
+        setDownloadPctById((prev) => ({ ...prev, [target.id]: 100 }));
+        onDownloaded(target.id, res.uri);
       }
     } catch (err) {
-      setDownloadPct(null);
+      setDownloadPctById((prev) => {
+        const copy = { ...prev };
+        delete copy[target.id];
+        return copy;
+      });
       setDownloadErr(err instanceof Error ? err.message : 'Download failed');
     }
   };
 
+  const playLabel = group.isSeries
+    ? `${group.primaryItem.position > 5 ? 'Resume' : 'Play'} S${String(
+        group.primaryItem.season_number || 1
+      ).padStart(2, '0')}E${String(group.primaryItem.episode_number || 1).padStart(2, '0')}`
+    : activeMovieItem.position > 5
+    ? 'Resume'
+    : 'Play';
+
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
-      <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
+      <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 48 }}>
         <View style={styles.hero}>
           {bg ? (
             <Image source={{ uri: bg }} style={styles.heroImg} resizeMode="cover" />
@@ -99,57 +134,81 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         </View>
 
         <View style={styles.body}>
-          <Text style={styles.title}>{media.title}</Text>
+          <Text style={styles.title}>{group.title}</Text>
           <Text style={styles.meta}>
-            {[media.year, media.genres, isOffline ? 'Downloaded Offline' : 'Stream']
+            {[
+              group.year,
+              group.genres,
+              group.isSeries ? `${group.episodes.length} Episodes` : isPrimaryOffline ? 'Offline Ready' : 'Stream',
+            ]
               .filter(Boolean)
               .join('  •  ')}
           </Text>
+
+          {/* Multi-Quality Selector for Movies */}
+          {!group.isSeries && group.versions.length > 1 && (
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+              {group.versions.map((v) => {
+                const q = detectMobileQuality(v.title);
+                const label = q > 0 ? `${q}p` : 'HD';
+                const active = v.id === activeMovieItem.id;
+                return (
+                  <TouchableOpacity
+                    key={v.id}
+                    style={[styles.qualityChip, active && styles.qualityChipActive]}
+                    onPress={() => setSelectedVersionId(v.id)}
+                  >
+                    <Text style={[styles.qualityText, active && { color: '#000' }]}>{label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
 
           <TouchableOpacity
             style={styles.playBtn}
             onPress={() => {
               onClose();
-              onPlay(media);
+              onPlay(activeMovieItem);
             }}
           >
             <Ionicons name="play" size={20} color="#000" />
-            <Text style={styles.playText}>
-              {media.position > 5 ? 'Resume' : 'Play'}
-            </Text>
+            <Text style={styles.playText}>{playLabel}</Text>
           </TouchableOpacity>
 
           <View style={styles.actionRow}>
-            <TouchableOpacity style={styles.actionBtn} onPress={() => onToggleMyList(media)}>
+            <TouchableOpacity style={styles.actionBtn} onPress={() => onToggleMyList(group)}>
               <Ionicons
-                name={media.in_my_list ? 'checkmark' : 'add'}
+                name={group.in_my_list ? 'checkmark' : 'add'}
                 size={22}
-                color={media.in_my_list ? '#46d369' : '#fff'}
+                color={group.in_my_list ? '#46d369' : '#fff'}
               />
               <Text style={styles.actionLabel}>My List</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.actionBtn}
-              disabled={isOffline || (downloadPct !== null && downloadPct < 100)}
-              onPress={handleDownload}
-            >
-              <Ionicons
-                name={isOffline || downloadPct === 100 ? 'checkmark-circle' : 'download-outline'}
-                size={22}
-                color={isOffline || downloadPct === 100 ? '#46d369' : '#fff'}
-              />
-              <Text style={styles.actionLabel}>
-                {isOffline || downloadPct === 100
-                  ? 'Saved'
-                  : downloadPct !== null
-                  ? `${downloadPct}%`
-                  : 'Download'}
-              </Text>
-            </TouchableOpacity>
+            {!group.isSeries && (
+              <TouchableOpacity
+                style={styles.actionBtn}
+                disabled={isPrimaryOffline || (primaryPct !== undefined && primaryPct < 100)}
+                onPress={() => handleDownloadItem(activeMovieItem)}
+              >
+                <Ionicons
+                  name={isPrimaryOffline || primaryPct === 100 ? 'checkmark-circle' : 'download-outline'}
+                  size={22}
+                  color={isPrimaryOffline || primaryPct === 100 ? '#46d369' : '#fff'}
+                />
+                <Text style={styles.actionLabel}>
+                  {isPrimaryOffline || primaryPct === 100
+                    ? 'Saved'
+                    : primaryPct !== undefined
+                    ? `${primaryPct}%`
+                    : 'Download'}
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {onDelete && (
-              <TouchableOpacity style={styles.actionBtn} onPress={() => onDelete(media)}>
+              <TouchableOpacity style={styles.actionBtn} onPress={() => onDelete(group)}>
                 <Ionicons name="trash-outline" size={22} color="#f87171" />
                 <Text style={[styles.actionLabel, { color: '#f87171' }]}>Remove</Text>
               </TouchableOpacity>
@@ -158,15 +217,78 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
           {downloadErr && <Text style={styles.errText}>{downloadErr}</Text>}
 
-          {media.overview ? <Text style={styles.overview}>{media.overview}</Text> : null}
+          {group.overview ? <Text style={styles.overview}>{group.overview}</Text> : null}
+
+          {/* Episodes List for Series */}
+          {group.isSeries && (
+            <View style={{ marginTop: 22 }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 14 }}>
+                {seasons.map((s) => (
+                  <TouchableOpacity
+                    key={s}
+                    style={[styles.seasonTab, selectedSeason === s && styles.seasonTabActive]}
+                    onPress={() => setSelectedSeason(s)}
+                  >
+                    <Text style={[styles.seasonTabText, selectedSeason === s && { color: '#000' }]}>
+                      Season {s}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              <View style={{ gap: 10 }}>
+                {seasonEpisodes.map((ep) => {
+                  const epPct = downloadPctById[ep.id];
+                  const epOffline = Boolean(ep.offline_uri);
+                  return (
+                    <TouchableOpacity
+                      key={ep.id}
+                      style={styles.epRow}
+                      onPress={() => {
+                        onClose();
+                        onPlay(ep);
+                      }}
+                    >
+                      <View style={styles.epPlayIcon}>
+                        <Ionicons name="play" size={16} color="#fff" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.epTitle} numberOfLines={1}>
+                          {ep.episode_number ? `E${String(ep.episode_number).padStart(2, '0')} • ` : ''}
+                          {ep.title}
+                        </Text>
+                        <Text style={styles.epMeta}>
+                          {epOffline ? 'Downloaded Offline' : ep.position > 5 ? 'In Progress' : 'Tap to play'}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={{ padding: 8 }}
+                        disabled={epOffline || (epPct !== undefined && epPct < 100)}
+                        onPress={() => handleDownloadItem(ep)}
+                      >
+                        <Ionicons
+                          name={epOffline || epPct === 100 ? 'checkmark-circle' : 'download-outline'}
+                          size={20}
+                          color={epOffline || epPct === 100 ? '#46d369' : '#d4d4d4'}
+                        />
+                        {epPct !== undefined && epPct < 100 ? (
+                          <Text style={{ color: '#38bdf8', fontSize: 10, textAlign: 'center' }}>{epPct}%</Text>
+                        ) : null}
+                      </TouchableOpacity>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
 
           {suggestions.length > 0 && (
-            <View style={{ marginTop: 24 }}>
+            <View style={{ marginTop: 26 }}>
               <Text style={styles.sectionTitle}>More Like This</Text>
               <View style={styles.grid}>
                 {suggestions.map((s) => (
                   <TouchableOpacity
-                    key={s.id}
+                    key={s.key}
                     style={styles.gridCard}
                     onPress={() => onSelectSuggestion(s)}
                   >
@@ -177,8 +299,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         resizeMode="cover"
                       />
                     ) : (
-                      <View style={[styles.gridImg, styles.placeholder]}>
-                        <Text style={styles.placeholderText} numberOfLines={2}>
+                      <View style={[styles.gridImg, styles.gridFallback]}>
+                        <Text style={styles.gridFallbackText} numberOfLines={2}>
                           {s.title}
                         </Text>
                       </View>
@@ -198,7 +320,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0a0a0a' },
   hero: { height: 280, position: 'relative' },
   heroImg: { width: '100%', height: '100%' },
-  grad: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 140 },
+  grad: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
   closeBtn: {
     position: 'absolute',
     top: 44,
@@ -206,33 +328,71 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(0,0,0,0.7)',
+    backgroundColor: 'rgba(0,0,0,0.65)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  body: { paddingHorizontal: 18 },
-  title: { color: '#fff', fontSize: 26, fontWeight: '800', marginBottom: 6 },
-  meta: { color: '#b3b3b3', fontSize: 13, marginBottom: 16 },
+  body: { paddingHorizontal: 18, marginTop: -24 },
+  title: { color: '#fff', fontSize: 24, fontWeight: '800' },
+  meta: { color: '#a3a3a3', fontSize: 13, marginTop: 6 },
+  qualityChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#242424',
+    borderWidth: 1,
+    borderColor: '#3a3a3a',
+  },
+  qualityChipActive: { backgroundColor: '#fff', borderColor: '#fff' },
+  qualityText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   playBtn: {
+    marginTop: 16,
     backgroundColor: '#fff',
-    borderRadius: 6,
-    paddingVertical: 11,
+    borderRadius: 8,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    marginBottom: 14,
   },
-  playText: { color: '#000', fontSize: 15, fontWeight: '800' },
-  actionRow: { flexDirection: 'row', gap: 28, marginBottom: 16, paddingHorizontal: 8 },
+  playText: { color: '#000', fontSize: 16, fontWeight: '700' },
+  actionRow: { flexDirection: 'row', gap: 28, marginTop: 18 },
   actionBtn: { alignItems: 'center', gap: 4 },
-  actionLabel: { color: '#d4d4d4', fontSize: 11.5 },
-  errText: { color: '#ff6b72', fontSize: 12, marginBottom: 10 },
-  overview: { color: '#d4d4d4', fontSize: 14, lineHeight: 20 },
+  actionLabel: { color: '#d4d4d4', fontSize: 12 },
+  errText: { color: '#f87171', fontSize: 12, marginTop: 10 },
+  overview: { color: '#d4d4d4', fontSize: 14, lineHeight: 20, marginTop: 16 },
+  seasonTab: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#1f1f1f',
+  },
+  seasonTabActive: { backgroundColor: '#fff' },
+  seasonTabText: { color: '#d4d4d4', fontSize: 13, fontWeight: '700' },
+  epRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#141414',
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#222',
+  },
+  epPlayIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  epTitle: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  epMeta: { color: '#888', fontSize: 11, marginTop: 2 },
   sectionTitle: { color: '#fff', fontSize: 17, fontWeight: '700', marginBottom: 12 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  gridCard: { width: '31%', aspectRatio: 2 / 3, borderRadius: 6, overflow: 'hidden' },
+  gridCard: { width: '31%', aspectRatio: 2 / 3, borderRadius: 8, overflow: 'hidden', backgroundColor: '#1a1a1a' },
   gridImg: { width: '100%', height: '100%' },
-  placeholder: { backgroundColor: '#1f1f1f', alignItems: 'center', justifyContent: 'center', padding: 6 },
-  placeholderText: { color: '#ccc', fontSize: 11, textAlign: 'center', fontWeight: '700' },
+  gridFallback: { alignItems: 'center', justifyContent: 'center', padding: 8 },
+  gridFallbackText: { color: '#a3a3a3', fontSize: 11, textAlign: 'center' },
 });

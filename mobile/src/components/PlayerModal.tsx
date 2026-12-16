@@ -13,6 +13,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
   const sourceUri = media.offline_uri || media.stream_url;
   const [pos, setPos] = useState(media.position || 0);
   const [dur, setDur] = useState(media.duration || 0);
+  const [playerErr, setPlayerErr] = useState<string | null>(null);
 
   const player = useVideoPlayer(sourceUri, (p) => {
     p.loop = false;
@@ -23,6 +24,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
   });
 
   useEffect(() => {
+    const statusSub = player.addListener('statusChange', (ev) => {
+      if (ev.status === 'error') {
+        setPlayerErr(ev.error?.message || 'Playback failed (unsupported codec or unreachable stream).');
+      }
+    });
     const sub = setInterval(() => {
       try {
         if (Number.isFinite(player.currentTime)) setPos(player.currentTime);
@@ -31,7 +37,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
         // Ignore disposed player
       }
     }, 1000);
-    return () => clearInterval(sub);
+    return () => {
+      statusSub.remove();
+      clearInterval(sub);
+    };
   }, [player]);
 
   const handleClose = () => {
@@ -64,6 +73,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
           allowsPictureInPicture
           nativeControls
         />
+        {playerErr ? (
+          <View style={{ padding: 14, backgroundColor: '#7f1d1d' }}>
+            <Text style={{ color: '#fff', fontSize: 13, textAlign: 'center' }}>{playerErr}</Text>
+          </View>
+        ) : null}
       </View>
     </Modal>
   );

@@ -1,3 +1,5 @@
+import { MobileGroupedItem, MobileMediaItem } from './types';
+
 export interface MobileProfile {
   id: string;
   name: string;
@@ -79,7 +81,103 @@ export function isCombinedOrSplit(fileName: string): boolean {
   return false;
 }
 
+export function detectMobileQuality(fileName: string): number {
+  if (/2160p|4k/i.test(fileName)) return 2160;
+  if (/1080p/i.test(fileName)) return 1080;
+  if (/720p/i.test(fileName)) return 720;
+  if (/480p/i.test(fileName)) return 480;
+  return 0;
+}
+
 export function verifyProfilePin(profile: MobileProfile, enteredPin: string): boolean {
   if (!profile.pin) return true;
   return profile.pin.trim() === enteredPin.trim();
+}
+
+export function groupMobileLibrary(items: MobileMediaItem[]): MobileGroupedItem[] {
+  const seriesGroups = new Map<string, MobileMediaItem[]>();
+  const movieGroups = new Map<string, MobileMediaItem[]>();
+
+  for (const item of items) {
+    if (item.media_type === 'episode' || item.series_title) {
+      const sTitle = (item.series_title || cleanMobileTitle(item.title) || item.title).trim();
+      const key = `series:${sTitle.toLowerCase()}`;
+      const list = seriesGroups.get(key) || [];
+      list.push(item);
+      seriesGroups.set(key, list);
+    } else {
+      const clean = cleanMobileTitle(item.title) || item.title;
+      const key = `movie:${clean.toLowerCase()}:${item.year || ''}`;
+      const list = movieGroups.get(key) || [];
+      list.push(item);
+      movieGroups.set(key, list);
+    }
+  }
+
+  const result: MobileGroupedItem[] = [];
+
+  for (const [key, eps] of seriesGroups.entries()) {
+    const sorted = [...eps].sort((a, b) => {
+      const sa = a.season_number || 1;
+      const sb = b.season_number || 1;
+      if (sa !== sb) return sa - sb;
+      return (a.episode_number || 0) - (b.episode_number || 0);
+    });
+    const first = sorted[0];
+    const withPoster = sorted.find((e) => e.poster_url || e.backdrop_url) || first;
+    const inProgress = sorted.find((e) => e.position > 5);
+    const primary = inProgress || first;
+    const displayTitle = first.series_title || cleanMobileTitle(first.title) || first.title;
+
+    result.push({
+      key,
+      isSeries: true,
+      title: displayTitle,
+      category: sorted.some((e) => e.category === 'anime') ? 'anime' : 'series',
+      poster_url: withPoster.poster_url,
+      backdrop_url: withPoster.backdrop_url,
+      overview: withPoster.overview,
+      genres: withPoster.genres,
+      year: withPoster.year,
+      in_my_list: sorted.some((e) => e.in_my_list === 1) ? 1 : 0,
+      position: primary.position,
+      duration: primary.duration,
+      offline_uri: sorted.some((e) => !!e.offline_uri) ? primary.offline_uri : null,
+      primaryItem: primary,
+      episodes: sorted,
+      versions: [],
+    });
+  }
+
+  for (const [key, versions] of movieGroups.entries()) {
+    const sorted = [...versions].sort((a, b) => {
+      const qa = detectMobileQuality(a.title);
+      const qb = detectMobileQuality(b.title);
+      return qb - qa;
+    });
+    const primary = sorted.find((v) => v.offline_uri) || sorted[0];
+    const withPoster = sorted.find((v) => v.poster_url || v.backdrop_url) || primary;
+    const displayTitle = cleanMobileTitle(primary.title) || primary.title;
+
+    result.push({
+      key,
+      isSeries: false,
+      title: displayTitle,
+      category: primary.category,
+      poster_url: withPoster.poster_url,
+      backdrop_url: withPoster.backdrop_url,
+      overview: withPoster.overview,
+      genres: withPoster.genres,
+      year: withPoster.year,
+      in_my_list: sorted.some((v) => v.in_my_list === 1) ? 1 : 0,
+      position: Math.max(...sorted.map((v) => v.position || 0)),
+      duration: primary.duration,
+      offline_uri: sorted.find((v) => v.offline_uri)?.offline_uri || null,
+      primaryItem: primary,
+      episodes: [],
+      versions: sorted,
+    });
+  }
+
+  return result;
 }
