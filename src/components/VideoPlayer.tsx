@@ -275,10 +275,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       };
     } else if (media.media_type === 'stream' && media.stream_url) {
       if (media.stream_url.startsWith('terabox://') && origin) {
-        video.src = `${origin}/terabox-stream?uri=${encodeURIComponent(media.stream_url)}`;
+        const tbStreamUrl = `${origin}/terabox-stream?uri=${encodeURIComponent(media.stream_url)}`;
+        video.src = tbStreamUrl;
         video.onloadedmetadata = () => {
           if (initialPos > 0) video.currentTime = initialPos;
           video.play().catch(() => {});
+        };
+        video.onerror = () => {
+          if (!hls && Hls.isSupported()) {
+            hls = new Hls();
+            hls.loadSource(tbStreamUrl);
+            hls.attachMedia(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (initialPos > 0) video.currentTime = initialPos;
+              video.play().catch(() => {});
+            });
+          }
         };
       } else if (isGoogleDriveUrl(media.stream_url) && origin) {
         const params = new URLSearchParams({

@@ -35,6 +35,7 @@ import {
   updateSeriesMetadata,
   updateWatchProgress,
   upsertMediaItem,
+  upsertSeries,
 } from './db';
 import {
   downloadMediaOffline,
@@ -52,7 +53,7 @@ import {
   searchMetadataCandidates,
   searchOnlineSubtitles,
 } from './metadata';
-import { refreshFolderWatchers, scanAllFolders } from './scanner';
+import { parseMediaPath, refreshFolderWatchers, scanAllFolders } from './scanner';
 import { scrobbleIfCompleted } from './scrobble';
 import {
   isScanPaused,
@@ -63,6 +64,7 @@ import {
   stopScan,
 } from './scanControl';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
+import { extractGoogleDriveFolderId, listGoogleDriveFolderVideos } from './gdrive';
 import { isTeraBoxUrl, resolveTeraBoxShare } from './terabox';
 import {
   commitEphemeralMedia,
@@ -331,6 +333,54 @@ app.whenReady().then(async () => {
   ipcMain.handle('add-stream-url', async (_event, title: string, url: string, category: MediaCategory) => {
     const cleanUrl = url.trim();
     const autoTitle = title.trim();
+    if (extractGoogleDriveFolderId(cleanUrl)) {
+      const driveFiles = await listGoogleDriveFolderVideos(cleanUrl);
+      let firstUpserted: ReturnType<typeof upsertMediaItem> | null = null;
+      const seenEpisodeKeys = new Set<string>();
+      for (const df of driveFiles) {
+        const parsed = parseMediaPath(
+          df.name,
+          '',
+          category === 'anime' ? 'anime' : category === 'series' ? 'series' : 'auto'
+        );
+        let seriesId: number | null = null;
+        if (parsed.mediaType === 'episode' && parsed.seriesTitle && parsed.cleanSeriesTitle) {
+          const epKey = `${parsed.cleanSeriesTitle}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
+          if (seenEpisodeKeys.has(epKey)) continue;
+          seenEpisodeKeys.add(epKey);
+          const series = upsertSeries({
+            title: autoTitle && autoTitle !== 'Untitled Stream' ? autoTitle : parsed.seriesTitle,
+            cleanTitle: parsed.cleanSeriesTitle,
+            category: category === 'anime' || parsed.category === 'anime' ? 'anime' : 'series',
+            profileId: activeProfileId,
+          });
+          seriesId = series.id;
+        }
+        const row = upsertMediaItem({
+          profile_id: activeProfileId,
+          series_id: seriesId,
+          folder_id: null,
+          title: parsed.episodeTitle,
+          file_path: df.fileUrl,
+          stream_url: df.fileUrl,
+          media_type: parsed.mediaType,
+          category: category === 'stream' ? parsed.category : category,
+          season_number: parsed.seasonNumber,
+          episode_number: parsed.episodeNumber,
+          duration: 0,
+          video_codec: 'h264',
+          audio_codec: 'aac',
+          width: null,
+          height: null,
+          thumbnail_path: null,
+          year: parsed.year,
+          subtitles_json: '[]',
+        });
+        if (!firstUpserted) firstUpserted = row;
+      }
+      void enrichLibraryMetadata(sendScanProgress, false, activeProfileId);
+      if (firstUpserted) return firstUpserted;
+    }
     if (isTeraBoxUrl(cleanUrl)) {
       const tbItems = await resolveTeraBoxShare(cleanUrl);
       let firstUpserted: ReturnType<typeof upsertMediaItem> | null = null;

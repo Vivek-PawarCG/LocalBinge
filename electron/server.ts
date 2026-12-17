@@ -571,7 +571,7 @@ export function startMediaServer(options?: {
           return;
         }
 
-        // 3.4. Stream TeraBox share file with Range + Cookie/Referer headers: /terabox-stream?uri=terabox://...
+        // 3.4. Stream TeraBox share file with Range + Redirect + Cookie/Referer headers: /terabox-stream?uri=terabox://...
         if (pathname === '/terabox-stream') {
           const tbUri = urlObj.searchParams.get('uri') || '';
           const resolved = await resolveTeraBoxStream(tbUri);
@@ -580,16 +580,30 @@ export function startMediaServer(options?: {
             res.end('TeraBox stream not found or expired');
             return;
           }
-          const headers: Record<string, string> = {
-            'User-Agent': resolved.userAgent,
-            Referer: resolved.referer,
-          };
-          if (resolved.cookieHeader) headers.Cookie = resolved.cookieHeader;
-          if (req.headers.range) headers.Range = String(req.headers.range);
 
-          const upstream = await fetch(resolved.dlink, { headers });
-          if (!upstream.ok || !upstream.body) {
-            res.writeHead(upstream.status || 502);
+          let targetUrl = resolved.dlink;
+          let upstream: Response | null = null;
+          for (let hop = 0; hop < 6; hop += 1) {
+            const headers: Record<string, string> = {
+              'User-Agent': resolved.userAgent,
+              Referer: resolved.referer,
+            };
+            if (resolved.cookieHeader && hop === 0) headers.Cookie = resolved.cookieHeader;
+            if (req.headers.range) headers.Range = String(req.headers.range);
+
+            const r = await fetch(targetUrl, { headers, redirect: 'manual' });
+            if (r.status >= 300 && r.status < 400) {
+              const loc = r.headers.get('location');
+              if (!loc) break;
+              targetUrl = new URL(loc, targetUrl).toString();
+              continue;
+            }
+            upstream = r;
+            break;
+          }
+
+          if (!upstream || !upstream.ok || !upstream.body) {
+            res.writeHead(upstream?.status || 502);
             res.end('Failed to fetch TeraBox upstream');
             return;
           }

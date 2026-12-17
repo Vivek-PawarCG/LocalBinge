@@ -12,14 +12,18 @@ export const StreamUrlModal: React.FC<StreamUrlModalProps> = ({ onClose, onAddSt
   const [url, setUrl] = useState('');
   const [category, setCategory] = useState<MediaCategory>('stream');
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!url.trim()) return;
     setSubmitting(true);
+    setError('');
     try {
       await onAddStream(title.trim() || 'Untitled Stream', url.trim(), category);
       onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to add stream URL.');
     } finally {
       setSubmitting(false);
     }
@@ -76,6 +80,10 @@ export const StreamUrlModal: React.FC<StreamUrlModalProps> = ({ onClose, onAddSt
               <option value="series">Series</option>
             </select>
           </div>
+
+          {error && (
+            <p style={{ color: '#f87171', fontSize: 13, marginBottom: 12 }}>{error}</p>
+          )}
 
           <button
             type="submit"

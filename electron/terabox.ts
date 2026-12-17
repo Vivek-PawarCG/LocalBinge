@@ -5,6 +5,7 @@ export interface TeraBoxResolvedItem {
   fileName: string;
   sizeBytes: number;
   dlink: string;
+  isHls: boolean;
   thumbnailUrl: string | null;
   cookieHeader: string;
   userAgent: string;
@@ -54,11 +55,45 @@ interface RawTbFile {
   dlink?: string;
   isdir?: number | string;
   category?: number;
+  path?: string;
   thumbs?: { url3?: string; url2?: string; url1?: string };
 }
 
+interface ShortUrlInfoResp {
+  errno?: number;
+  shareid?: string | number;
+  uk?: string | number;
+  sign?: string;
+  timestamp?: string | number;
+  list?: RawTbFile[];
+}
+
+function buildStreamingM3u8Url(
+  origin: string,
+  info: ShortUrlInfoResp,
+  fsId: string
+): string | null {
+  if (!info.uk || !info.shareid || !info.sign || !info.timestamp) return null;
+  const params = new URLSearchParams({
+    uk: String(info.uk),
+    shareid: String(info.shareid),
+    type: 'M3U8_AUTO_480',
+    fid: fsId,
+    sign: String(info.sign),
+    timestamp: String(info.timestamp),
+    esl: '1',
+    isplayer: '1',
+    ehps: '1',
+    clienttype: '0',
+    app_id: '250528',
+  });
+  return `${origin}/share/streaming?${params.toString()}`;
+}
+
 function normalizeItems(
+  origin: string,
   surl: string,
+  info: ShortUrlInfoResp,
   list: RawTbFile[],
   cookieHeader: string,
   referer: string
@@ -68,15 +103,26 @@ function normalizeItems(
     if (Number(f.isdir) === 1) continue;
     const fileName = String(f.server_filename || '').trim();
     if (!fileName || !isVideoFileName(fileName, f.category)) continue;
-    const dlink = String(f.dlink || '').trim();
-    if (!dlink) continue;
     const fsId = String(f.fs_id || fileName);
+    let dlink = String(f.dlink || '').trim();
+    let isHls = false;
+
+    if (!dlink) {
+      const m3u8 = buildStreamingM3u8Url(origin, info, fsId);
+      if (m3u8) {
+        dlink = m3u8;
+        isHls = true;
+      }
+    }
+    if (!dlink) continue;
+
     const tbUri = `terabox://${surl}/${fsId}`;
     const item: TeraBoxResolvedItem = {
       tbUri,
       fileName,
       sizeBytes: Number(f.size || 0) || 0,
       dlink,
+      isHls: isHls || dlink.includes('.m3u8') || dlink.includes('/share/streaming'),
       thumbnailUrl: f.thumbs?.url3 || f.thumbs?.url2 || f.thumbs?.url1 || null,
       cookieHeader,
       userAgent: DEFAULT_UA,
@@ -89,28 +135,98 @@ function normalizeItems(
 }
 
 async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<TeraBoxResolvedItem[]> {
-  const apiUrl = `https://www.terabox.com/api/shorturlinfo?shorturl=${encodeURIComponent(surl)}&root=1`;
-  const res = await fetch(apiUrl, {
-    headers: {
-      'User-Agent': DEFAULT_UA,
-      Referer: shareUrl,
-      Accept: 'application/json, text/plain, */*',
-    },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) return [];
-  const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-  const cookieHeader = setCookies.map((c) => c.split(';')[0]).join('; ');
-  const json = (await res.json()) as { errno?: number; list?: RawTbFile[] };
-  if (json.errno !== 0 || !Array.isArray(json.list)) return [];
-  return normalizeItems(surl, json.list, cookieHeader, 'https://www.terabox.com/');
+  const parsedOrigin = (() => {
+    try {
+      return new URL(shareUrl).origin;
+    } catch {
+      return 'https://www.terabox.com';
+    }
+  })();
+
+  const origins = Array.from(
+    new Set([parsedOrigin, 'https://www.terabox.com', 'https://www.1024tera.com'])
+  );
+
+  for (const origin of origins) {
+    try {
+      const apiUrl = `${origin}/api/shorturlinfo?shorturl=${encodeURIComponent(surl)}&root=1`;
+      const res = await fetch(apiUrl, {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Referer: shareUrl,
+          Accept: 'application/json, text/plain, */*',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) continue;
+      const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      const cookieHeader = setCookies.map((c) => c.split(';')[0]).join('; ');
+      const json = (await res.json()) as ShortUrlInfoResp;
+      if (json.errno !== 0 || !Array.isArray(json.list) || json.list.length === 0) continue;
+
+      let fileList = json.list;
+      // If root is a single folder, fetch its contents
+      if (fileList.length === 1 && Number(fileList[0].isdir) === 1 && fileList[0].path) {
+        try {
+          const listRes = await fetch(
+            `${origin}/share/list?shorturl=${encodeURIComponent(surl)}&dir=${encodeURIComponent(
+              fileList[0].path
+            )}&root=0&page=1&num=100`,
+            {
+              headers: { 'User-Agent': DEFAULT_UA, Referer: shareUrl, Cookie: cookieHeader },
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+          if (listRes.ok) {
+            const listJson = (await listRes.json()) as { errno?: number; list?: RawTbFile[] };
+            if (listJson.errno === 0 && Array.isArray(listJson.list) && listJson.list.length > 0) {
+              fileList = listJson.list;
+            }
+          }
+        } catch {
+          // keep original fileList
+        }
+      }
+
+      // If dlink is missing, try /share/download for the first video file
+      if (json.sign && json.timestamp && json.shareid && json.uk) {
+        for (const f of fileList) {
+          if (Number(f.isdir) === 1 || f.dlink || !f.fs_id) continue;
+          try {
+            const dlUrl = `${origin}/share/download?sign=${encodeURIComponent(
+              String(json.sign)
+            )}&timestamp=${encodeURIComponent(String(json.timestamp))}&fid_list=${encodeURIComponent(
+              `[${f.fs_id}]`
+            )}&shareid=${encodeURIComponent(String(json.shareid))}&uk=${encodeURIComponent(String(json.uk))}`;
+            const dlRes = await fetch(dlUrl, {
+              headers: { 'User-Agent': DEFAULT_UA, Referer: shareUrl, Cookie: cookieHeader },
+              signal: AbortSignal.timeout(6000),
+            });
+            if (dlRes.ok) {
+              const dlJson = (await dlRes.json()) as { errno?: number; dlink?: string; list?: Array<{ dlink?: string }> };
+              const got = dlJson.dlink || dlJson.list?.[0]?.dlink;
+              if (got) f.dlink = got;
+            }
+          } catch {
+            // fallback to streaming m3u8 in normalizeItems
+          }
+        }
+      }
+
+      const items = normalizeItems(origin, surl, json, fileList, cookieHeader, `${origin}/`);
+      if (items.length > 0) return items;
+    } catch {
+      // try next origin
+    }
+  }
+  return [];
 }
 
 async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<TeraBoxResolvedItem[]> {
   const win = new BrowserWindow({
     show: false,
-    width: 900,
-    height: 700,
+    width: 960,
+    height: 720,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -124,10 +240,17 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
       new Promise<void>((resolve) => setTimeout(resolve, 12000)),
     ]);
 
-    // Give client-side JS/challenges a moment to populate cookies/yunData
-    await new Promise((r) => setTimeout(r, 2000));
+    await new Promise((r) => setTimeout(r, 2500));
+    const currentUrl = win.webContents.getURL() || shareUrl;
+    const currentOrigin = (() => {
+      try {
+        return new URL(currentUrl).origin;
+      } catch {
+        return 'https://www.terabox.com';
+      }
+    })();
 
-    const data = (await win.webContents.executeJavaScript(`
+    const resp = (await win.webContents.executeJavaScript(`
       (async () => {
         try {
           const res = await fetch('/api/shorturlinfo?shorturl=' + encodeURIComponent(${JSON.stringify(surl)}) + '&root=1', {
@@ -136,22 +259,27 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
           if (res.ok) {
             const json = await res.json();
             if (json && json.errno === 0 && Array.isArray(json.list) && json.list.length > 0) {
-              return json.list;
+              if (json.list.length === 1 && Number(json.list[0].isdir) === 1 && json.list[0].path) {
+                try {
+                  const lr = await fetch('/share/list?shorturl=' + encodeURIComponent(${JSON.stringify(surl)}) + '&dir=' + encodeURIComponent(json.list[0].path) + '&root=0&page=1&num=100', { credentials: 'include' });
+                  const lj = await lr.json();
+                  if (lj && lj.errno === 0 && Array.isArray(lj.list) && lj.list.length > 0) {
+                    json.list = lj.list;
+                  }
+                } catch {}
+              }
+              return json;
             }
           }
         } catch {}
-        try {
-          if (window.yunData && Array.isArray(window.yunData.file_list)) {
-            return window.yunData.file_list;
-          }
-        } catch {}
-        return [];
+        return null;
       })()
-    `)) as RawTbFile[];
+    `)) as ShortUrlInfoResp | null;
 
-    const cookies = await win.webContents.session.cookies.get({ url: shareUrl });
+    if (!resp || !Array.isArray(resp.list) || resp.list.length === 0) return [];
+    const cookies = await win.webContents.session.cookies.get({ url: currentUrl });
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-    return normalizeItems(surl, Array.isArray(data) ? data : [], cookieHeader, shareUrl);
+    return normalizeItems(currentOrigin, surl, resp, resp.list, cookieHeader, currentUrl);
   } catch {
     return [];
   } finally {
@@ -179,7 +307,7 @@ export async function resolveTeraBoxShare(rawUrl: string): Promise<TeraBoxResolv
   if (browserItems.length > 0) return browserItems;
 
   throw new Error(
-    'Could not extract a direct video stream from this TeraBox link (link may require login or be expired).'
+    'Could not extract a playable video stream from this TeraBox link (link may be expired or require login).'
   );
 }
 
