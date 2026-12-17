@@ -38,8 +38,6 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('search-fix-match', query, kind),
   applyFixMatch: (targetType: 'media' | 'series', targetId: number, meta: Record<string, unknown>) =>
     ipcRenderer.invoke('apply-fix-match', targetType, targetId, meta),
-  captureVideoSnapshot: (targetType: 'media' | 'series', targetId: number, seekSec = 50) =>
-    ipcRenderer.invoke('capture-video-snapshot', targetType, targetId, seekSec),
   searchOnlineSubtitles: (query: string, season?: number | null, episode?: number | null) =>
     ipcRenderer.invoke('search-online-subtitles', query, season, episode),
   attachOnlineSubtitle: (mediaId: number, url: string, lang: string, label: string) =>
@@ -73,6 +71,10 @@ contextBridge.exposeInMainWorld('bingeflix', {
   tgSearchChannels: (query: string) => ipcRenderer.invoke('tg-search-channels', query),
   commitEphemeralMedia: (item: unknown) => ipcRenderer.invoke('commit-ephemeral-media', item),
   getDownloadInfo: (mediaId: number) => ipcRenderer.invoke('get-download-info', mediaId),
+  getDownloads: () => ipcRenderer.invoke('get-downloads'),
+  pauseDownload: (mediaId: number) => ipcRenderer.invoke('pause-download', mediaId),
+  resumeDownload: (mediaId: number) => ipcRenderer.invoke('resume-download', mediaId),
+  stopDownload: (mediaId: number) => ipcRenderer.invoke('stop-download', mediaId),
   downloadMedia: (mediaId: number, customDir?: string) =>
     ipcRenderer.invoke('download-media', mediaId, customDir),
   onDownloadProgress: (callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void) => {
@@ -80,8 +82,4 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.on('download-progress', listener);
     return () => ipcRenderer.removeListener('download-progress', listener);
   },
-  supabasePush: (url: string, anonKey: string, syncId: string, profileId?: number) =>
-    ipcRenderer.invoke('supabase-push', url, anonKey, syncId, profileId),
-  supabasePull: (url: string, anonKey: string, syncId: string) =>
-    ipcRenderer.invoke('supabase-pull', url, anonKey, syncId),
 });

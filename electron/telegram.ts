@@ -276,6 +276,7 @@ export async function scanTelegramChannel(
 
   const episodeByKey = new Map<string, TgCandidate>();
   const movieByKey = new Map<string, Map<number, TgCandidate>>();
+  const thumbCandidates: TgCandidate[] = [];
   const photoPosts: Array<{
     msgId: number;
     msg: Api.Message;
@@ -399,45 +400,9 @@ export async function scanTelegramChannel(
     });
     await enrichLibraryMetadata(onProgress);
     await applyTelegramPhotoPosters();
-
-    // Fast fallback: for any item still without poster_url/thumbnail_path, download Telegram's embedded doc.thumbs
-    // (50s FFmpeg frame snapshots are available on-demand via Magic Wand -> Use Video Snapshot so scans stay fast)
-    const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
-    fs.mkdirSync(thumbsDir, { recursive: true });
-    const allProfileItems = getMovies(profileId);
-    const byStreamUrl = new Map(allProfileItems.map((m) => [m.stream_url || m.file_path, m]));
-
     for (const item of batch) {
-      if (isScanStopped()) break;
-      const tgUri = `tg://${normalized}/${item.msgId}`;
-      const row = byStreamUrl.get(tgUri);
-      if (!row || row.poster_url || row.thumbnail_path) continue;
-      if (!item.doc.thumbs || item.doc.thumbs.length === 0) continue;
-
-      const hash = crypto.createHash('md5').update(tgUri).digest('hex');
-      const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
-      let savedThumb: string | null = fs.existsSync(tgThumbPath) ? tgThumbPath : null;
-
-      if (!savedThumb) {
-        const downloadable = item.doc.thumbs.filter(
-          (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
-        );
-        const bestThumb = downloadable[downloadable.length - 1] || item.doc.thumbs[item.doc.thumbs.length - 1];
-        if (bestThumb) {
-          try {
-            const buf = await client.downloadMedia(item.media, { thumb: bestThumb });
-            if (Buffer.isBuffer(buf) && buf.length > 200) {
-              fs.writeFileSync(tgThumbPath, buf);
-              savedThumb = tgThumbPath;
-            }
-          } catch {
-            // ignore thumb download error
-          }
-        }
-      }
-
-      if (savedThumb) {
-        updateMovieMetadata(row.id, { thumbnail_path: savedThumb });
+      if (item.doc.thumbs && item.doc.thumbs.length > 0) {
+        thumbCandidates.push(item);
       }
     }
   };
@@ -597,6 +562,49 @@ export async function scanTelegramChannel(
   if (!isScanStopped()) {
     await flushBatch();
     await applyTelegramPhotoPosters();
+
+    // Only after ALL media & IMDb/Cinemeta/photo-post posters are fetched, fill remaining posterless items from doc.thumbs
+    if (thumbCandidates.length > 0 && !isScanStopped()) {
+      const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+      fs.mkdirSync(thumbsDir, { recursive: true });
+      const allProfileItems = getMovies(profileId);
+      const byStreamUrl = new Map(allProfileItems.map((m) => [m.stream_url || m.file_path, m]));
+
+      for (const item of thumbCandidates) {
+        if (isScanStopped()) break;
+        if (!(await waitIfPaused())) break;
+        const tgUri = `tg://${normalized}/${item.msgId}`;
+        const row = byStreamUrl.get(tgUri);
+        if (!row || row.poster_url || row.thumbnail_path) continue;
+        if (!item.doc.thumbs || item.doc.thumbs.length === 0) continue;
+
+        const hash = crypto.createHash('md5').update(tgUri).digest('hex');
+        const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
+        let savedThumb: string | null = fs.existsSync(tgThumbPath) ? tgThumbPath : null;
+
+        if (!savedThumb) {
+          const downloadable = item.doc.thumbs.filter(
+            (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
+          );
+          const bestThumb = downloadable[downloadable.length - 1] || item.doc.thumbs[item.doc.thumbs.length - 1];
+          if (bestThumb) {
+            try {
+              const buf = await client.downloadMedia(item.media, { thumb: bestThumb });
+              if (Buffer.isBuffer(buf) && buf.length > 200) {
+                fs.writeFileSync(tgThumbPath, buf);
+                savedThumb = tgThumbPath;
+              }
+            } catch {
+              // ignore thumb download error
+            }
+          }
+        }
+
+        if (savedThumb) {
+          updateMovieMetadata(row.id, { thumbnail_path: savedThumb });
+        }
+      }
+    }
   }
 
   return { added, title: channelTitle };

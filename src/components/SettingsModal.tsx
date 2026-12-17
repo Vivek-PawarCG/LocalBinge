@@ -19,7 +19,7 @@ import {
 import { api, isElectron } from '../api';
 import { AppSettings, ScanProgress, UpdateStatus } from '../types';
 
-type SettingsTab = 'library' | 'playback' | 'telegram' | 'sync' | 'updates';
+type SettingsTab = 'library' | 'playback' | 'telegram' | 'downloads' | 'sync' | 'updates';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -65,11 +65,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [appVersion, setAppVersion] = useState<string>('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [cloudNotice, setCloudNotice] = useState<string>('');
+  const [downloads, setDownloads] = useState<
+    Array<{
+      mediaId: number;
+      title?: string;
+      status: string;
+      percent: number;
+      message?: string;
+      localPath?: string;
+    }>
+  >([]);
 
   useEffect(() => {
     if (isElectron()) {
       api.getAppVersion().then(setAppVersion).catch(() => {});
+      window.bingeflix?.getDownloads().then(setDownloads).catch(() => {});
+      const off = window.bingeflix?.onDownloadProgress((p) => {
+        setDownloads((prev) => {
+          const idx = prev.findIndex((d) => d.mediaId === p.mediaId);
+          if (p.status === 'stopped') {
+            return prev.filter((d) => d.mediaId !== p.mediaId);
+          }
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = { ...next[idx], ...p };
+            return next;
+          }
+          return [p, ...prev];
+        });
+      });
+      return () => {
+        off?.();
+      };
     }
   }, []);
 
@@ -97,6 +124,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'library', label: 'Library & Scan', icon: <FolderPlus size={16} /> },
     { id: 'playback', label: 'Playback & UI', icon: <Play size={16} /> },
     { id: 'telegram', label: 'Telegram', icon: <Send size={16} />, electronOnly: true },
+    { id: 'downloads', label: 'Downloads', icon: <Download size={16} />, electronOnly: true },
     { id: 'sync', label: 'LAN & Sync', icon: <Tv size={16} />, electronOnly: true },
     { id: 'updates', label: 'App Updates', icon: <Download size={16} />, electronOnly: true },
   ];
@@ -427,6 +455,104 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
+              {activeTab === 'downloads' && isElectron() && (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>Offline Downloads</div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => window.bingeflix?.getDownloads().then(setDownloads).catch(() => {})}
+                    >
+                      <RefreshCw size={14} />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+                  {downloads.length === 0 ? (
+                    <div style={{ padding: 20, borderRadius: 10, background: 'rgba(255,255,255,0.03)', color: '#9ca3af', fontSize: 13 }}>
+                      No active or completed offline downloads yet.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      {downloads.map((d) => (
+                        <div
+                          key={d.mediaId}
+                          style={{
+                            padding: 12,
+                            borderRadius: 10,
+                            background: 'rgba(255,255,255,0.04)',
+                            border: '1px solid rgba(255,255,255,0.08)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                            <div style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {d.title || `Media #${d.mediaId}`}
+                            </div>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: d.status === 'done' ? '#46d369' : d.status === 'error' ? '#f87171' : '#e5e5e5' }}>
+                              {d.status === 'done' ? '100% • Saved' : d.status === 'paused' ? `Paused • ${d.percent}%` : d.status === 'error' ? 'Error' : `${d.percent}%`}
+                            </span>
+                          </div>
+                          {(d.status === 'downloading' || d.status === 'paused') && (
+                            <>
+                              <div style={{ height: 5, borderRadius: 99, background: 'rgba(255,255,255,0.1)', overflow: 'hidden', marginBottom: 8 }}>
+                                <div style={{ width: `${d.percent}%`, height: '100%', background: d.status === 'paused' ? '#f59e0b' : '#e50914', transition: 'width 0.2s ease' }} />
+                              </div>
+                              <div style={{ display: 'flex', gap: 8 }}>
+                                {d.status === 'downloading' ? (
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    onClick={async () => {
+                                      await window.bingeflix?.pauseDownload(d.mediaId);
+                                      window.bingeflix?.getDownloads().then(setDownloads).catch(() => {});
+                                    }}
+                                  >
+                                    <Pause size={13} />
+                                    <span>Pause</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    onClick={async () => {
+                                      await window.bingeflix?.resumeDownload(d.mediaId);
+                                      window.bingeflix?.getDownloads().then(setDownloads).catch(() => {});
+                                    }}
+                                  >
+                                    <Play size={13} />
+                                    <span>Resume</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  style={{ color: '#f87171' }}
+                                  onClick={async () => {
+                                    await window.bingeflix?.stopDownload(d.mediaId);
+                                    window.bingeflix?.getDownloads().then(setDownloads).catch(() => {});
+                                  }}
+                                >
+                                  <Square size={13} />
+                                  <span>Stop</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
+                          {d.localPath && (
+                            <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {d.localPath}
+                            </div>
+                          )}
+                          {d.message && d.status === 'error' && (
+                            <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>{d.message}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {activeTab === 'sync' && isElectron() && (
                 <div>
                   <button
@@ -441,92 +567,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Tv size={15} />
                     <span>Open Watch on TV / Phone (LAN QR &amp; URL)</span>
                   </button>
-
-                  <div
-                    style={{
-                      padding: 12,
-                      borderRadius: 10,
-                      background: 'rgba(255,255,255,0.03)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                      marginBottom: 16,
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, marginBottom: 4 }}>Global Cloud Sync (Supabase — Works When PC is Offline)</div>
-                    <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                      Syncs your Telegram session, movies, series &amp; posters to your own Supabase project so Mobile can stream anytime.
-                    </p>
-                    <input
-                      className="form-input"
-                      style={{ marginBottom: 8 }}
-                      placeholder="Supabase URL (https://xxx.supabase.co)"
-                      value={form.supabaseUrl || ''}
-                      onChange={(e) => setForm({ ...form, supabaseUrl: e.target.value })}
-                    />
-                    <input
-                      className="form-input"
-                      style={{ marginBottom: 8 }}
-                      type="password"
-                      placeholder="Supabase Anon Key"
-                      value={form.supabaseAnonKey || ''}
-                      onChange={(e) => setForm({ ...form, supabaseAnonKey: e.target.value })}
-                    />
-                    <input
-                      className="form-input"
-                      style={{ marginBottom: 10 }}
-                      placeholder="Sync ID (e.g. vivek-home)"
-                      value={form.supabaseSyncId || ''}
-                      onChange={(e) => setForm({ ...form, supabaseSyncId: e.target.value })}
-                    />
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        style={{ flex: 1 }}
-                        onClick={async () => {
-                          try {
-                            await onSave({
-                              supabaseUrl: form.supabaseUrl || '',
-                              supabaseAnonKey: form.supabaseAnonKey || '',
-                              supabaseSyncId: form.supabaseSyncId || '',
-                            });
-                            const res = await window.bingeflix!.supabasePush(
-                              form.supabaseUrl || '',
-                              form.supabaseAnonKey || '',
-                              form.supabaseSyncId || ''
-                            );
-                            setCloudNotice(`Pushed ${res.pushed} cloud/Telegram items + session to Supabase!`);
-                          } catch (err) {
-                            setCloudNotice(err instanceof Error ? err.message : 'Supabase push failed');
-                          }
-                        }}
-                      >
-                        Push to Cloud
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ flex: 1, justifyContent: 'center' }}
-                        onClick={async () => {
-                          try {
-                            const res = await window.bingeflix!.supabasePull(
-                              form.supabaseUrl || '',
-                              form.supabaseAnonKey || '',
-                              form.supabaseSyncId || ''
-                            );
-                            setCloudNotice(`Pulled ${res.imported} items from Supabase! Refreshing...`);
-                            onRescan();
-                          } catch (err) {
-                            setCloudNotice(err instanceof Error ? err.message : 'Supabase pull failed');
-                          }
-                        }}
-                      >
-                        Pull from Cloud
-                      </button>
-                    </div>
-                    {cloudNotice && (
-                      <div style={{ marginTop: 8, fontSize: 12, color: '#46d369' }}>{cloudNotice}</div>
-                    )}
-                  </div>
 
                   <div className="form-group">
                     <label className="form-label">AniList Access Token (auto-scrobble anime at 85%)</label>

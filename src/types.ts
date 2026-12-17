@@ -138,9 +138,6 @@ export interface AppSettings {
   traktClientId?: string;
   traktAccessToken?: string;
   downloadDir?: string;
-  supabaseUrl?: string;
-  supabaseAnonKey?: string;
-  supabaseSyncId?: string;
 }
 
 export interface ScanProgress {
@@ -252,11 +249,6 @@ declare global {
         targetId: number,
         meta: Record<string, unknown>
       ) => Promise<boolean>;
-      captureVideoSnapshot: (
-        targetType: 'media' | 'series',
-        targetId: number,
-        seekSec?: number
-      ) => Promise<{ ok: boolean; thumbnailPath: string }>;
       searchOnlineSubtitles: (
         query: string,
         season?: number | null,
@@ -304,11 +296,29 @@ declare global {
       getDownloadInfo: (
         mediaId: number
       ) => Promise<{ fileName: string; sizeBytes: number; targetDir: string }>;
+      getDownloads: () => Promise<
+        Array<{
+          mediaId: number;
+          title?: string;
+          status: 'downloading' | 'paused' | 'done' | 'error' | 'stopped';
+          percent: number;
+          message?: string;
+          localPath?: string;
+        }>
+      >;
+      pauseDownload: (mediaId: number) => Promise<boolean>;
+      resumeDownload: (mediaId: number) => Promise<boolean>;
+      stopDownload: (mediaId: number) => Promise<boolean>;
       onDownloadProgress: (
-        callback: (p: { mediaId: number; status: string; percent: number; message?: string }) => void
+        callback: (p: {
+          mediaId: number;
+          title?: string;
+          status: string;
+          percent: number;
+          message?: string;
+          localPath?: string;
+        }) => void
       ) => () => void;
-      supabasePush: (url: string, anonKey: string, syncId: string, profileId?: number) => Promise<{ pushed: number }>;
-      supabasePull: (url: string, anonKey: string, syncId: string) => Promise<{ imported: number }>;
     };
   }
 }

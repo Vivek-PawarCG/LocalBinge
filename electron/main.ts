@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -37,8 +36,16 @@ import {
   updateWatchProgress,
   upsertMediaItem,
 } from './db';
-import { downloadMediaOffline, DownloadProgress, getDownloadInfo } from './downloader';
-import { getFfmpegPath, getFfprobePath } from './ffmpegPath';
+import {
+  downloadMediaOffline,
+  DownloadProgress,
+  getDownloadInfo,
+  getDownloadsList,
+  pauseDownload,
+  resumeDownload,
+  stopDownload,
+} from './downloader';
+import { getFfprobePath } from './ffmpegPath';
 import {
   enrichLibraryMetadata,
   fetchMovieMetadata,
@@ -55,7 +62,7 @@ import {
   resumeScan,
   stopScan,
 } from './scanControl';
-import { getLanIps, getMediaServerPort, resolveStreamUrl, startMediaServer } from './server';
+import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
 import { isTeraBoxUrl, resolveTeraBoxShare } from './terabox';
 import {
   commitEphemeralMedia,
@@ -70,8 +77,6 @@ import {
 } from './telegram';
 import { AppSettings, FolderCategory, MediaCategory, ScanProgress, UpdateStatus } from './types';
 
-import { pullDesktopFromSupabase, pushDesktopToSupabase } from './supabaseSync';
-
 const execFileAsync = promisify(execFile);
 
 let mainWindow: BrowserWindow | null = null;
@@ -79,21 +84,6 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let mediaServerPort = 0;
 let closeMediaServer: (() => void) | null = null;
-
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    } else if (app.isReady()) {
-      createWindow();
-    }
-  });
-}
 
 let lastScanProgress: ScanProgress | null = null;
 
@@ -249,17 +239,6 @@ app.whenReady().then(async () => {
     urls: getLanIps().map((ip) => `http://${ip}:${mediaServerPort}`),
   }));
 
-  ipcMain.handle(
-    'supabase-push',
-    async (_event, url: string, anonKey: string, syncId: string, profileId = 1) =>
-      pushDesktopToSupabase(url, anonKey, syncId, profileId)
-  );
-  ipcMain.handle(
-    'supabase-pull',
-    async (_event, url: string, anonKey: string, syncId: string) =>
-      pullDesktopFromSupabase(url, anonKey, syncId)
-  );
-
   ipcMain.handle('get-library', (_event, profileId = 1) => {
     activeProfileId = profileId;
     return {
@@ -341,54 +320,6 @@ app.whenReady().then(async () => {
         if (item) void scrobbleIfCompleted(item, true);
       }
       return true;
-    }
-  );
-
-  ipcMain.handle(
-    'capture-video-snapshot',
-    async (_event, targetType: 'media' | 'series', targetId: number, seekSec = 50) => {
-      const item =
-        targetType === 'series'
-          ? getSeriesEpisodes(targetId, activeProfileId)[0] || null
-          : getMediaById(targetId, activeProfileId);
-      if (!item) throw new Error('Media item not found.');
-
-      const rawRef = item.stream_url || item.file_path;
-      let sourceUrl = item.file_path;
-      const tgMatch = rawRef.match(/^tg:\/\/([^/]+)\/(\d+)$/i);
-      if (tgMatch) {
-        sourceUrl = `http://127.0.0.1:${getMediaServerPort()}/tg-stream/${encodeURIComponent(tgMatch[1])}/${tgMatch[2]}?raw=1`;
-      } else if (/^https?:\/\//i.test(rawRef)) {
-        sourceUrl = resolveStreamUrl(rawRef);
-      }
-
-      const safeSeek = Math.max(1, Math.floor(Number(seekSec) || 50));
-      const actualSeek =
-        item.duration > 0 && item.duration <= safeSeek
-          ? Math.max(2, Math.floor(item.duration * 0.25))
-          : safeSeek;
-
-      const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
-      fs.mkdirSync(thumbsDir, { recursive: true });
-      const hash = crypto.createHash('md5').update(`${rawRef}:${Date.now()}`).digest('hex');
-      const outPath = path.join(thumbsDir, `${hash}_snap_${actualSeek}.jpg`);
-
-      await execFileAsync(
-        getFfmpegPath(),
-        ['-y', '-ss', String(actualSeek), '-i', sourceUrl, '-vframes', '1', '-vf', 'scale=1280:-1', '-q:v', '3', outPath],
-        { timeout: 30000 }
-      );
-      if (!fs.existsSync(outPath)) {
-        throw new Error('FFmpeg did not produce a snapshot frame.');
-      }
-
-      if (targetType === 'series') {
-        const thumbUrl = `http://127.0.0.1:${getMediaServerPort()}/thumb?path=${encodeURIComponent(outPath)}`;
-        updateSeriesMetadata(targetId, { poster_url: thumbUrl, backdrop_url: thumbUrl, metadata_source: 'snapshot' });
-      } else {
-        updateMovieMetadata(targetId, { thumbnail_path: outPath, poster_url: null, backdrop_url: null });
-      }
-      return { ok: true, thumbnailPath: outPath };
     }
   );
 
@@ -511,54 +442,6 @@ app.whenReady().then(async () => {
   );
 
   ipcMain.handle(
-    'capture-video-snapshot',
-    async (_event, targetType: 'media' | 'series', targetId: number, seekSec = 50) => {
-      const item =
-        targetType === 'series'
-          ? getSeriesEpisodes(targetId, activeProfileId)[0] || null
-          : getMediaById(targetId, activeProfileId);
-      if (!item) throw new Error('Media item not found.');
-
-      const rawRef = item.stream_url || item.file_path;
-      let sourceUrl = item.file_path;
-      const tgMatch = rawRef.match(/^tg:\/\/([^/]+)\/(\d+)$/i);
-      if (tgMatch) {
-        sourceUrl = `http://127.0.0.1:${getMediaServerPort()}/tg-stream/${encodeURIComponent(tgMatch[1])}/${tgMatch[2]}?raw=1`;
-      } else if (/^https?:\/\//i.test(rawRef)) {
-        sourceUrl = resolveStreamUrl(rawRef);
-      }
-
-      const safeSeek = Math.max(1, Math.floor(Number(seekSec) || 50));
-      const actualSeek =
-        item.duration > 0 && item.duration <= safeSeek
-          ? Math.max(2, Math.floor(item.duration * 0.25))
-          : safeSeek;
-
-      const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
-      fs.mkdirSync(thumbsDir, { recursive: true });
-      const hash = crypto.createHash('md5').update(`${rawRef}:${Date.now()}`).digest('hex');
-      const outPath = path.join(thumbsDir, `${hash}_snap_${actualSeek}.jpg`);
-
-      await execFileAsync(
-        getFfmpegPath(),
-        ['-y', '-ss', String(actualSeek), '-i', sourceUrl, '-vframes', '1', '-vf', 'scale=1280:-1', '-q:v', '3', outPath],
-        { timeout: 30000 }
-      );
-      if (!fs.existsSync(outPath)) {
-        throw new Error('FFmpeg did not produce a snapshot frame.');
-      }
-
-      if (targetType === 'series') {
-        const thumbUrl = `http://127.0.0.1:${getMediaServerPort()}/thumb?path=${encodeURIComponent(outPath)}`;
-        updateSeriesMetadata(targetId, { poster_url: thumbUrl, backdrop_url: thumbUrl, metadata_source: 'snapshot' });
-      } else {
-        updateMovieMetadata(targetId, { thumbnail_path: outPath, poster_url: null, backdrop_url: null });
-      }
-      return { ok: true, thumbnailPath: outPath };
-    }
-  );
-
-  ipcMain.handle(
     'search-online-subtitles',
     (_event, query: string, season?: number | null, episode?: number | null) =>
       searchOnlineSubtitles(query, season, episode)
@@ -657,6 +540,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('get-download-info', (_event, mediaId: number) =>
     getDownloadInfo(mediaId, userDataDir)
   );
+  ipcMain.handle('get-downloads', () => getDownloadsList(activeProfileId));
+  ipcMain.handle('pause-download', (_event, mediaId: number) => pauseDownload(mediaId));
+  ipcMain.handle('resume-download', (_event, mediaId: number) => resumeDownload(mediaId));
+  ipcMain.handle('stop-download', (_event, mediaId: number) => stopDownload(mediaId));
   ipcMain.handle('download-media', (_event, mediaId: number, customDir?: string) =>
     downloadMediaOffline(
       mediaId,

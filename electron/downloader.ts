@@ -1,17 +1,108 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getMediaById, getSettings, markMediaDownloaded } from './db';
+import { getMediaById, getMovies, getSettings, markMediaDownloaded } from './db';
 import { getTelegramMediaDescriptor, iterTelegramBytes } from './telegram';
 
 export interface DownloadProgress {
   mediaId: number;
-  status: 'downloading' | 'done' | 'error';
+  title?: string;
+  status: 'downloading' | 'paused' | 'done' | 'error' | 'stopped';
   percent: number;
   message?: string;
   localPath?: string;
 }
 
-const activeDownloads = new Set<number>();
+interface DownloadTaskState {
+  mediaId: number;
+  title: string;
+  status: 'downloading' | 'paused' | 'done' | 'error' | 'stopped';
+  percent: number;
+  message?: string;
+  localPath?: string;
+  paused: boolean;
+  stopped: boolean;
+  abortController: AbortController;
+  resumeWaiters: Array<() => void>;
+}
+
+const downloadTasks = new Map<number, DownloadTaskState>();
+
+async function waitIfDownloadPaused(task: DownloadTaskState): Promise<boolean> {
+  while (task.paused && !task.stopped) {
+    await new Promise<void>((resolve) => {
+      task.resumeWaiters.push(resolve);
+    });
+  }
+  return !task.stopped;
+}
+
+export function pauseDownload(mediaId: number): boolean {
+  const task = downloadTasks.get(mediaId);
+  if (!task || task.status !== 'downloading') return false;
+  task.paused = true;
+  task.status = 'paused';
+  return true;
+}
+
+export function resumeDownload(mediaId: number): boolean {
+  const task = downloadTasks.get(mediaId);
+  if (!task || !task.paused) return false;
+  task.paused = false;
+  task.status = 'downloading';
+  const waiters = task.resumeWaiters.splice(0);
+  for (const w of waiters) w();
+  return true;
+}
+
+export function stopDownload(mediaId: number): boolean {
+  const task = downloadTasks.get(mediaId);
+  if (!task) return false;
+  task.stopped = true;
+  task.paused = false;
+  task.status = 'stopped';
+  task.abortController.abort();
+  const waiters = task.resumeWaiters.splice(0);
+  for (const w of waiters) w();
+  return true;
+}
+
+export function getDownloadsList(profileId = 1): DownloadProgress[] {
+  const list: DownloadProgress[] = [];
+  const seenIds = new Set<number>();
+
+  for (const t of downloadTasks.values()) {
+    if (t.status === 'stopped') continue;
+    seenIds.add(t.mediaId);
+    list.push({
+      mediaId: t.mediaId,
+      title: t.title,
+      status: t.status,
+      percent: t.percent,
+      message: t.message,
+      localPath: t.localPath,
+    });
+  }
+
+  for (const m of getMovies(profileId)) {
+    if (seenIds.has(m.id)) continue;
+    const isOfflineCopy =
+      Boolean(m.stream_url) &&
+      Boolean(m.file_path) &&
+      !m.file_path.startsWith('tg://') &&
+      !/^https?:\/\//i.test(m.file_path);
+    if (isOfflineCopy) {
+      list.push({
+        mediaId: m.id,
+        title: m.title,
+        status: 'done',
+        percent: 100,
+        localPath: m.file_path,
+      });
+    }
+  }
+
+  return list;
+}
 
 function sanitizeFileName(name: string): string {
   return name.replace(/[<>:"/\\|?*]+/g, '_').trim() || 'video.mp4';
@@ -65,7 +156,8 @@ export async function downloadMediaOffline(
   onProgress?: (p: DownloadProgress) => void,
   customDir?: string
 ): Promise<{ localPath: string }> {
-  if (activeDownloads.has(mediaId)) {
+  const existing = downloadTasks.get(mediaId);
+  if (existing && (existing.status === 'downloading' || existing.status === 'paused')) {
     throw new Error('Download already in progress');
   }
   const media = getMediaById(mediaId);
@@ -77,7 +169,20 @@ export async function downloadMediaOffline(
   const tgSrc = media.stream_url || media.file_path;
   const tgMatch = tgSrc.match(/^tg:\/\/([^/]+)\/(\d+)$/);
 
-  activeDownloads.add(mediaId);
+  const task: DownloadTaskState = {
+    mediaId,
+    title: media.title,
+    status: 'downloading',
+    percent: 0,
+    paused: false,
+    stopped: false,
+    abortController: new AbortController(),
+    resumeWaiters: [],
+  };
+  downloadTasks.set(mediaId, task);
+  onProgress?.({ mediaId, title: media.title, status: 'downloading', percent: 0 });
+
+  let destPathToClean: string | null = null;
   try {
     if (tgMatch) {
       const channel = decodeURIComponent(tgMatch[1]);
@@ -88,28 +193,36 @@ export async function downloadMediaOffline(
       const ext = path.extname(desc.fileName) || '.mp4';
       const safeBase = sanitizeFileName(media.title);
       const destPath = path.join(downloadsDir, `${safeBase}_${media.id}${ext}`);
+      destPathToClean = destPath;
       const out = fs.createWriteStream(destPath);
 
       let written = 0;
       let lastPct = -1;
       try {
         for await (const chunk of iterTelegramBytes(desc, 0, Math.max(0, desc.totalSize - 1))) {
+          if (!(await waitIfDownloadPaused(task))) {
+            throw new Error('DOWNLOAD_STOPPED');
+          }
           if (!out.write(chunk)) {
             await new Promise<void>((resolve) => out.once('drain', resolve));
           }
           written += chunk.length;
           const pct = desc.totalSize > 0 ? Math.min(99, Math.round((written / desc.totalSize) * 100)) : 0;
+          task.percent = pct;
           if (pct !== lastPct) {
             lastPct = pct;
-            onProgress?.({ mediaId, status: 'downloading', percent: pct });
+            onProgress?.({ mediaId, title: media.title, status: 'downloading', percent: pct });
           }
         }
       } finally {
         await new Promise<void>((resolve) => out.end(resolve));
       }
 
+      task.status = 'done';
+      task.percent = 100;
+      task.localPath = destPath;
       markMediaDownloaded(media.id, destPath);
-      onProgress?.({ mediaId, status: 'done', percent: 100, localPath: destPath });
+      onProgress?.({ mediaId, title: media.title, status: 'done', percent: 100, localPath: destPath });
       return { localPath: destPath };
     }
 
@@ -118,7 +231,7 @@ export async function downloadMediaOffline(
       throw new Error('Media is already local or has no downloadable URL');
     }
 
-    const res = await fetch(remoteUrl);
+    const res = await fetch(remoteUrl, { signal: task.abortController.signal });
     if (!res.ok || !res.body) {
       throw new Error(`HTTP ${res.status} downloading stream`);
     }
@@ -127,6 +240,7 @@ export async function downloadMediaOffline(
     const safeBase = sanitizeFileName(media.title);
     const urlExt = path.extname(new URL(remoteUrl).pathname) || '.mp4';
     const destPath = path.join(downloadsDir, `${safeBase}_${media.id}${urlExt}`);
+    destPathToClean = destPath;
     const out = fs.createWriteStream(destPath);
     const reader = res.body.getReader();
 
@@ -134,6 +248,9 @@ export async function downloadMediaOffline(
     let lastPct = -1;
     try {
       while (true) {
+        if (!(await waitIfDownloadPaused(task))) {
+          throw new Error('DOWNLOAD_STOPPED');
+        }
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
@@ -143,9 +260,10 @@ export async function downloadMediaOffline(
           }
           written += buf.length;
           const pct = totalSize > 0 ? Math.min(99, Math.round((written / totalSize) * 100)) : 0;
+          task.percent = pct;
           if (pct !== lastPct) {
             lastPct = pct;
-            onProgress?.({ mediaId, status: 'downloading', percent: pct });
+            onProgress?.({ mediaId, title: media.title, status: 'downloading', percent: pct });
           }
         }
       }
@@ -153,14 +271,30 @@ export async function downloadMediaOffline(
       await new Promise<void>((resolve) => out.end(resolve));
     }
 
+    task.status = 'done';
+    task.percent = 100;
+    task.localPath = destPath;
     markMediaDownloaded(media.id, destPath);
-    onProgress?.({ mediaId, status: 'done', percent: 100, localPath: destPath });
+    onProgress?.({ mediaId, title: media.title, status: 'done', percent: 100, localPath: destPath });
     return { localPath: destPath };
   } catch (err) {
+    if (task.stopped || (err instanceof Error && err.message === 'DOWNLOAD_STOPPED')) {
+      task.status = 'stopped';
+      if (destPathToClean && fs.existsSync(destPathToClean)) {
+        try {
+          fs.unlinkSync(destPathToClean);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      onProgress?.({ mediaId, title: media.title, status: 'stopped', percent: 0 });
+      downloadTasks.delete(mediaId);
+      throw new Error('Download stopped');
+    }
     const message = err instanceof Error ? err.message : 'Download failed';
-    onProgress?.({ mediaId, status: 'error', percent: 0, message });
+    task.status = 'error';
+    task.message = message;
+    onProgress?.({ mediaId, title: media.title, status: 'error', percent: task.percent, message });
     throw err;
-  } finally {
-    activeDownloads.delete(mediaId);
   }
 }

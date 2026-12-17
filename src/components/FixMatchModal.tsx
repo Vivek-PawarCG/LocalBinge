@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Camera, Check, Search, Wand2, X } from 'lucide-react';
+import { Check, Search, Wand2, X } from 'lucide-react';
 import { api } from '../api';
 import { MetadataCandidate } from '../types';
 
@@ -35,9 +35,6 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   const [customBackdrop, setCustomBackdrop] = useState(initialBackdrop || '');
   const [customPoster, setCustomPoster] = useState(initialPoster || '');
   const [customLogo, setCustomLogo] = useState(initialLogo || '');
-  const [snapSec, setSnapSec] = useState('50');
-  const [capturingSnap, setCapturingSnap] = useState(false);
-  const [snapError, setSnapError] = useState('');
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,21 +75,6 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
     onClose();
   };
 
-  const handleCaptureSnapshot = async () => {
-    setCapturingSnap(true);
-    setSnapError('');
-    try {
-      const sec = Math.max(1, parseInt(snapSec, 10) || 50);
-      await api.captureVideoSnapshot(targetType, targetId, sec);
-      await onApplied();
-      onClose();
-    } catch (err: unknown) {
-      setSnapError(err instanceof Error ? err.message : 'Failed to capture video snapshot.');
-    } finally {
-      setCapturingSnap(false);
-    }
-  };
-
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" style={{ maxWidth: 680, padding: 24 }} onClick={(e) => e.stopPropagation()}>
@@ -108,7 +90,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
           Search for the correct title online or paste custom backdrop/logo URLs.
         </p>
 
-        <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
           <button
             className={`season-tab ${!customMode ? 'active' : ''}`}
             onClick={() => setCustomMode(false)}
@@ -121,32 +103,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
           >
             Custom Artwork URLs
           </button>
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input
-              className="form-input"
-              type="number"
-              min={1}
-              value={snapSec}
-              onChange={(e) => setSnapSec(e.target.value)}
-              style={{ width: 64, padding: '6px 8px', fontSize: 12, textAlign: 'center' }}
-              title="Timestamp in seconds"
-            />
-            <span style={{ fontSize: 12, color: '#9ca3af' }}>sec</span>
-            <button
-              type="button"
-              className="icon-btn"
-              disabled={capturingSnap}
-              onClick={handleCaptureSnapshot}
-              title="Capture a frame directly from the video (fixes black Telegram thumbnails)"
-            >
-              <Camera size={14} />
-              <span>{capturingSnap ? 'Capturing...' : 'Use Video Snapshot'}</span>
-            </button>
-          </div>
         </div>
-        {snapError && (
-          <p style={{ color: '#f87171', fontSize: 12, marginBottom: 12 }}>{snapError}</p>
-        )}
 
         {!customMode ? (
           <>
