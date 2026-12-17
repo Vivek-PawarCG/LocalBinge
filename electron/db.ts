@@ -473,6 +473,10 @@ export function getSeriesEpisodes(seriesId: number, profileId = 1): MediaItem[] 
 }
 
 // --- Media Items ---
+export function getAllProfileMedia(profileId = 1): MediaItem[] {
+  return queryAll<MediaItem>('SELECT * FROM media_items WHERE profile_id = ?', [profileId]);
+}
+
 export function getMediaByFilePath(filePath: string, profileId = 1): MediaItem | null {
   return queryOne<MediaItem>('SELECT * FROM media_items WHERE profile_id = ? AND file_path = ?', [
     profileId,

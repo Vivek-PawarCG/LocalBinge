@@ -56,7 +56,7 @@ interface ParsedMedia {
 }
 
 const RELEASE_JUNK_RE =
-  /\b(?:1080[pi]?|720[pi]?|576[pi]?|480[pi]?|360[pi]?|2160[pi]?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|vcdrip|vcd|svcd|dvdrip|dvdscr|dvd|ntsc|pal|predvd|hdtc|hdts|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|mpeg|mpg|divx|xvid|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|\d+\s*kbps|\d+(?:\.\d+)?\s*fps|10bit|8bit|6ch|2ch|dual[\s.-]?audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|uncensored|unrated|version|extended|remastered|repack|proper|theatrical|directors[\s.-]?cut|exclusive|trailer|teaser|official|promo|full[\s.-]?movie|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|apdbug|anime)\b/gi;
+  /\b(?:1080[pi]?|720[pi]?|576[pi]?|480[pi]?|360[pi]?|2160[pi]?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|vcdrip|vcd|svcd|dvdrip|dvdscr|dvd|ntsc|pal|predvd|hdtc|hdts|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|mpeg|mpg|divx|xvid|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dd5|dd2|dd7|dts|truehd|atmos|flac|mp3|\d+\s*kbps|\d+(?:\.\d+)?\s*fps|10bit|8bit|6ch|2ch|dual[\s.-]?audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|uncensored|unrated|version|extended|remastered|repack|proper|theatrical|directors[\s.-]?cut|exclusive|trailer|teaser|official|promo|full[\s.-]?movie|org|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|apdbug|anime)\b/gi;
 
 export function cleanName(raw: string): string {
   return raw
@@ -75,11 +75,13 @@ export function cleanName(raw: string): string {
     .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')
     // Strip everything from a bare trailing 4-digit year onwards (but preserve titles like "1917" / "1941" at start)
     .replace(/(?<=\S\s+)(?:19|20)\d{2}\b.*$/g, ' ')
-    // Strip "Season 1", "Seasson 1", "S01" from folder/series names
+    // Strip "Season 1", "Seasson 1", trailing "S04" from folder/series names
     .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, ' ')
+    .replace(/(?<=\S\s+)S\d{1,2}\s*$/gi, ' ')
     .replace(RELEASE_JUNK_RE, ' ')
-    // Strip leftover audio channel numbers like "5 1 +", "2 0", "7 1"
-    .replace(/\b(?:5\s+1|7\s+1|2\s+0)\b/g, ' ')
+    // Strip leftover audio channel numbers like "5 1", "2 0", "7 1", "1 - A"
+    .replace(/\b(?:5\s+1|7\s+1|2\s+0|1)\b(?=\s*(?:[-–—]+\s*[A-Z]\b|$))/gi, ' ')
+    .replace(/\s+-\s+[A-Z]\s*$/g, ' ')
     .replace(/[+|]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s-]+|[\s-]+$/g, '')

@@ -6,6 +6,7 @@ import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import {
   addTelegramChannel,
+  getAllProfileMedia,
   getAllSeries,
   getMovies,
   getSettings,
@@ -20,6 +21,7 @@ import {
 import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
 import { isScanStopped, waitIfPaused } from './scanControl';
 import { cleanName, parseMediaPath } from './scanner';
+import { getMediaServerPort } from './server';
 import { FolderCategory, MediaItem, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
@@ -398,7 +400,7 @@ export async function scanTelegramChannel(
       processed: 0,
       message: `Added ${added} videos from ${channelTitle} — fetching posters...`,
     });
-    await enrichLibraryMetadata(onProgress);
+    await enrichLibraryMetadata(onProgress, false, profileId);
     await applyTelegramPhotoPosters();
     for (const item of batch) {
       if (item.doc.thumbs && item.doc.thumbs.length > 0) {
@@ -567,8 +569,10 @@ export async function scanTelegramChannel(
     if (thumbCandidates.length > 0 && !isScanStopped()) {
       const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
       fs.mkdirSync(thumbsDir, { recursive: true });
-      const allProfileItems = getMovies(profileId);
+      const allProfileItems = getAllProfileMedia(profileId);
       const byStreamUrl = new Map(allProfileItems.map((m) => [m.stream_url || m.file_path, m]));
+      const seriesById = new Map(getAllSeries(profileId).map((s) => [s.id, s]));
+      const port = getMediaServerPort();
 
       for (const item of thumbCandidates) {
         if (isScanStopped()) break;
@@ -602,6 +606,19 @@ export async function scanTelegramChannel(
 
         if (savedThumb) {
           updateMovieMetadata(row.id, { thumbnail_path: savedThumb });
+          if (row.series_id) {
+            const parentSeries = seriesById.get(row.series_id);
+            if (parentSeries && !parentSeries.poster_url && !parentSeries.backdrop_url) {
+              const thumbUrl = `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(savedThumb)}`;
+              updateSeriesMetadata(row.series_id, {
+                poster_url: thumbUrl,
+                backdrop_url: thumbUrl,
+                metadata_source: 'telegram-thumb',
+              });
+              parentSeries.poster_url = thumbUrl;
+              parentSeries.backdrop_url = thumbUrl;
+            }
+          }
         }
       }
     }

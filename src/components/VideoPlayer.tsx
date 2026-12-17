@@ -274,7 +274,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         video.play().catch(() => {});
       };
     } else if (media.media_type === 'stream' && media.stream_url) {
-      if (isGoogleDriveUrl(media.stream_url) && origin) {
+      if (media.stream_url.startsWith('terabox://') && origin) {
+        video.src = `${origin}/terabox-stream?uri=${encodeURIComponent(media.stream_url)}`;
+        video.onloadedmetadata = () => {
+          if (initialPos > 0) video.currentTime = initialPos;
+          video.play().catch(() => {});
+        };
+      } else if (isGoogleDriveUrl(media.stream_url) && origin) {
         const params = new URLSearchParams({
           url: media.stream_url,
           start: String(streamOffset),

@@ -29,6 +29,8 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   const [query, setQuery] = useState(initialTitle);
   const [results, setResults] = useState<MetadataCandidate[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchedOnce, setSearchedOnce] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const [customMode, setCustomMode] = useState(false);
 
   const [customTitle, setCustomTitle] = useState(initialTitle);
@@ -40,9 +42,14 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
     e.preventDefault();
     if (!query.trim()) return;
     setSearching(true);
+    setSearchError('');
     try {
       const list = await api.searchFixMatch(query.trim(), kind);
       setResults(list);
+      setSearchedOnce(true);
+    } catch (err: unknown) {
+      setSearchError(err instanceof Error ? err.message : 'Search failed.');
+      setResults([]);
     } finally {
       setSearching(false);
     }
@@ -122,6 +129,14 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
             </form>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 380, overflowY: 'auto' }}>
+              {searchError && (
+                <div style={{ color: '#f87171', fontSize: 13, padding: '8px 4px' }}>{searchError}</div>
+              )}
+              {!searching && searchedOnce && !searchError && results.length === 0 && (
+                <div style={{ color: '#9ca3af', fontSize: 13, padding: '12px 4px' }}>
+                  No matches found. Try a shorter title or use Custom Artwork URLs.
+                </div>
+              )}
               {results.map((c) => (
                 <div
                   key={c.id}

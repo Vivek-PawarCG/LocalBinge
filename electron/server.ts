@@ -38,6 +38,7 @@ import {
   searchOnlineSubtitles,
 } from './metadata';
 import { getTelegramMediaDescriptor, iterTelegramBytes } from './telegram';
+import { resolveTeraBoxStream } from './terabox';
 import { SubtitleTrack } from './types';
 
 export function getLanIps(): string[] {
@@ -567,6 +568,56 @@ export function startMediaServer(options?: {
           req.on('close', () => {
             ff.kill('SIGKILL');
           });
+          return;
+        }
+
+        // 3.4. Stream TeraBox share file with Range + Cookie/Referer headers: /terabox-stream?uri=terabox://...
+        if (pathname === '/terabox-stream') {
+          const tbUri = urlObj.searchParams.get('uri') || '';
+          const resolved = await resolveTeraBoxStream(tbUri);
+          if (!resolved) {
+            res.writeHead(404);
+            res.end('TeraBox stream not found or expired');
+            return;
+          }
+          const headers: Record<string, string> = {
+            'User-Agent': resolved.userAgent,
+            Referer: resolved.referer,
+          };
+          if (resolved.cookieHeader) headers.Cookie = resolved.cookieHeader;
+          if (req.headers.range) headers.Range = String(req.headers.range);
+
+          const upstream = await fetch(resolved.dlink, { headers });
+          if (!upstream.ok || !upstream.body) {
+            res.writeHead(upstream.status || 502);
+            res.end('Failed to fetch TeraBox upstream');
+            return;
+          }
+          const outHeaders: Record<string, string> = {
+            'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
+            'Accept-Ranges': 'bytes',
+          };
+          const contentLen = upstream.headers.get('content-length');
+          if (contentLen) outHeaders['Content-Length'] = contentLen;
+          const contentRange = upstream.headers.get('content-range');
+          if (contentRange) outHeaders['Content-Range'] = contentRange;
+          res.writeHead(upstream.status, outHeaders);
+
+          const reader = upstream.body.getReader();
+          req.on('close', () => {
+            reader.cancel().catch(() => {});
+          });
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && !res.destroyed) {
+                res.write(Buffer.from(value));
+              }
+            }
+          } finally {
+            if (!res.destroyed) res.end();
+          }
           return;
         }
 

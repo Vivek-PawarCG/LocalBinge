@@ -159,7 +159,7 @@ async function fetchTMDBMovie(queryTitle: string, year: number | null, apiKey: s
 }
 
 const SEARCH_JUNK_RE =
-  /\b(?:1080[pi]?|720[pi]?|576[pi]?|480[pi]?|360[pi]?|2160[pi]?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|vcdrip|vcd|svcd|dvdrip|dvdscr|dvd|ntsc|pal|predvd|hdtc|hdts|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|mpeg|mpg|divx|xvid|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dts|truehd|atmos|flac|mp3|\d+\s*kbps|\d+(?:\.\d+)?\s*fps|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|uncensored|unrated|version|extended|remastered|repack|proper|theatrical|directors|cut|exclusive|trailer|teaser|official|promo|full\s*movie|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|apdbug|anime)\b/gi;
+  /\b(?:1080[pi]?|720[pi]?|576[pi]?|480[pi]?|360[pi]?|2160[pi]?|4k|8k|uhd|hdr|hdr10|dv|dolby|vision|ds4k|imax|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web|hdrip|tvdl|tvrip|vcdrip|vcd|svcd|dvdrip|dvdscr|dvd|ntsc|pal|predvd|hdtc|hdts|hdcam|camrip|cam|ts|telesync|hdtv|remux|rip|mpeg|mpg|divx|xvid|x264|x265|h264|h265|hevc|avc|av1|aac|he-aac|ac3|eac3|ddp|ddp5|dd5|dd2|dd7|dts|truehd|atmos|flac|mp3|\d+\s*kbps|\d+(?:\.\d+)?\s*fps|10bit|8bit|6ch|2ch|dual|audio|multi|hindi|english|eng|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|chinese|dubbed|subbed|esub|esubs|msub|uncut|uncensored|unrated|version|extended|remastered|repack|proper|theatrical|directors|cut|exclusive|trailer|teaser|official|promo|full\s*movie|org|yt|amzn|nf|dsnp|zee5|sonyliv|jio|hs|psa|yify|rarbg|evo|sparks|fgt|apdbug|anime)\b/gi;
 
 function cleanSearchQuery(raw: string): string {
   return raw
@@ -171,8 +171,11 @@ function cleanSearchQuery(raw: string): string {
     .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')
     .replace(/(?<=\S\s+)(?:19|20)\d{2}\b.*$/g, ' ')
     .replace(/\b(?:se+a*s+o+n|seas+on)\s*\d+\b/gi, ' ')
+    .replace(/(?<=\S\s+)S\d{1,2}\s*$/gi, ' ')
     .replace(SEARCH_JUNK_RE, ' ')
-    .replace(/\b(?:5\s+1|7\s+1|2\s+0)\b/g, ' ')
+    .replace(/\b(?:5\s+1|7\s+1|2\s+0|1)\b(?=\s*(?:[-–—]+\s*[A-Z]\b|$))/gi, ' ')
+    .replace(/\s+-\s+[A-Z]\s*$/g, ' ')
+    .replace(/\s+[-–—:]+\s+/g, ' ')
     .replace(/[+|]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s-]+|[\s-]+$/g, '')
@@ -386,7 +389,8 @@ let isEnrichingMetadata = false;
 
 export async function enrichLibraryMetadata(
   onProgress?: (progress: ScanProgress) => void,
-  forceAll = false
+  forceAll = false,
+  profileId = 1
 ): Promise<void> {
   if (isEnrichingMetadata) return;
   const settings = getSettings();
@@ -394,23 +398,23 @@ export async function enrichLibraryMetadata(
 
   isEnrichingMetadata = true;
   try {
-    const allSeries = getAllSeries();
+    const allSeries = getAllSeries(profileId);
     const seriesList = forceAll
       ? allSeries
       : allSeries.filter(
-          (s) =>
-            !s.backdrop_url ||
-            !s.poster_url ||
-            (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
-        );
-    const allMovies = getMovies();
-    const allStreams = getStreams().filter((s) => s.title !== 'Untitled Stream');
+        (s) =>
+          !s.backdrop_url ||
+          !s.poster_url ||
+          (!s.logo_url && s.category !== 'anime' && s.metadata_source !== 'cinemeta')
+      );
+    const allMovies = getMovies(profileId);
+    const allStreams = getStreams(profileId).filter((s) => s.title !== 'Untitled Stream');
     const moviesList = forceAll
       ? [...allMovies, ...allStreams]
       : [
-          ...allMovies.filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
-          ...allStreams.filter((s) => !s.backdrop_url || !s.poster_url || !s.genres),
-        ];
+        ...allMovies.filter((m) => !m.backdrop_url || !m.poster_url || !m.genres),
+        ...allStreams.filter((s) => !s.backdrop_url || !s.poster_url || !s.genres),
+      ];
     const total = seriesList.length + moviesList.length;
     if (total === 0) return;
 
@@ -564,8 +568,15 @@ export async function searchMetadataCandidates(
   kind: 'movie' | 'series' | 'anime'
 ): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
-  const q = queryTitle.trim();
+  const raw = queryTitle.trim();
+  if (!raw) return results;
+  const q = cleanSearchQuery(raw) || raw.replace(/[-_:]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
   if (!q) return results;
+
+  const fetchOpts = {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+    signal: AbortSignal.timeout(7000),
+  };
 
   try {
     if (kind === 'anime') {
@@ -585,112 +596,209 @@ export async function searchMetadataCandidates(
           }
         }
       `;
-      const res = await fetch('https://graphql.anilist.co', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query: gql, variables: { search: q } }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          data?: {
-            Page?: {
-              media?: Array<{
-                id: number;
-                title?: { english?: string; romaji?: string };
-                description?: string;
-                coverImage?: { extraLarge?: string; large?: string };
-                bannerImage?: string;
-                genres?: string[];
-                seasonYear?: number;
-                averageScore?: number;
-              }>;
+      try {
+        const res = await fetch('https://graphql.anilist.co', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ query: gql, variables: { search: q } }),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            data?: {
+              Page?: {
+                media?: Array<{
+                  id: number;
+                  title?: { english?: string; romaji?: string };
+                  description?: string;
+                  coverImage?: { extraLarge?: string; large?: string };
+                  bannerImage?: string;
+                  genres?: string[];
+                  seasonYear?: number;
+                  averageScore?: number;
+                }>;
+              };
             };
           };
-        };
-        for (const m of json.data?.Page?.media || []) {
-          results.push({
-            id: `anilist-${m.id}`,
-            title: m.title?.english || m.title?.romaji || q,
-            year: m.seasonYear ?? null,
-            poster_url: m.coverImage?.extraLarge || m.coverImage?.large || null,
-            backdrop_url: m.bannerImage || m.coverImage?.extraLarge || null,
-            logo_url: null,
-            overview: stripHtml(m.description),
-            genres: Array.isArray(m.genres) ? m.genres.slice(0, 3).join(', ') : null,
-            rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null,
-            source: 'anilist',
-          });
+          for (const m of json.data?.Page?.media || []) {
+            results.push({
+              id: `anilist-${m.id}`,
+              title: m.title?.english || m.title?.romaji || q,
+              year: m.seasonYear ?? null,
+              poster_url: m.coverImage?.extraLarge || m.coverImage?.large || null,
+              backdrop_url: m.bannerImage || m.coverImage?.extraLarge || null,
+              logo_url: null,
+              overview: stripHtml(m.description),
+              genres: Array.isArray(m.genres) ? m.genres.slice(0, 3).join(', ') : null,
+              rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null,
+              source: 'anilist',
+            });
+          }
         }
+      } catch {
+        // AniList optional
       }
     }
 
-    const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
-    const imdbRes = await fetch(
-      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
-    );
-    if (imdbRes.ok) {
-      const imdbJson = (await imdbRes.json()) as {
-        d?: Array<{
-          id?: string;
-          l?: string;
-          y?: number;
-          qid?: string;
-          i?: { imageUrl?: string };
-        }>;
-      };
-      const items = (imdbJson.d || []).filter((it) => it.id && it.id.startsWith('tt') && it.i?.imageUrl).slice(0, 5);
-      const cinemetaType = kind === 'movie' ? 'movie' : 'series';
-
-      await Promise.all(
-        items.map(async (it) => {
-          const poster = it.i?.imageUrl
-            ? it.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_UX500_.jpg')
-            : null;
-          let candidate: MetadataCandidate = {
-            id: it.id!,
-            title: it.l || q,
-            year: it.y ?? null,
-            poster_url: poster,
-            backdrop_url: null,
-            logo_url: null,
-            overview: null,
-            genres: null,
-            rating: null,
-            source: 'imdb',
-          };
-          try {
-            const cRes = await fetch(`https://v3-cinemeta.strem.io/meta/${cinemetaType}/${it.id}.json`);
-            if (cRes.ok) {
-              const cJson = (await cRes.json()) as {
-                meta?: {
-                  name?: string;
-                  background?: string;
-                  logo?: string;
-                  description?: string;
-                  genres?: string[];
-                  imdbRating?: string | number;
-                };
-              };
-              const cm = cJson.meta;
-              if (cm) {
-                candidate = {
-                  ...candidate,
-                  title: candidate.title || cm.name || candidate.title,
-                  backdrop_url: cm.background || null,
-                  logo_url: cm.logo || null,
-                  overview: cm.description || null,
-                  genres: Array.isArray(cm.genres) ? cm.genres.slice(0, 3).join(', ') : null,
-                  rating: cm.imdbRating ? parseFloat(String(cm.imdbRating)) || null : null,
-                  source: 'cinemeta',
-                };
-              }
-            }
-          } catch {
-            // Ignore Cinemeta miss
-          }
-          results.push(candidate);
-        })
+    const imdbQ = q.replace(/[^\w\s]/g, ' ').replace(/\s{2,}/g, ' ').trim() || q;
+    const firstChar = /^[a-z0-9]/i.test(imdbQ) ? imdbQ[0].toLowerCase() : 'x';
+    try {
+      const imdbRes = await fetch(
+        `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(imdbQ.toLowerCase())}.json`,
+        fetchOpts
       );
+      if (imdbRes.ok) {
+        const imdbJson = (await imdbRes.json()) as {
+          d?: Array<{
+            id?: string;
+            l?: string;
+            y?: number;
+            qid?: string;
+            i?: { imageUrl?: string };
+          }>;
+        };
+        const items = (imdbJson.d || []).filter((it) => it.id && it.id.startsWith('tt') && it.i?.imageUrl).slice(0, 5);
+        const cinemetaType = kind === 'movie' ? 'movie' : 'series';
+
+        await Promise.all(
+          items.map(async (it) => {
+            const poster = it.i?.imageUrl
+              ? it.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_UX500_.jpg')
+              : null;
+            let candidate: MetadataCandidate = {
+              id: it.id!,
+              title: it.l || q,
+              year: it.y ?? null,
+              poster_url: poster,
+              backdrop_url: null,
+              logo_url: null,
+              overview: null,
+              genres: null,
+              rating: null,
+              source: 'imdb',
+            };
+            try {
+              const cRes = await fetch(
+                `https://v3-cinemeta.strem.io/meta/${cinemetaType}/${it.id}.json`,
+                fetchOpts
+              );
+              if (cRes.ok) {
+                const cJson = (await cRes.json()) as {
+                  meta?: {
+                    name?: string;
+                    background?: string;
+                    logo?: string;
+                    description?: string;
+                    genres?: string[];
+                    imdbRating?: string | number;
+                  };
+                };
+                const cm = cJson.meta;
+                if (cm) {
+                  candidate = {
+                    ...candidate,
+                    title: candidate.title || cm.name || candidate.title,
+                    backdrop_url: cm.background || null,
+                    logo_url: cm.logo || null,
+                    overview: cm.description || null,
+                    genres: Array.isArray(cm.genres) ? cm.genres.slice(0, 3).join(', ') : null,
+                    rating: cm.imdbRating ? parseFloat(String(cm.imdbRating)) || null : null,
+                    source: 'cinemeta',
+                  };
+                }
+              }
+            } catch {
+              // Ignore Cinemeta miss
+            }
+            results.push(candidate);
+          })
+        );
+      }
+    } catch {
+      // IMDb optional; fall back to TVMaze/iTunes
+    }
+
+    // Fallback: TVMaze for series/anime, iTunes for movies
+    if (results.length === 0 && (kind === 'series' || kind === 'anime')) {
+      try {
+        const tvRes = await fetch(
+          `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(imdbQ)}`,
+          fetchOpts
+        );
+        if (tvRes.ok) {
+          const shows = (await tvRes.json()) as Array<{
+            show?: {
+              id: number;
+              name: string;
+              premiered?: string;
+              summary?: string;
+              genres?: string[];
+              rating?: { average?: number | null };
+              image?: { medium?: string; original?: string };
+            };
+          }>;
+          for (const entry of shows.slice(0, 5)) {
+            const s = entry.show;
+            if (!s?.name) continue;
+            const img = s.image?.original || s.image?.medium || null;
+            results.push({
+              id: `tvmaze-${s.id}`,
+              title: s.name,
+              year: s.premiered ? parseInt(s.premiered.slice(0, 4), 10) || null : null,
+              poster_url: img,
+              backdrop_url: img,
+              logo_url: null,
+              overview: stripHtml(s.summary),
+              genres: Array.isArray(s.genres) ? s.genres.slice(0, 3).join(', ') : null,
+              rating: s.rating?.average ?? null,
+              source: 'tvmaze',
+            });
+          }
+        }
+      } catch {
+        // TVMaze optional
+      }
+    }
+
+    if (results.length === 0 && kind === 'movie') {
+      try {
+        const itRes = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(imdbQ)}&media=movie&limit=5`,
+          fetchOpts
+        );
+        if (itRes.ok) {
+          const itJson = (await itRes.json()) as {
+            results?: Array<{
+              trackId?: number;
+              trackName?: string;
+              releaseDate?: string;
+              primaryGenreName?: string;
+              longDescription?: string;
+              artworkUrl100?: string;
+            }>;
+          };
+          for (const r of itJson.results || []) {
+            if (!r.trackName) continue;
+            const art = r.artworkUrl100
+              ? r.artworkUrl100.replace(/100x100bb/i, '600x600bb')
+              : null;
+            results.push({
+              id: `itunes-${r.trackId || r.trackName}`,
+              title: r.trackName,
+              year: r.releaseDate ? parseInt(r.releaseDate.slice(0, 4), 10) || null : null,
+              poster_url: art,
+              backdrop_url: art,
+              logo_url: null,
+              overview: r.longDescription || null,
+              genres: r.primaryGenreName || null,
+              rating: null,
+              source: 'itunes',
+            });
+          }
+        }
+      } catch {
+        // iTunes optional
+      }
     }
   } catch {
     // Offline

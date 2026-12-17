@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getMediaById, getMovies, getSettings, markMediaDownloaded } from './db';
 import { getTelegramMediaDescriptor, iterTelegramBytes } from './telegram';
+import { resolveTeraBoxStream } from './terabox';
 
 export interface DownloadProgress {
   mediaId: number;
@@ -226,12 +227,21 @@ export async function downloadMediaOffline(
       return { localPath: destPath };
     }
 
-    const remoteUrl = media.stream_url;
+    let remoteUrl = media.stream_url;
+    const fetchHeaders: Record<string, string> = {};
+    if (remoteUrl && remoteUrl.startsWith('terabox://')) {
+      const tb = await resolveTeraBoxStream(remoteUrl);
+      if (!tb) throw new Error('Could not resolve TeraBox download URL');
+      remoteUrl = tb.dlink;
+      fetchHeaders['User-Agent'] = tb.userAgent;
+      fetchHeaders.Referer = tb.referer;
+      if (tb.cookieHeader) fetchHeaders.Cookie = tb.cookieHeader;
+    }
     if (!remoteUrl || !/^https?:\/\//i.test(remoteUrl)) {
       throw new Error('Media is already local or has no downloadable URL');
     }
 
-    const res = await fetch(remoteUrl, { signal: task.abortController.signal });
+    const res = await fetch(remoteUrl, { headers: fetchHeaders, signal: task.abortController.signal });
     if (!res.ok || !res.body) {
       throw new Error(`HTTP ${res.status} downloading stream`);
     }

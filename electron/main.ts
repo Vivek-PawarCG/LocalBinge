@@ -189,7 +189,7 @@ app.whenReady().then(async () => {
 
   let isScanning = false;
   const runMetadataEnrichmentInBackground = (doneMessage = 'Scan complete', forceAll = false) => {
-    void enrichLibraryMetadata(sendScanProgress, forceAll)
+    void enrichLibraryMetadata(sendScanProgress, forceAll, activeProfileId)
       .catch(() => {})
       .finally(() => {
         sendScanProgress({ status: 'done', total: 1, processed: 1, message: doneMessage });
@@ -329,14 +329,41 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('add-stream-url', async (_event, title: string, url: string, category: MediaCategory) => {
-    let cleanUrl = url.trim();
-    let autoTitle = title.trim();
+    const cleanUrl = url.trim();
+    const autoTitle = title.trim();
     if (isTeraBoxUrl(cleanUrl)) {
-      const tb = await resolveTeraBoxShare(cleanUrl);
-      if (tb) {
-        cleanUrl = tb.streamUrl;
-        if (!autoTitle) autoTitle = tb.title;
+      const tbItems = await resolveTeraBoxShare(cleanUrl);
+      let firstUpserted: ReturnType<typeof upsertMediaItem> | null = null;
+      for (const tb of tbItems) {
+        const displayTitle =
+          tbItems.length === 1 && autoTitle
+            ? autoTitle
+            : tb.fileName.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || 'TeraBox Video';
+        const row = upsertMediaItem({
+          profile_id: activeProfileId,
+          series_id: null,
+          folder_id: null,
+          title: displayTitle,
+          file_path: tb.tbUri,
+          stream_url: tb.tbUri,
+          media_type: 'stream',
+          category,
+          season_number: null,
+          episode_number: null,
+          duration: 0,
+          video_codec: 'h264',
+          audio_codec: 'aac',
+          width: null,
+          height: null,
+          thumbnail_path: null,
+          poster_url: tb.thumbnailUrl,
+          backdrop_url: tb.thumbnailUrl,
+          year: null,
+          subtitles_json: '[]',
+        });
+        if (!firstUpserted) firstUpserted = row;
       }
+      if (firstUpserted) return firstUpserted;
     }
     const resolved = resolveStreamUrl(cleanUrl);
     let duration = 0;
