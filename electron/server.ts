@@ -571,8 +571,8 @@ export function startMediaServer(options?: {
           return;
         }
 
-        // 3.4. Stream TeraBox share file with Range + Redirect + Cookie/Referer headers: /terabox-stream?uri=terabox://...
-        if (pathname === '/terabox-stream') {
+        // 3.4. Stream TeraBox share file with Range + Redirect + M3U8 rewrite + Cookie/Referer headers
+        if (pathname === '/terabox-stream' || pathname === '/terabox-proxy') {
           const tbUri = urlObj.searchParams.get('uri') || '';
           const resolved = await resolveTeraBoxStream(tbUri);
           if (!resolved) {
@@ -581,7 +581,10 @@ export function startMediaServer(options?: {
             return;
           }
 
-          let targetUrl = resolved.dlink;
+          let targetUrl =
+            pathname === '/terabox-proxy'
+              ? urlObj.searchParams.get('url') || resolved.dlink
+              : resolved.dlink;
           let upstream: Response | null = null;
           for (let hop = 0; hop < 6; hop += 1) {
             const headers: Record<string, string> = {
@@ -589,7 +592,9 @@ export function startMediaServer(options?: {
               Referer: resolved.referer,
             };
             if (resolved.cookieHeader && hop === 0) headers.Cookie = resolved.cookieHeader;
-            if (req.headers.range) headers.Range = String(req.headers.range);
+            if (req.headers.range && pathname === '/terabox-stream' && !resolved.isHls) {
+              headers.Range = String(req.headers.range);
+            }
 
             const r = await fetch(targetUrl, { headers, redirect: 'manual' });
             if (r.status >= 300 && r.status < 400) {
@@ -607,6 +612,47 @@ export function startMediaServer(options?: {
             res.end('Failed to fetch TeraBox upstream');
             return;
           }
+
+          const cType = (upstream.headers.get('content-type') || '').toLowerCase();
+          const looksLikeM3u8 =
+            cType.includes('mpegurl') ||
+            targetUrl.includes('.m3u8') ||
+            (pathname === '/terabox-stream' && resolved.isHls);
+
+          if (looksLikeM3u8) {
+            const playlistText = await upstream.text();
+            if (playlistText.trimStart().startsWith('#EXTM3U')) {
+              const addr = server.address();
+              const selfPort = addr && typeof addr === 'object' ? addr.port : 48921;
+              const baseProxy = `http://127.0.0.1:${selfPort}/terabox-proxy?uri=${encodeURIComponent(tbUri)}&url=`;
+              const rewritten = playlistText
+                .split('\n')
+                .map((line) => {
+                  const trimmed = line.trim();
+                  if (!trimmed) return line;
+                  if (trimmed.startsWith('#')) {
+                    return line.replace(/URI="([^"]+)"/g, (_m, u) => {
+                      const abs = new URL(u, targetUrl).toString();
+                      return `URI="${baseProxy}${encodeURIComponent(abs)}"`;
+                    });
+                  }
+                  const abs = new URL(trimmed, targetUrl).toString();
+                  return `${baseProxy}${encodeURIComponent(abs)}`;
+                })
+                .join('\n');
+              res.writeHead(200, {
+                'Content-Type': 'application/vnd.apple.mpegurl',
+                'Cache-Control': 'no-cache',
+              });
+              res.end(rewritten);
+              return;
+            }
+            // If upstream returned JSON error instead of M3U8, fail cleanly
+            res.writeHead(502);
+            res.end(playlistText.slice(0, 500));
+            return;
+          }
+
           const outHeaders: Record<string, string> = {
             'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
             'Accept-Ranges': 'bytes',

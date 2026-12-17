@@ -213,7 +213,34 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
         }
       }
 
-      const items = normalizeItems(origin, surl, json, fileList, cookieHeader, `${origin}/`);
+      // Verify /share/streaming actually returns #EXTM3U before accepting fallback HLS URL
+      if (json.uk && json.shareid && json.sign && json.timestamp) {
+        for (const f of fileList) {
+          if (Number(f.isdir) === 1 || f.dlink || !f.fs_id) continue;
+          const m3u8Url = buildStreamingM3u8Url(origin, json, String(f.fs_id));
+          if (!m3u8Url) continue;
+          try {
+            const sr = await fetch(m3u8Url, {
+              headers: { 'User-Agent': DEFAULT_UA, Referer: shareUrl, Cookie: cookieHeader },
+              signal: AbortSignal.timeout(6000),
+            });
+            if (sr.ok) {
+              const txt = await sr.text();
+              if (txt.trimStart().startsWith('#EXTM3U')) {
+                f.dlink = m3u8Url;
+              }
+            }
+          } catch {
+            // Leave f.dlink empty so we fall back to resolveViaHiddenBrowser
+          }
+        }
+      }
+
+      // Only accept files that actually got a verified dlink or verified M3U8
+      const verifiedList = fileList.filter((f) => Number(f.isdir) === 1 || Boolean(f.dlink));
+      if (verifiedList.length === 0) continue;
+
+      const items = normalizeItems(origin, surl, json, verifiedList, cookieHeader, `${origin}/`);
       if (items.length > 0) return items;
     } catch {
       // try next origin
@@ -233,14 +260,31 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
     },
   });
 
+  const capturedUrls: string[] = [];
   try {
     win.webContents.setUserAgent(DEFAULT_UA);
+    win.webContents.session.webRequest.onBeforeRequest(
+      { urls: ['*://*/*'] },
+      (details, callback) => {
+        const u = details.url || '';
+        if (
+          u.includes('/share/streaming') ||
+          u.includes('.m3u8') ||
+          u.includes('teraboxcdn.com') ||
+          u.includes('/file/dlink')
+        ) {
+          capturedUrls.push(u);
+        }
+        callback({});
+      }
+    );
+
     await Promise.race([
       win.loadURL(shareUrl),
       new Promise<void>((resolve) => setTimeout(resolve, 12000)),
     ]);
 
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, 3000));
     const currentUrl = win.webContents.getURL() || shareUrl;
     const currentOrigin = (() => {
       try {
@@ -268,6 +312,22 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
                   }
                 } catch {}
               }
+              if (json.sign && json.timestamp && json.shareid && json.uk) {
+                for (const f of json.list) {
+                  if (Number(f.isdir) === 1 || f.dlink || !f.fs_id) continue;
+                  try {
+                    const dlUrl = '/share/download?sign=' + encodeURIComponent(String(json.sign))
+                      + '&timestamp=' + encodeURIComponent(String(json.timestamp))
+                      + '&fid_list=' + encodeURIComponent('[' + f.fs_id + ']')
+                      + '&shareid=' + encodeURIComponent(String(json.shareid))
+                      + '&uk=' + encodeURIComponent(String(json.uk));
+                    const dr = await fetch(dlUrl, { credentials: 'include' });
+                    const dj = await dr.json();
+                    const got = (dj && dj.dlink) || (dj && dj.list && dj.list[0] && dj.list[0].dlink);
+                    if (got) f.dlink = got;
+                  } catch {}
+                }
+              }
               return json;
             }
           }
@@ -279,6 +339,13 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
     if (!resp || !Array.isArray(resp.list) || resp.list.length === 0) return [];
     const cookies = await win.webContents.session.cookies.get({ url: currentUrl });
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+
+    // If page player already triggered a streaming URL, attach it to the first video without dlink
+    if (capturedUrls.length > 0) {
+      const firstVid = resp.list.find((f) => Number(f.isdir) !== 1 && !f.dlink);
+      if (firstVid) firstVid.dlink = capturedUrls[0];
+    }
+
     return normalizeItems(currentOrigin, surl, resp, resp.list, cookieHeader, currentUrl);
   } catch {
     return [];
@@ -319,10 +386,14 @@ export async function resolveTeraBoxStream(tbUri: string): Promise<TeraBoxResolv
 
   const surl = extractTeraBoxShortUrl(tbUri);
   if (!surl) return null;
-  try {
-    const items = await resolveTeraBoxShare(`https://www.terabox.com/s/${surl}`);
-    return items.find((i) => i.tbUri === tbUri) || items[0] || null;
-  } catch {
-    return null;
+  for (const host of ['https://www.terabox.com', 'https://terasharelink.com', 'https://www.1024terabox.com']) {
+    try {
+      const items = await resolveTeraBoxShare(`${host}/s/${surl}`);
+      const found = items.find((i) => i.tbUri === tbUri) || items[0];
+      if (found) return found;
+    } catch {
+      // try next host
+    }
   }
+  return null;
 }
