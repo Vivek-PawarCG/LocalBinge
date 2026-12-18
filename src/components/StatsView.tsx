@@ -9,6 +9,8 @@ interface StatsViewProps {
   serverPort: number;
   moviesCount: number;
   seriesCount: number;
+  cloudLocked?: boolean;
+  onUnlockCloud?: () => void;
   onPlayMedia: (item: MediaItem) => void;
 }
 
@@ -17,6 +19,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
   serverPort,
   moviesCount,
   seriesCount,
+  cloudLocked = false,
+  onUnlockCloud,
   onPlayMedia,
 }) => {
   const [stats, setStats] = useState<WatchStats | null>(null);
@@ -124,15 +128,21 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </p>
         ) : (
           <div className="media-grid" style={{ padding: 0 }}>
-            {stats.recentHistory.map((item) => (
-              <MediaCard
-                key={`hist-${item.id}`}
-                media={item}
-                landscape
-                serverPort={serverPort}
-                onClick={() => onPlayMedia(item)}
-              />
-            ))}
+            {stats.recentHistory.map((item) => {
+              const u = item.stream_url || item.file_path || '';
+              const locked =
+                cloudLocked && (u.startsWith('terabox-own://') || u.startsWith('terabox://'));
+              return (
+                <MediaCard
+                  key={`hist-${item.id}`}
+                  media={item}
+                  landscape
+                  locked={locked}
+                  serverPort={serverPort}
+                  onClick={() => (locked ? onUnlockCloud?.() : onPlayMedia(item))}
+                />
+              );
+            })}
           </div>
         )}
       </div>

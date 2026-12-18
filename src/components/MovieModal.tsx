@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Download, Play, Plus, Wand2, X } from 'lucide-react';
 import { api, getMediaOrigin, isElectron } from '../api';
-import { MediaItem, SeriesItem, formatTime } from '../types';
+import { MediaCategory, MediaItem, SeriesItem, formatTime } from '../types';
 import { formatQualitySummary } from '../utils/movieGrouping';
 
 interface MovieModalProps {
@@ -14,6 +14,7 @@ interface MovieModalProps {
   onPlay: (item: MediaItem) => void;
   onToggleMyList: (item: MediaItem) => void;
   onFixMatch: (item: MediaItem) => void;
+  onChangeCategory?: (item: MediaItem, category: MediaCategory) => Promise<void>;
   onSelectMovie: (item: MediaItem) => void;
   onSelectSeries: (seriesId: number) => void;
   onRequestDownload: (item: MediaItem) => void;
@@ -38,6 +39,7 @@ export const MovieModal: React.FC<MovieModalProps> = ({
   onPlay,
   onToggleMyList,
   onFixMatch,
+  onChangeCategory,
   onSelectMovie,
   onSelectSeries,
   onRequestDownload,
@@ -211,6 +213,21 @@ export const MovieModal: React.FC<MovieModalProps> = ({
                 >
                   <Wand2 size={15} />
                 </button>
+              )}
+
+              {movie.id > 0 && onChangeCategory && (
+                <select
+                  className="form-select"
+                  style={{ width: 'auto', padding: '9px 12px', fontSize: 13 }}
+                  value={movie.category}
+                  onChange={(e) => void onChangeCategory(selectedVer, e.target.value as MediaCategory)}
+                  title="Move to Category"
+                >
+                  <option value="movie">Category: Movie</option>
+                  <option value="anime">Category: Anime</option>
+                  <option value="series">Category: Series</option>
+                  <option value="stream">Category: Stream</option>
+                </select>
               )}
             </div>
           </div>

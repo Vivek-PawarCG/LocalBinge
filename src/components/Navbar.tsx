@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   FolderPlus,
   Link as LinkIcon,
   Menu,
@@ -10,12 +11,13 @@ import {
   Settings,
   Square,
   Tv,
+  Users,
   X,
 } from 'lucide-react';
 import { isElectron } from '../api';
 import { Profile, ScanProgress } from '../types';
 
-export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'mylist' | 'streams' | 'stats';
+export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'mylist' | 'streams' | 'cloud' | 'stats';
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -59,6 +61,19 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [scanMenuOpen, setScanMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [profileMenuOpen]);
 
   const tabs: Array<{ id: NavTab; label: string }> = [
     { id: 'home', label: 'Home' },
@@ -68,6 +83,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'mylist', label: 'My List' },
     { id: 'stats', label: 'My LocalBinge' },
     { id: 'streams', label: 'Stream URLs' },
+    ...(isElectron() ? [{ id: 'cloud' as NavTab, label: 'My Cloud' }] : []),
   ];
 
   const handleTabClick = (tab: NavTab) => {
@@ -140,41 +156,21 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Search size={19} />
           </button>
 
-          <div className="desktop-only-actions">
-            <button className="icon-btn" onClick={onOpenLan} title="Watch on Phone / TV (Wi-Fi)">
-              <Tv size={15} />
-            </button>
-
-            <button className="icon-btn" onClick={onOpenStreamUrl} title="Add Stream URL">
-              <LinkIcon size={15} />
-            </button>
-
-            {isElectron() && (
-              <button className="icon-btn" onClick={onOpenLibrary} title="Manage Media Folders">
-                <FolderPlus size={15} />
-              </button>
-            )}
-
+          {isScanning && (
             <div style={{ position: 'relative' }}>
               <button
                 className="icon-btn"
-                onClick={() => {
-                  if (isScanning) {
-                    setScanMenuOpen((v) => !v);
-                  } else {
-                    onRescan();
-                  }
-                }}
-                title={isScanning ? 'Scan in progress — click to Pause or Stop' : 'Rescan Library'}
+                onClick={() => setScanMenuOpen((v) => !v)}
+                title="Scan in progress — click to Pause or Stop"
               >
                 <RefreshCw
                   size={15}
-                  className={isScanning && !scanProgress?.paused ? 'spin' : ''}
-                  color={isScanning ? '#e50914' : undefined}
+                  className={!scanProgress?.paused ? 'spin' : ''}
+                  color="#e50914"
                 />
               </button>
 
-              {isScanning && scanMenuOpen && (
+              {scanMenuOpen && (
                 <div
                   style={{
                     position: 'absolute',
@@ -260,20 +256,246 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               )}
             </div>
+          )}
 
-            <button className="icon-btn" onClick={onOpenSettings} title="Settings">
-              <Settings size={15} />
+          <div ref={profileMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((v) => !v)}
+              title={`Profile: ${activeProfile.name}`}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                cursor: 'pointer',
+                color: '#e5e5e5',
+              }}
+            >
+              <span
+                className="navbar-avatar"
+                style={{ background: activeProfile.avatar_color }}
+              >
+                {activeProfile.name.slice(0, 1).toUpperCase()}
+              </span>
+              <ChevronDown
+                size={14}
+                style={{
+                  transform: profileMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 0.15s ease',
+                }}
+              />
             </button>
-          </div>
 
-          <button
-            className="navbar-avatar"
-            style={{ background: activeProfile.avatar_color }}
-            onClick={onSwitchProfile}
-            title={`Profile: ${activeProfile.name} (Click to switch)`}
-          >
-            {activeProfile.name.slice(0, 1).toUpperCase()}
-          </button>
+            {profileMenuOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 12px)',
+                  right: 0,
+                  width: 248,
+                  background: 'rgba(20, 20, 20, 0.98)',
+                  backdropFilter: 'blur(16px)',
+                  border: '1px solid rgba(255,255,255,0.14)',
+                  borderRadius: 12,
+                  padding: 8,
+                  boxShadow: '0 16px 40px rgba(0,0,0,0.8)',
+                  zIndex: 250,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '8px 10px 10px',
+                    borderBottom: '1px solid rgba(255,255,255,0.08)',
+                    marginBottom: 4,
+                  }}
+                >
+                  <span
+                    className="navbar-avatar"
+                    style={{ background: activeProfile.avatar_color, width: 32, height: 32, fontSize: 13 }}
+                  >
+                    {activeProfile.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {activeProfile.name}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#9ca3af' }}>Active Profile</div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onSwitchProfile();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#e5e5e5',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Users size={15} color="#9ca3af" />
+                  <span>Switch Profile</span>
+                </button>
+
+                <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 6px' }} />
+
+                {isElectron() && (
+                  <button
+                    type="button"
+                    className="profile-menu-item"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      onOpenLibrary();
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '9px 10px',
+                      borderRadius: 8,
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#e5e5e5',
+                      fontSize: 13,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <FolderPlus size={15} color="#9ca3af" />
+                    <span>Add Local Folder</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenStreamUrl();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#e5e5e5',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <LinkIcon size={15} color="#9ca3af" />
+                  <span>Add Stream / Drive / TeraBox</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onRescan();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#e5e5e5',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <RefreshCw size={15} color="#9ca3af" />
+                  <span>Rescan Library</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenLan();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#e5e5e5',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Tv size={15} color="#9ca3af" />
+                  <span>Watch on TV / Phone (LAN)</span>
+                </button>
+
+                <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 6px' }} />
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#e5e5e5',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Settings size={15} color="#9ca3af" />
+                  <span>Settings &amp; Downloads</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 

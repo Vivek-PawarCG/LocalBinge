@@ -1,13 +1,20 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, FolderPlus, Link as LinkIcon, RefreshCw } from 'lucide-react';
+import { ArrowLeft, CheckSquare, FolderPlus, Link as LinkIcon, RefreshCw, Trash2, X } from 'lucide-react';
 import { api, isElectron } from './api';
 import { HeroBanner } from './components/HeroBanner';
 import { MediaCard } from './components/MediaCard';
 import { MediaRow } from './components/MediaRow';
 import { Navbar, NavTab } from './components/Navbar';
 import { ProfileGate } from './components/ProfileGate';
+import type { MyCloudSessionCache } from './components/MyCloudView';
 import { groupMoviesByTitle } from './utils/movieGrouping';
 import { matchesMoodOrPlot } from './utils/moodSearch';
+
+function isCloudMedia(item?: MediaItem | null): boolean {
+  if (!item) return false;
+  const u = item.stream_url || item.file_path || '';
+  return u.startsWith('terabox-own://') || u.startsWith('terabox://');
+}
 
 const FixMatchModal = lazy(() => import('./components/FixMatchModal').then((m) => ({ default: m.FixMatchModal })));
 const DownloadModal = lazy(() => import('./components/DownloadModal').then((m) => ({ default: m.DownloadModal })));
@@ -18,6 +25,7 @@ const MovieModal = lazy(() => import('./components/MovieModal').then((m) => ({ d
 const SeriesModal = lazy(() => import('./components/SeriesModal').then((m) => ({ default: m.SeriesModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
+const MyCloudView = lazy(() => import('./components/MyCloudView').then((m) => ({ default: m.MyCloudView })));
 const StreamUrlModal = lazy(() => import('./components/StreamUrlModal').then((m) => ({ default: m.StreamUrlModal })));
 const TelegramModal = lazy(() => import('./components/TelegramModal').then((m) => ({ default: m.TelegramModal })));
 const VideoPlayer = lazy(() => import('./components/VideoPlayer').then((m) => ({ default: m.VideoPlayer })));
@@ -37,6 +45,8 @@ export const App: React.FC = () => {
   const [serverPort, setServerPort] = useState<number>(0);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
+  const [myCloudUnlocked, setMyCloudUnlocked] = useState<boolean>(false);
+  const [tbSessionCache, setTbSessionCache] = useState<MyCloudSessionCache | null>(null);
 
   const [library, setLibrary] = useState<LibraryData>({
     continueWatching: [],
@@ -56,6 +66,9 @@ export const App: React.FC = () => {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [selectMode, setSelectMode] = useState<boolean>(false);
+  const [selectedItems, setSelectedItems] = useState<Array<{ type: 'media' | 'series'; id: number }>>([]);
+  const [bulkCategoryTarget, setBulkCategoryTarget] = useState<MediaCategory>('anime');
   const [selectedGenre, setSelectedGenre] = useState<string | null>(null);
   const [gridVisibleCount, setGridVisibleCount] = useState<number>(36);
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -362,13 +375,23 @@ export const App: React.FC = () => {
   const animeSeries = useMemo(
     () =>
       visibleSeries.filter(
-        (s) => s.category === 'anime' || /\banime\b/i.test(s.genres || '')
+        (s) => s.category === 'anime' || (s.category !== 'series' && /\banime\b/i.test(s.genres || ''))
       ),
     [visibleSeries]
   );
 
   const filteredMovies = useMemo(() => {
     const raw = library.movies.filter((m) => {
+      if (m.category === 'anime') return false;
+      if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
+      return !q || matchesMoodOrPlot(q, m);
+    });
+    return groupMoviesByTitle(raw);
+  }, [library.movies, isKids, q]);
+
+  const animeMovies = useMemo(() => {
+    const raw = library.movies.filter((m) => {
+      if (m.category !== 'anime' && !/\banime\b|\banimation\b/i.test(m.genres || '')) return false;
       if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
       return !q || matchesMoodOrPlot(q, m);
     });
@@ -503,14 +526,32 @@ export const App: React.FC = () => {
     const timer = window.setTimeout(async () => {
       setTgSearching(true);
       try {
-        const res = await api.tgSearchChannels(qTrim);
+        const myCloudPin = library.settings.myCloudPins?.[String(activeProfile.id)] || '';
+        const canSearchCloud = !myCloudPin || myCloudUnlocked;
+        const [tgSettled, tbSettled] = await Promise.allSettled([
+          api.tgSearchChannels(qTrim),
+          canSearchCloud && window.bingeflix?.tbSearchFiles
+            ? window.bingeflix.tbSearchFiles(qTrim)
+            : Promise.resolve([]),
+        ]);
         if (cancelled) return;
-        if (res.ephemeralMovies?.length || res.ephemeralSeries?.length) {
-          setEphemeralMovies(groupMoviesByTitle(res.ephemeralMovies || []));
-          setEphemeralSeries(res.ephemeralSeries || []);
-          const totalEph = (res.ephemeralMovies?.length || 0) + (res.ephemeralSeries?.length || 0);
-          setTgSearchNote(`Found ${totalEph} result${totalEph === 1 ? '' : 's'} on Telegram (click Play or + to save)`);
-        } else if (res.added > 0) {
+        const res = tgSettled.status === 'fulfilled' ? tgSettled.value : null;
+        const tbItems = tbSettled.status === 'fulfilled' ? tbSettled.value : [];
+        const tgMovies = res?.ephemeralMovies || [];
+        const tgSeries = res?.ephemeralSeries || [];
+        const mergedMovies = [...tgMovies, ...tbItems];
+        if (mergedMovies.length || tgSeries.length) {
+          setEphemeralMovies(groupMoviesByTitle(mergedMovies));
+          setEphemeralSeries(tgSeries);
+          const totalEph = mergedMovies.length + tgSeries.length;
+          const sources = [
+            tgMovies.length || tgSeries.length ? 'Telegram' : '',
+            tbItems.length ? 'TeraBox' : '',
+          ]
+            .filter(Boolean)
+            .join(' & ');
+          setTgSearchNote(`Found ${totalEph} result${totalEph === 1 ? '' : 's'} on ${sources} (click Play or + to save)`);
+        } else if (res && res.added > 0) {
           await loadLibrary(activeProfile.id);
           if (!cancelled) {
             setTgSearchNote(`Fetched ${res.added} new item${res.added === 1 ? '' : 's'} from Telegram`);
@@ -623,9 +664,18 @@ export const App: React.FC = () => {
     return (
       <ProfileGate
         profiles={profiles}
-        onSelectProfile={(p) => setActiveProfile(p)}
+        onSelectProfile={(p) => {
+          setMyCloudUnlocked(false);
+          setTbSessionCache(null);
+          setActiveProfile(p);
+        }}
         onCreateProfile={async (name, color, kids, pin) => {
           await api.createProfile(name, color, kids, pin);
+          const updated = await api.getProfiles();
+          setProfiles(updated);
+        }}
+        onUpdateProfile={async (id, updates) => {
+          await api.updateProfile(id, updates);
           const updated = await api.getProfiles();
           setProfiles(updated);
         }}
@@ -642,10 +692,63 @@ export const App: React.FC = () => {
     library.series.length > 0 || library.movies.length > 0 || library.streams.length > 0;
 
   const isScanning = Boolean(scanProgress && scanProgress.status !== 'done');
+  const myCloudPin = library.settings.myCloudPins?.[String(activeProfile.id)] || '';
+  const cloudLocked = Boolean(myCloudPin) && !myCloudUnlocked;
 
   const handleOpenCategoryTab = (tab: NavTab) => {
     setSelectedGenre(null);
+    setSelectMode(false);
+    setSelectedItems([]);
     setActiveTab(tab);
+  };
+
+  const isItemSelected = (type: 'media' | 'series', id: number) =>
+    selectedItems.some((x) => x.type === type && x.id === id);
+
+  const toggleItemSelection = (type: 'media' | 'series', id: number, extraIds?: number[]) => {
+    const ids = extraIds && extraIds.length > 0 ? extraIds : [id];
+    setSelectedItems((prev) => {
+      const anySelected = ids.some((x) => prev.some((p) => p.type === type && p.id === x));
+      if (anySelected) {
+        return prev.filter((p) => !(p.type === type && ids.includes(p.id)));
+      }
+      const next = [...prev];
+      for (const x of ids) {
+        if (!next.some((p) => p.type === type && p.id === x)) {
+          next.push({ type, id: x });
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleBulkMove = async (targetCategory: MediaCategory) => {
+    if (selectedItems.length === 0 || !activeProfile) return;
+    try {
+      await api.bulkUpdateCategory(selectedItems, targetCategory);
+      setSelectedItems([]);
+      setSelectMode(false);
+      await loadLibrary(activeProfile.id);
+    } catch (err) {
+      console.error('Bulk move failed:', err);
+    }
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedItems.length === 0 || !activeProfile) return;
+    const count = selectedItems.length;
+    setConfirmModal({
+      title: `Delete ${count} Selected Item${count === 1 ? '' : 's'}`,
+      message: `Remove ${count} selected item${count === 1 ? '' : 's'} from LocalBinge? (Your original files on disk will not be deleted.)`,
+      confirmLabel: `Delete ${count}`,
+      onConfirm: async () => {
+        setConfirmModal(null);
+        await api.bulkDeleteItems(selectedItems);
+        setSelectedItems([]);
+        setSelectMode(false);
+        await loadLibrary(activeProfile.id);
+      },
+    });
   };
 
   return (
@@ -656,7 +759,11 @@ export const App: React.FC = () => {
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         activeProfile={activeProfile}
-        onSwitchProfile={() => setActiveProfile(null)}
+        onSwitchProfile={() => {
+          setMyCloudUnlocked(false);
+          setTbSessionCache(null);
+          setActiveProfile(null);
+        }}
         onOpenLan={() => setShowLanModal(true)}
         onOpenLibrary={() => setShowLibraryModal(true)}
         onOpenStreamUrl={() => setShowStreamModal(true)}
@@ -753,40 +860,48 @@ export const App: React.FC = () => {
                   onDelete={() => handleDeleteSeries(s.id, s.title)}
                 />
               ))}
-              {filteredMovies.map((m) => (
-                <MediaCard
-                  key={`sr-m-${m.id}`}
-                  media={m}
-                  serverPort={serverPort}
-                  inMyList={isInMyList('media', m.id)}
-                  onClick={() => handleOpenMovie(m)}
-                  onPlayDirect={() => handlePlayMedia(m)}
-                  onToggleMyList={() => handleToggleMyList('media', m.id)}
-                  onFixMatch={() =>
-                    setFixMatchTarget({
-                      targetType: 'media',
-                      targetId: m.id,
-                      initialTitle: m.title,
-                      kind: 'movie',
-                      initialBackdrop: m.backdrop_url,
-                      initialPoster: m.poster_url,
-                      initialLogo: m.logo_url,
-                    })
-                  }
-                  onDelete={() => handleDeleteMedia(m.id, m.title)}
-                />
-              ))}
-              {filteredStreams.map((st) => (
-                <MediaCard
-                  key={`sr-st-${st.id}`}
-                  media={st}
-                  serverPort={serverPort}
-                  inMyList={isInMyList('media', st.id)}
-                  onClick={() => handlePlayMedia(st)}
-                  onToggleMyList={() => handleToggleMyList('media', st.id)}
-                  onDelete={() => handleDeleteMedia(st.id, st.title)}
-                />
-              ))}
+              {filteredMovies.map((m) => {
+                const locked = cloudLocked && isCloudMedia(m);
+                return (
+                  <MediaCard
+                    key={`sr-m-${m.id}`}
+                    media={m}
+                    locked={locked}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('media', m.id)}
+                    onClick={() => (locked ? setActiveTab('cloud') : handleOpenMovie(m))}
+                    onPlayDirect={() => (locked ? setActiveTab('cloud') : handlePlayMedia(m))}
+                    onToggleMyList={() => handleToggleMyList('media', m.id)}
+                    onFixMatch={() =>
+                      setFixMatchTarget({
+                        targetType: 'media',
+                        targetId: m.id,
+                        initialTitle: m.title,
+                        kind: 'movie',
+                        initialBackdrop: m.backdrop_url,
+                        initialPoster: m.poster_url,
+                        initialLogo: m.logo_url,
+                      })
+                    }
+                    onDelete={() => handleDeleteMedia(m.id, m.title)}
+                  />
+                );
+              })}
+              {filteredStreams.map((st) => {
+                const locked = cloudLocked && isCloudMedia(st);
+                return (
+                  <MediaCard
+                    key={`sr-st-${st.id}`}
+                    media={st}
+                    locked={locked}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('media', st.id)}
+                    onClick={() => (locked ? setActiveTab('cloud') : handlePlayMedia(st))}
+                    onToggleMyList={() => handleToggleMyList('media', st.id)}
+                    onDelete={() => handleDeleteMedia(st.id, st.title)}
+                  />
+                );
+              })}
             </div>
           )}
         </div>
@@ -814,6 +929,34 @@ export const App: React.FC = () => {
             </button>
           </div>
         </div>
+      ) : activeTab === 'cloud' ? (
+        <Suspense fallback={null}>
+          <MyCloudView
+            profileName={activeProfile.name}
+            myCloudPin={myCloudPin}
+            isUnlocked={myCloudUnlocked}
+            cachedSession={tbSessionCache}
+            onCacheUpdate={setTbSessionCache}
+            onUnlock={() => setMyCloudUnlocked(true)}
+            onLock={() => setMyCloudUnlocked(false)}
+            onSavePin={async (nextPin) => {
+              const nextPins = { ...(library.settings.myCloudPins || {}) };
+              if (nextPin) {
+                nextPins[String(activeProfile.id)] = nextPin;
+              } else {
+                delete nextPins[String(activeProfile.id)];
+              }
+              await api.saveSettings({ ...library.settings, myCloudPins: nextPins });
+              setLibrary((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, myCloudPins: nextPins },
+              }));
+              setMyCloudUnlocked(true);
+            }}
+            onPlayMedia={(item) => handlePlayMedia(item)}
+            onLibraryChanged={() => loadLibrary(activeProfile.id)}
+          />
+        </Suspense>
       ) : activeTab === 'stats' ? (
         <Suspense fallback={null}>
           <StatsView
@@ -821,6 +964,8 @@ export const App: React.FC = () => {
             serverPort={serverPort}
             moviesCount={library.movies.length}
             seriesCount={library.series.length}
+            cloudLocked={cloudLocked}
+            onUnlockCloud={() => setActiveTab('cloud')}
             onPlayMedia={(item) => handlePlayMedia(item)}
           />
         </Suspense>
@@ -873,9 +1018,9 @@ export const App: React.FC = () => {
       ) : activeTab === 'home' ? (
         <>
           <HeroBanner
-            continueWatching={filteredContinue}
+            continueWatching={cloudLocked ? filteredContinue.filter((c) => !isCloudMedia(c)) : filteredContinue}
             series={visibleSeries}
-            movies={filteredMovies}
+            movies={cloudLocked ? filteredMovies.filter((m) => !isCloudMedia(m)) : filteredMovies}
             myList={library.myList}
             serverPort={serverPort}
             onPlayMedia={(item) => handlePlayMedia(item)}
@@ -887,29 +1032,33 @@ export const App: React.FC = () => {
           <main className="main-content">
             {filteredContinue.length > 0 && (
               <MediaRow title={`Continue Watching for ${activeProfile.name}`} count={filteredContinue.length}>
-                {filteredContinue.map((item) => (
-                  <MediaCard
-                    key={item.id}
-                    media={item}
-                    landscape
-                    serverPort={serverPort}
-                    inMyList={
-                      item.series_id
-                        ? isInMyList('series', item.series_id)
-                        : isInMyList('media', item.id)
-                    }
-                    onClick={() => handlePlayMedia(item)}
-                    onOpenEpisodes={
-                      item.series_id ? () => handleOpenSeries(item.series_id!) : undefined
-                    }
-                    onToggleMyList={() =>
-                      item.series_id
-                        ? handleToggleMyList('series', item.series_id)
-                        : handleToggleMyList('media', item.id)
-                    }
-                    onRemoveContinue={() => handleRemoveContinue(item.id)}
-                  />
-                ))}
+                {filteredContinue.map((item) => {
+                  const locked = cloudLocked && isCloudMedia(item);
+                  return (
+                    <MediaCard
+                      key={item.id}
+                      media={item}
+                      landscape
+                      locked={locked}
+                      serverPort={serverPort}
+                      inMyList={
+                        item.series_id
+                          ? isInMyList('series', item.series_id)
+                          : isInMyList('media', item.id)
+                      }
+                      onClick={() => (locked ? setActiveTab('cloud') : handlePlayMedia(item))}
+                      onOpenEpisodes={
+                        !locked && item.series_id ? () => handleOpenSeries(item.series_id!) : undefined
+                      }
+                      onToggleMyList={() =>
+                        item.series_id
+                          ? handleToggleMyList('series', item.series_id)
+                          : handleToggleMyList('media', item.id)
+                      }
+                      onRemoveContinue={() => handleRemoveContinue(item.id)}
+                    />
+                  );
+                })}
               </MediaRow>
             )}
 
@@ -931,17 +1080,21 @@ export const App: React.FC = () => {
                       onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
                       onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
                     />
-                  ) : (
-                    <MediaCard
-                      key={`ml-m-${entry.item.id}`}
-                      media={entry.item}
-                      serverPort={serverPort}
-                      inMyList
-                      onClick={() => handleOpenMovie(entry.item)}
-                      onPlayDirect={() => handlePlayMedia(entry.item)}
-                      onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
-                    />
-                  )
+                  ) : (() => {
+                    const locked = cloudLocked && isCloudMedia(entry.item);
+                    return (
+                      <MediaCard
+                        key={`ml-m-${entry.item.id}`}
+                        media={entry.item}
+                        locked={locked}
+                        serverPort={serverPort}
+                        inMyList
+                        onClick={() => (locked ? setActiveTab('cloud') : handleOpenMovie(entry.item))}
+                        onPlayDirect={() => (locked ? setActiveTab('cloud') : handlePlayMedia(entry.item))}
+                        onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                      />
+                    );
+                  })()
                 )}
               </MediaRow>
             )}
@@ -1084,33 +1237,146 @@ export const App: React.FC = () => {
                 count={filteredStreams.length}
                 onSeeMore={() => handleOpenCategoryTab('streams')}
               >
-                {filteredStreams.slice(0, HOME_ROW_LIMIT).map((st) => (
-                  <MediaCard
-                    key={st.id}
-                    media={st}
-                    landscape
-                    serverPort={serverPort}
-                    inMyList={isInMyList('media', st.id)}
-                    onClick={() => handlePlayMedia(st)}
-                    onToggleMyList={() => handleToggleMyList('media', st.id)}
-                    onDelete={() => handleDeleteMedia(st.id, st.title)}
-                  />
-                ))}
+                {filteredStreams.slice(0, HOME_ROW_LIMIT).map((st) => {
+                  const locked = cloudLocked && isCloudMedia(st);
+                  return (
+                    <MediaCard
+                      key={st.id}
+                      media={st}
+                      landscape
+                      locked={locked}
+                      serverPort={serverPort}
+                      inMyList={isInMyList('media', st.id)}
+                      onClick={() => (locked ? setActiveTab('cloud') : handlePlayMedia(st))}
+                      onToggleMyList={() => handleToggleMyList('media', st.id)}
+                      onDelete={() => handleDeleteMedia(st.id, st.title)}
+                    />
+                  );
+                })}
               </MediaRow>
             )}
           </main>
         </>
       ) : (
         <>
-          <div className="media-grid">
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '86px 48px 0',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`icon-btn ${selectMode ? 'primary' : ''}`}
+                onClick={() => {
+                  setSelectMode((v) => !v);
+                  setSelectedItems([]);
+                }}
+              >
+                <CheckSquare size={14} />
+                <span>{selectMode ? 'Done Selecting' : 'Select Multiple'}</span>
+              </button>
+
+              {selectMode && (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => {
+                      const allOnTab: Array<{ type: 'media' | 'series'; id: number }> = [];
+                      if (activeTab === 'series') {
+                        tvSeries.slice(0, gridVisibleCount).forEach((s) => allOnTab.push({ type: 'series', id: s.id }));
+                      } else if (activeTab === 'anime') {
+                        animeSeries.slice(0, gridVisibleCount).forEach((s) => allOnTab.push({ type: 'series', id: s.id }));
+                        animeMovies
+                          .slice(0, Math.max(0, gridVisibleCount - animeSeries.length))
+                          .forEach((m) => {
+                            const vids = m.versions?.length ? m.versions.map((v) => v.id) : [m.id];
+                            vids.forEach((vid) => allOnTab.push({ type: 'media', id: vid }));
+                          });
+                      } else if (activeTab === 'movies') {
+                        filteredMovies.slice(0, gridVisibleCount).forEach((m) => {
+                          const vids = m.versions?.length ? m.versions.map((v) => v.id) : [m.id];
+                          vids.forEach((vid) => allOnTab.push({ type: 'media', id: vid }));
+                        });
+                      } else if (activeTab === 'mylist') {
+                        myListItems.slice(0, gridVisibleCount).forEach((e) => allOnTab.push({ type: e.kind, id: e.item.id }));
+                      } else if (activeTab === 'streams') {
+                        filteredStreams.slice(0, gridVisibleCount).forEach((st) => allOnTab.push({ type: 'media', id: st.id }));
+                      }
+                      setSelectedItems(allOnTab);
+                    }}
+                  >
+                    <span>Select All</span>
+                  </button>
+                  {selectedItems.length > 0 && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setSelectedItems([])}
+                    >
+                      <X size={14} />
+                      <span>Clear ({selectedItems.length})</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            {selectMode && selectedItems.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: '#e5e5e5' }}>
+                  {selectedItems.length} selected
+                </span>
+                <select
+                  className="form-select"
+                  style={{ width: 'auto', padding: '6px 10px', fontSize: 13 }}
+                  value={bulkCategoryTarget}
+                  onChange={(e) => setBulkCategoryTarget(e.target.value as MediaCategory)}
+                >
+                  <option value="anime">Move to Anime</option>
+                  <option value="series">Move to Series</option>
+                  <option value="movie">Move to Movies</option>
+                  <option value="stream">Move to Stream URLs</option>
+                </select>
+                <button
+                  type="button"
+                  className="icon-btn primary"
+                  onClick={() => void handleBulkMove(bulkCategoryTarget)}
+                >
+                  <span>Move</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ color: '#ff6b72', borderColor: 'rgba(255,107,114,0.35)' }}
+                  onClick={handleBulkDelete}
+                >
+                  <Trash2 size={14} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="media-grid" style={{ paddingTop: 20 }}>
             {activeTab === 'series' &&
               tvSeries.slice(0, gridVisibleCount).map((s) => (
                 <MediaCard
                   key={s.id}
                   series={s}
+                  selectable={selectMode}
+                  selected={isItemSelected('series', s.id)}
                   serverPort={serverPort}
                   inMyList={isInMyList('series', s.id)}
-                  onClick={() => handleOpenSeries(s.id)}
+                  onClick={() =>
+                    selectMode ? toggleItemSelection('series', s.id) : handleOpenSeries(s.id)
+                  }
                   onPlayDirect={() => handlePlaySeries(s.id)}
                   onOpenEpisodes={() => handleOpenSeries(s.id)}
                   onToggleMyList={() => handleToggleMyList('series', s.id)}
@@ -1134,9 +1400,13 @@ export const App: React.FC = () => {
                   <MediaCard
                     key={s.id}
                     series={s}
+                    selectable={selectMode}
+                    selected={isItemSelected('series', s.id)}
                     serverPort={serverPort}
                     inMyList={isInMyList('series', s.id)}
-                    onClick={() => handleOpenSeries(s.id)}
+                    onClick={() =>
+                      selectMode ? toggleItemSelection('series', s.id) : handleOpenSeries(s.id)
+                    }
                     onPlayDirect={() => handlePlaySeries(s.id)}
                     onOpenEpisodes={() => handleOpenSeries(s.id)}
                     onToggleMyList={() => handleToggleMyList('series', s.id)}
@@ -1154,20 +1424,21 @@ export const App: React.FC = () => {
                     onDelete={() => handleDeleteSeries(s.id, s.title)}
                   />
                 ))}
-                {filteredMovies
-                  .filter(
-                    (m) =>
-                      m.category === 'anime' ||
-                      /\banime\b|\banimation\b/i.test(m.genres || '')
-                  )
+                {animeMovies
                   .slice(0, Math.max(0, gridVisibleCount - animeSeries.length))
                   .map((m) => (
                     <MediaCard
                       key={`anime-m-${m.id}`}
                       media={m}
+                      selectable={selectMode}
+                      selected={isItemSelected('media', m.id)}
                       serverPort={serverPort}
                       inMyList={isInMyList('media', m.id)}
-                      onClick={() => handleOpenMovie(m)}
+                      onClick={() =>
+                        selectMode
+                          ? toggleItemSelection('media', m.id, m.versions?.map((v) => v.id))
+                          : handleOpenMovie(m)
+                      }
                       onPlayDirect={() => handlePlayMedia(m)}
                       onToggleMyList={() => handleToggleMyList('media', m.id)}
                       onFixMatch={() =>
@@ -1191,9 +1462,15 @@ export const App: React.FC = () => {
                 <MediaCard
                   key={m.id}
                   media={m}
+                  selectable={selectMode}
+                  selected={isItemSelected('media', m.id)}
                   serverPort={serverPort}
                   inMyList={isInMyList('media', m.id)}
-                  onClick={() => handleOpenMovie(m)}
+                  onClick={() =>
+                    selectMode
+                      ? toggleItemSelection('media', m.id, m.versions?.map((v) => v.id))
+                      : handleOpenMovie(m)
+                  }
                   onPlayDirect={() => handlePlayMedia(m)}
                   onToggleMyList={() => handleToggleMyList('media', m.id)}
                   onFixMatch={() =>
@@ -1216,37 +1493,67 @@ export const App: React.FC = () => {
                   <MediaCard
                     key={`tab-ml-s-${entry.item.id}`}
                     series={entry.item}
+                    selectable={selectMode}
+                    selected={isItemSelected('series', entry.item.id)}
                     serverPort={serverPort}
                     inMyList
-                    onClick={() => handleOpenSeries(entry.item.id)}
+                    onClick={() =>
+                      selectMode
+                        ? toggleItemSelection('series', entry.item.id)
+                        : handleOpenSeries(entry.item.id)
+                    }
                     onPlayDirect={() => handlePlaySeries(entry.item.id)}
                     onOpenEpisodes={() => handleOpenSeries(entry.item.id)}
                     onToggleMyList={() => handleToggleMyList('series', entry.item.id)}
                   />
-                ) : (
-                  <MediaCard
-                    key={`tab-ml-m-${entry.item.id}`}
-                    media={entry.item}
-                    serverPort={serverPort}
-                    inMyList
-                    onClick={() => handleOpenMovie(entry.item)}
-                    onPlayDirect={() => handlePlayMedia(entry.item)}
-                    onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
-                  />
-                )
+                ) : (() => {
+                  const locked = cloudLocked && isCloudMedia(entry.item);
+                  return (
+                    <MediaCard
+                      key={`tab-ml-m-${entry.item.id}`}
+                      media={entry.item}
+                      locked={locked}
+                      selectable={selectMode && !locked}
+                      selected={isItemSelected('media', entry.item.id)}
+                      serverPort={serverPort}
+                      inMyList
+                      onClick={() =>
+                        locked
+                          ? setActiveTab('cloud')
+                          : selectMode
+                          ? toggleItemSelection('media', entry.item.id)
+                          : handleOpenMovie(entry.item)
+                      }
+                      onPlayDirect={() => (locked ? setActiveTab('cloud') : handlePlayMedia(entry.item))}
+                      onToggleMyList={() => handleToggleMyList('media', entry.item.id)}
+                    />
+                  );
+                })()
               )}
             {activeTab === 'streams' &&
-              filteredStreams.slice(0, gridVisibleCount).map((st) => (
-                <MediaCard
-                  key={st.id}
-                  media={st}
-                  serverPort={serverPort}
-                  inMyList={isInMyList('media', st.id)}
-                  onClick={() => handlePlayMedia(st)}
-                  onToggleMyList={() => handleToggleMyList('media', st.id)}
-                  onDelete={() => handleDeleteMedia(st.id, st.title)}
-                />
-              ))}
+              filteredStreams.slice(0, gridVisibleCount).map((st) => {
+                const locked = cloudLocked && isCloudMedia(st);
+                return (
+                  <MediaCard
+                    key={st.id}
+                    media={st}
+                    locked={locked}
+                    selectable={selectMode && !locked}
+                    selected={isItemSelected('media', st.id)}
+                    serverPort={serverPort}
+                    inMyList={isInMyList('media', st.id)}
+                    onClick={() =>
+                      locked
+                        ? setActiveTab('cloud')
+                        : selectMode
+                        ? toggleItemSelection('media', st.id)
+                        : handlePlayMedia(st)
+                    }
+                    onToggleMyList={() => handleToggleMyList('media', st.id)}
+                    onDelete={() => handleDeleteMedia(st.id, st.title)}
+                  />
+                );
+              })}
           </div>
           <div ref={loadMoreRef} style={{ height: 40 }} />
         </>
@@ -1274,6 +1581,11 @@ export const App: React.FC = () => {
                 initialLogo: m.logo_url,
               })
             }
+            onChangeCategory={async (item, cat) => {
+              await api.bulkUpdateCategory([{ type: 'media', id: item.id }], cat);
+              setSelectedMovie(null);
+              if (activeProfile) await loadLibrary(activeProfile.id);
+            }}
             onSelectMovie={(m) => handleOpenMovie(m)}
             onSelectSeries={(sid) => handleOpenSeries(sid)}
             onRequestDownload={(item) => setDownloadTarget(item)}
@@ -1321,6 +1633,12 @@ export const App: React.FC = () => {
               handlePlayMedia(ep, queue);
             }}
             onRequestDownload={(ep) => setDownloadTarget(ep)}
+            onChangeCategory={async (cat) => {
+              const s = selectedSeries.series;
+              await api.bulkUpdateCategory([{ type: 'series', id: s.id }], cat);
+              setSelectedSeries(null);
+              if (activeProfile) await loadLibrary(activeProfile.id);
+            }}
             onFixMatch={() => {
               const s = selectedSeries.series;
               setSelectedSeries(null);

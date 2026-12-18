@@ -138,6 +138,7 @@ export interface AppSettings {
   traktClientId?: string;
   traktAccessToken?: string;
   downloadDir?: string;
+  myCloudPins?: Record<string, string>;
 }
 
 export interface ScanProgress {
@@ -209,6 +210,10 @@ declare global {
         isKids: boolean,
         pin: string | null
       ) => Promise<Profile>;
+      updateProfile: (
+        profileId: number,
+        updates: { name?: string; avatar_color?: string; is_kids?: boolean; pin?: string | null }
+      ) => Promise<Profile | null>;
       deleteProfile: (profileId: number) => Promise<boolean>;
       toggleMyList: (
         profileId: number,
@@ -239,6 +244,13 @@ declare global {
       addStreamUrl: (title: string, url: string, category: MediaCategory) => Promise<MediaItem>;
       deleteMedia: (mediaId: number) => Promise<boolean>;
       deleteSeries: (seriesId: number) => Promise<boolean>;
+      bulkUpdateCategory: (
+        items: Array<{ type: 'media' | 'series'; id: number }>,
+        category: MediaCategory
+      ) => Promise<number>;
+      bulkDeleteItems: (
+        items: Array<{ type: 'media' | 'series'; id: number }>
+      ) => Promise<number>;
       saveSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
       searchFixMatch: (
         query: string,
@@ -291,6 +303,48 @@ declare global {
         ephemeralMovies?: MediaItem[];
         ephemeralSeries?: Array<{ series: SeriesItem; episodes: MediaItem[] }>;
       }>;
+      tbStatus: () => Promise<{
+        connected: boolean;
+        user?: string;
+        quotaUsed?: number;
+        quotaTotal?: number;
+      }>;
+      tbLogin: () => Promise<{
+        connected: boolean;
+        user?: string;
+        quotaUsed?: number;
+        quotaTotal?: number;
+      }>;
+      tbSetCookie: (ndus: string) => Promise<{
+        connected: boolean;
+        user?: string;
+        quotaUsed?: number;
+        quotaTotal?: number;
+      }>;
+      tbLogout: () => Promise<void>;
+      tbListFolder: (dir?: string) => Promise<
+        Array<{
+          fsId: string;
+          path: string;
+          name: string;
+          isDir: boolean;
+          size: number;
+          thumbnailUrl: string | null;
+        }>
+      >;
+      tbSearchFiles: (query: string) => Promise<MediaItem[]>;
+      tbImportFolder: (dir: string, category?: FolderCategory) => Promise<{ added: number }>;
+      tbAddFile: (
+        entry: {
+          fsId: string;
+          path: string;
+          name: string;
+          isDir: boolean;
+          size: number;
+          thumbnailUrl: string | null;
+        },
+        category?: FolderCategory
+      ) => Promise<{ added: number }>;
       commitEphemeralMedia: (item: MediaItem) => Promise<MediaItem>;
       downloadMedia: (mediaId: number, customDir?: string) => Promise<{ localPath: string }>;
       getDownloadInfo: (

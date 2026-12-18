@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Download, Play, Wand2, X } from 'lucide-react';
 import { api, getMediaOrigin, isElectron } from '../api';
-import { MediaItem, SeriesItem, formatTime } from '../types';
+import { MediaCategory, MediaItem, SeriesItem, formatTime } from '../types';
 
 interface SeriesModalProps {
   series: SeriesItem;
@@ -10,6 +10,7 @@ interface SeriesModalProps {
   onClose: () => void;
   onPlayEpisode: (episode: MediaItem, queue: MediaItem[]) => void;
   onFixMatch?: () => void;
+  onChangeCategory?: (category: MediaCategory) => Promise<void>;
   onRequestDownload?: (item: MediaItem) => void;
 }
 
@@ -20,6 +21,7 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
   onClose,
   onPlayEpisode,
   onFixMatch,
+  onChangeCategory,
   onRequestDownload,
 }) => {
   const seasons = useMemo(() => {
@@ -155,6 +157,19 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                   <Wand2 size={16} />
                   <span>Fix Match</span>
                 </button>
+              )}
+              {onChangeCategory && (
+                <select
+                  className="form-select"
+                  style={{ width: 'auto', padding: '8px 12px', fontSize: 13 }}
+                  value={series.category}
+                  onChange={(e) => void onChangeCategory(e.target.value as MediaCategory)}
+                  title="Move to Category"
+                >
+                  <option value="series">Category: Series</option>
+                  <option value="anime">Category: Anime</option>
+                  <option value="movie">Category: Movie</option>
+                </select>
               )}
             </div>
           </div>

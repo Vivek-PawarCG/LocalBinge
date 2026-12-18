@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Plus, Trash2, X } from 'lucide-react';
+import { Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Profile } from '../types';
 
 interface ProfileGateProps {
@@ -11,6 +11,10 @@ interface ProfileGateProps {
     isKids: boolean,
     pin: string | null
   ) => Promise<void>;
+  onUpdateProfile: (
+    profileId: number,
+    updates: { name?: string; avatar_color?: string; is_kids?: boolean; pin?: string | null }
+  ) => Promise<void>;
   onDeleteProfile: (profileId: number) => Promise<void>;
 }
 
@@ -20,6 +24,7 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
   profiles,
   onSelectProfile,
   onCreateProfile,
+  onUpdateProfile,
   onDeleteProfile,
 }) => {
   const [managing, setManaging] = useState(false);
@@ -29,12 +34,35 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
   const [isKids, setIsKids] = useState(false);
   const [pin, setPin] = useState('');
 
+  const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editColor, setEditColor] = useState(AVATAR_COLORS[0]);
+  const [editIsKids, setEditIsKids] = useState(false);
+  const [editCurrentPin, setEditCurrentPin] = useState('');
+  const [editNewPin, setEditNewPin] = useState('');
+  const [editRemovePin, setEditRemovePin] = useState(false);
+  const [editError, setEditError] = useState('');
+
   const [pinPromptProfile, setPinPromptProfile] = useState<Profile | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
 
+  const openEditProfile = (p: Profile) => {
+    setEditingProfile(p);
+    setEditName(p.name);
+    setEditColor(p.avatar_color);
+    setEditIsKids(p.is_kids === 1);
+    setEditCurrentPin('');
+    setEditNewPin('');
+    setEditRemovePin(false);
+    setEditError('');
+  };
+
   const handleProfileClick = (p: Profile) => {
-    if (managing) return;
+    if (managing) {
+      openEditProfile(p);
+      return;
+    }
     if (p.pin) {
       setPinPromptProfile(p);
       setPinInput('');
@@ -42,6 +70,33 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
     } else {
       onSelectProfile(p);
     }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProfile || !editName.trim()) return;
+    setEditError('');
+    if (editingProfile.pin && editCurrentPin !== editingProfile.pin) {
+      setEditError('Enter the current 4-digit PIN to edit this profile.');
+      return;
+    }
+    let nextPin: string | null | undefined = undefined;
+    if (editRemovePin) {
+      nextPin = null;
+    } else if (editNewPin.trim().length > 0) {
+      if (editNewPin.trim().length !== 4) {
+        setEditError('PIN must be exactly 4 digits.');
+        return;
+      }
+      nextPin = editNewPin.trim();
+    }
+    await onUpdateProfile(editingProfile.id, {
+      name: editName.trim(),
+      avatar_color: editColor,
+      is_kids: editIsKids,
+      ...(nextPin !== undefined ? { pin: nextPin } : {}),
+    });
+    setEditingProfile(null);
   };
 
   const handlePinSubmit = (e: React.FormEvent) => {
@@ -93,6 +148,19 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
                 </div>
               )}
               {p.is_kids === 1 && <div className="profile-kids-badge">KIDS</div>}
+              {managing && (
+                <button
+                  className="profile-delete-btn"
+                  style={{ right: profiles.length > 1 ? 42 : 8, background: 'rgba(0,0,0,0.75)' }}
+                  title="Edit Profile & PIN"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openEditProfile(p);
+                  }}
+                >
+                  <Pencil size={14} />
+                </button>
+              )}
               {managing && profiles.length > 1 && (
                 <button
                   className="profile-delete-btn"
@@ -192,6 +260,116 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
                 style={{ width: '100%', justifyContent: 'center', padding: '11px 16px' }}
               >
                 Create Profile
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingProfile && (
+        <div className="modal-backdrop" onClick={() => setEditingProfile(null)}>
+          <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+            <button className="modal-close" onClick={() => setEditingProfile(null)}>
+              <X size={18} />
+            </button>
+            <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 16 }}>
+              Edit Profile — {editingProfile.name}
+            </h2>
+            {editError && (
+              <p style={{ color: '#ff6b72', fontSize: 13, marginBottom: 12 }}>{editError}</p>
+            )}
+            <form onSubmit={handleSaveEdit}>
+              <div className="form-group">
+                <label className="form-label">Profile Name</label>
+                <input
+                  className="form-input"
+                  autoFocus
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Avatar Color</label>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  {AVATAR_COLORS.map((c) => (
+                    <button
+                      type="button"
+                      key={c}
+                      onClick={() => setEditColor(c)}
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: 6,
+                        background: c,
+                        border: editColor === c ? '3px solid white' : '2px solid transparent',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              {editingProfile.pin && (
+                <div className="form-group">
+                  <label className="form-label">Current 4-Digit PIN (required)</label>
+                  <input
+                    className="form-input"
+                    type="password"
+                    maxLength={4}
+                    required
+                    placeholder="Enter current PIN"
+                    value={editCurrentPin}
+                    onChange={(e) => setEditCurrentPin(e.target.value.replace(/\D/g, ''))}
+                  />
+                </div>
+              )}
+              <div className="form-group">
+                <label className="form-label">
+                  {editingProfile.pin ? 'New 4-Digit PIN (optional)' : 'Add 4-Digit PIN (optional)'}
+                </label>
+                <input
+                  className="form-input"
+                  type="password"
+                  maxLength={4}
+                  disabled={editRemovePin}
+                  placeholder={editingProfile.pin ? 'Leave blank to keep current PIN' : 'Enter 4-digit PIN'}
+                  value={editNewPin}
+                  onChange={(e) => setEditNewPin(e.target.value.replace(/\D/g, ''))}
+                />
+              </div>
+              {editingProfile.pin && (
+                <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <input
+                    id="editRemovePin"
+                    type="checkbox"
+                    checked={editRemovePin}
+                    onChange={(e) => {
+                      setEditRemovePin(e.target.checked);
+                      if (e.target.checked) setEditNewPin('');
+                    }}
+                  />
+                  <label htmlFor="editRemovePin" style={{ fontSize: 13, cursor: 'pointer', color: '#fca5a5' }}>
+                    Remove PIN protection from this profile
+                  </label>
+                </div>
+              )}
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <input
+                  id="editIsKids"
+                  type="checkbox"
+                  checked={editIsKids}
+                  onChange={(e) => setEditIsKids(e.target.checked)}
+                />
+                <label htmlFor="editIsKids" style={{ fontSize: 14, cursor: 'pointer' }}>
+                  Kids Profile (Anime &amp; Family-friendly filter)
+                </label>
+              </div>
+              <button
+                type="submit"
+                className="icon-btn primary"
+                style={{ width: '100%', justifyContent: 'center', padding: '11px 16px' }}
+              >
+                Save Changes
               </button>
             </form>
           </div>

@@ -835,6 +835,29 @@ export function createProfile(
   return queryOne<Profile>('SELECT * FROM profiles WHERE id = ?', [id])!;
 }
 
+export function updateProfile(
+  profileId: number,
+  updates: {
+    name?: string;
+    avatar_color?: string;
+    is_kids?: boolean;
+    pin?: string | null;
+  }
+): Profile | null {
+  const existing = queryOne<Profile>('SELECT * FROM profiles WHERE id = ?', [profileId]);
+  if (!existing) return null;
+  const nextName = updates.name !== undefined ? updates.name.trim() || existing.name : existing.name;
+  const nextColor = updates.avatar_color !== undefined ? updates.avatar_color : existing.avatar_color;
+  const nextKids = updates.is_kids !== undefined ? (updates.is_kids ? 1 : 0) : existing.is_kids;
+  const nextPin = updates.pin !== undefined ? (updates.pin || null) : existing.pin;
+  execute(
+    'UPDATE profiles SET name = ?, avatar_color = ?, is_kids = ?, pin = ? WHERE id = ?',
+    [nextName, nextColor, nextKids, nextPin, profileId]
+  );
+  saveDatabase();
+  return queryOne<Profile>('SELECT * FROM profiles WHERE id = ?', [profileId])!;
+}
+
 export function deleteProfile(profileId: number): boolean {
   const all = getProfiles();
   if (all.length <= 1) return false;
@@ -1048,6 +1071,18 @@ export function getSettings(): AppSettings {
   const rawSeriesQ = map.get('tgSeriesQuality');
   const tgSeriesQuality: '720' | '1080' | 'any' =
     rawSeriesQ === '1080' || rawSeriesQ === 'any' ? rawSeriesQ : '720';
+  let myCloudPins: Record<string, string> = {};
+  const rawPins = map.get('myCloudPins');
+  if (rawPins) {
+    try {
+      const parsed = JSON.parse(rawPins);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        myCloudPins = parsed as Record<string, string>;
+      }
+    } catch {
+      myCloudPins = {};
+    }
+  }
   return {
     tmdbApiKey: map.get('tmdbApiKey') ?? '',
     onlineMetadata: map.get('onlineMetadata') !== 'false',
@@ -1061,19 +1096,101 @@ export function getSettings(): AppSettings {
     traktClientId: map.get('traktClientId') ?? '',
     traktAccessToken: map.get('traktAccessToken') ?? '',
     downloadDir: map.get('downloadDir') ?? '',
+    myCloudPins,
   };
 }
 
 export function saveSettings(partial: Partial<AppSettings>): AppSettings {
   for (const [key, val] of Object.entries(partial)) {
     if (val !== undefined) {
+      const serialized =
+        typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val);
       execute(
         `INSERT INTO settings (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-        [key, String(val)]
+        [key, serialized]
       );
     }
   }
   saveDatabase();
   return getSettings();
+}
+
+export function bulkUpdateCategory(
+  items: Array<{ type: 'media' | 'series'; id: number }>,
+  targetCategory: MediaCategory
+): number {
+  let updated = 0;
+  for (const entry of items) {
+    if (entry.type === 'series') {
+      const s = queryOne<SeriesItem>('SELECT * FROM series WHERE id = ?', [entry.id]);
+      if (!s) continue;
+      if (targetCategory === 'movie' || targetCategory === 'stream') {
+        execute(
+          'UPDATE media_items SET series_id = NULL, media_type = ?, category = ?, season_number = NULL, episode_number = NULL WHERE series_id = ?',
+          [targetCategory === 'stream' ? 'stream' : 'movie', targetCategory, entry.id]
+        );
+        execute('DELETE FROM my_list WHERE item_type = ? AND item_id = ?', ['series', entry.id]);
+        execute('DELETE FROM series WHERE id = ?', [entry.id]);
+      } else {
+        execute('UPDATE series SET category = ? WHERE id = ?', [targetCategory, entry.id]);
+        execute('UPDATE media_items SET category = ? WHERE series_id = ?', [targetCategory, entry.id]);
+      }
+      updated += 1;
+    } else {
+      const m = queryOne<MediaItem>('SELECT * FROM media_items WHERE id = ?', [entry.id]);
+      if (!m) continue;
+      if (targetCategory === 'series') {
+        const seriesObj = upsertSeries({
+          profileId: (m as unknown as { profile_id?: number }).profile_id || 1,
+          title: m.title,
+          cleanTitle: m.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(),
+          category: 'series',
+        });
+        updateSeriesMetadata(seriesObj.id, {
+          poster_url: m.poster_url,
+          backdrop_url: m.backdrop_url,
+          logo_url: m.logo_url,
+          overview: m.overview,
+          genres: m.genres,
+          year: m.year,
+        });
+        execute(
+          'UPDATE media_items SET series_id = ?, media_type = ?, category = ?, season_number = COALESCE(season_number, 1), episode_number = COALESCE(episode_number, 1) WHERE id = ?',
+          [seriesObj.id, 'episode', 'series', entry.id]
+        );
+      } else if (targetCategory === 'anime') {
+        execute('UPDATE media_items SET category = ? WHERE id = ?', ['anime', entry.id]);
+      } else if (targetCategory === 'stream') {
+        execute(
+          'UPDATE media_items SET series_id = NULL, media_type = ?, category = ? WHERE id = ?',
+          ['stream', 'stream', entry.id]
+        );
+      } else {
+        execute(
+          'UPDATE media_items SET series_id = NULL, media_type = ?, category = ? WHERE id = ?',
+          ['movie', 'movie', entry.id]
+        );
+      }
+      updated += 1;
+    }
+  }
+  saveDatabase();
+  return updated;
+}
+
+export function bulkDeleteItems(
+  items: Array<{ type: 'media' | 'series'; id: number }>
+): number {
+  let deleted = 0;
+  for (const entry of items) {
+    if (entry.type === 'series') {
+      deleteSeries(entry.id);
+      deleted += 1;
+    } else {
+      deleteMediaItem(entry.id);
+      deleted += 1;
+    }
+  }
+  return deleted;
 }

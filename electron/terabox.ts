@@ -1,4 +1,12 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, session } from 'electron';
+
+export const TERABOX_PARTITION = 'persist:terabox';
+
+let activeTbProfileId = 1;
+
+export function getTeraBoxPartition(profileId = activeTbProfileId): string {
+  return profileId <= 1 ? TERABOX_PARTITION : `persist:terabox-p${profileId}`;
+}
 
 export interface TeraBoxResolvedItem {
   tbUri: string;
@@ -12,6 +20,22 @@ export interface TeraBoxResolvedItem {
   referer: string;
 }
 
+export interface TeraBoxStatus {
+  connected: boolean;
+  user?: string;
+  quotaUsed?: number;
+  quotaTotal?: number;
+}
+
+export interface TeraBoxEntry {
+  fsId: string;
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  thumbnailUrl: string | null;
+}
+
 interface CachedTeraBoxItem extends TeraBoxResolvedItem {
   expiresAt: number;
 }
@@ -23,10 +47,89 @@ const VIDEO_EXTS = ['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.fl
 
 const streamCache = new Map<string, CachedTeraBoxItem>();
 const CACHE_TTL_MS = 20 * 60 * 1000;
+const TB_ORIGINS = ['https://www.1024terabox.com', 'https://www.terabox.com', 'https://www.1024tera.com'];
+let preferredTbOrigin = 'https://www.1024terabox.com';
+let reusableTbWin: BrowserWindow | null = null;
+let reusableTbReady = false;
+
+export function setActiveTeraBoxProfile(profileId: number): void {
+  const next = profileId > 0 ? profileId : 1;
+  if (next === activeTbProfileId) return;
+  activeTbProfileId = next;
+  preferredTbOrigin = 'https://www.1024terabox.com';
+  streamCache.clear();
+  if (reusableTbWin && !reusableTbWin.isDestroyed()) {
+    reusableTbWin.destroy();
+  }
+  reusableTbWin = null;
+  reusableTbReady = false;
+}
+
+async function ensureReusableTbBrowser(): Promise<BrowserWindow> {
+  if (reusableTbWin && !reusableTbWin.isDestroyed() && reusableTbReady) {
+    return reusableTbWin;
+  }
+  if (reusableTbWin && !reusableTbWin.isDestroyed()) {
+    reusableTbWin.destroy();
+  }
+  const win = new BrowserWindow({
+    show: false,
+    width: 960,
+    height: 720,
+    webPreferences: {
+      partition: getTeraBoxPartition(),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  reusableTbWin = win;
+  reusableTbReady = false;
+  win.webContents.setUserAgent(DEFAULT_UA);
+  win.on('closed', () => {
+    if (reusableTbWin === win) {
+      reusableTbWin = null;
+      reusableTbReady = false;
+    }
+  });
+  await Promise.race([
+    win.loadURL(`${preferredTbOrigin}/main`),
+    new Promise<void>((resolve) => setTimeout(resolve, 12000)),
+  ]);
+  await new Promise((r) => setTimeout(r, 1500));
+  try {
+    const u = win.webContents.getURL();
+    if (u && /^https?:\/\//i.test(u)) {
+      preferredTbOrigin = new URL(u).origin;
+    }
+  } catch {
+    // ignore
+  }
+  reusableTbReady = true;
+  return win;
+}
+
+async function fetchJsonViaTbBrowser<T>(pathAndQuery: string): Promise<T | null> {
+  try {
+    const win = await ensureReusableTbBrowser();
+    return (await win.webContents.executeJavaScript(`
+      (async () => {
+        try {
+          const r = await fetch(${JSON.stringify(pathAndQuery)}, { credentials: 'include' });
+          if (!r.ok) return null;
+          return await r.json();
+        } catch {
+          return null;
+        }
+      })()
+    `)) as T | null;
+  } catch {
+    return null;
+  }
+}
 
 export function isTeraBoxUrl(rawUrl: string): boolean {
   const s = rawUrl.trim();
-  if (/^terabox:\/\//i.test(s)) return true;
+  if (/^terabox(?:-own)?:\/\//i.test(s)) return true;
   return /^https?:\/\/(?:www\.)?(?:terabox\.com|1024terabox\.com|1024tera\.com|teraboxapp\.com|terabox\.app|freeterabox\.com|nephobox\.com|mirrobox\.com|4funbox\.com|momerybox\.com|teraboxlink\.com|terasharelink\.com)\//i.test(
     s
   );
@@ -42,10 +145,176 @@ export function extractTeraBoxShortUrl(rawUrl: string): string | null {
   return null;
 }
 
+export function buildOwnTeraBoxUri(fsId: string, filePath: string): string {
+  return `terabox-own://${encodeURIComponent(fsId)}?path=${encodeURIComponent(filePath)}`;
+}
+
+export function parseOwnTeraBoxUri(tbUri: string): { fsId: string; path: string } | null {
+  const m = tbUri.match(/^terabox-own:\/\/([^?]+)(?:\?path=(.*))?$/i);
+  if (!m) return null;
+  return {
+    fsId: decodeURIComponent(m[1]),
+    path: m[2] ? decodeURIComponent(m[2]) : '',
+  };
+}
+
 function isVideoFileName(name: string, category?: number): boolean {
   if (category === 1) return true;
   const lower = name.toLowerCase();
   return VIDEO_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+export async function getTeraBoxCookieHeader(targetUrl = 'https://www.terabox.com'): Promise<string> {
+  try {
+    const ses = session.fromPartition(getTeraBoxPartition());
+    const allCookies = await ses.cookies.get({});
+    const tbCookies = allCookies.filter((c) =>
+      /(?:terabox|1024tera|teraboxapp|terasharelink|nephobox|mirrobox|freeterabox)/i.test(c.domain || '')
+    );
+    const source = tbCookies.length > 0 ? tbCookies : await ses.cookies.get({ url: targetUrl });
+    const dedup = new Map<string, string>();
+    for (const c of source) {
+      dedup.set(c.name, c.value);
+    }
+    return [...dedup.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  } catch {
+    return '';
+  }
+}
+
+export async function setTeraBoxNdusCookie(ndusValue: string): Promise<TeraBoxStatus> {
+  const clean = ndusValue.trim().replace(/^ndus=/i, '');
+  if (!clean) throw new Error('Please paste a valid ndus cookie value.');
+  const ses = session.fromPartition(getTeraBoxPartition());
+  const exp = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
+  for (const domain of ['.terabox.com', '.1024terabox.com', '.1024tera.com', '.teraboxapp.com']) {
+    await ses.cookies.set({
+      url: `https://www${domain}`,
+      name: 'ndus',
+      value: clean,
+      domain,
+      path: '/',
+      secure: true,
+      httpOnly: false,
+      expirationDate: exp,
+    });
+  }
+  return getTeraBoxStatus();
+}
+
+export async function getTeraBoxStatus(): Promise<TeraBoxStatus> {
+  const cookieHeader = await getTeraBoxCookieHeader();
+  if (!cookieHeader || !/\bndus=/i.test(cookieHeader)) {
+    return { connected: false };
+  }
+  for (const origin of Array.from(new Set([preferredTbOrigin, ...TB_ORIGINS]))) {
+    try {
+      const res = await fetch(`${origin}/api/quota?checkexpire=1&checkfree=1`, {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Cookie: cookieHeader,
+          Referer: `${origin}/main`,
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const q = (await res.json()) as { errno?: number; used?: number; total?: number };
+        if (q.errno === 0) {
+          preferredTbOrigin = origin;
+          return {
+            connected: true,
+            user: 'TeraBox Account',
+            quotaUsed: Number(q.used || 0),
+            quotaTotal: Number(q.total || 0),
+          };
+        }
+      }
+    } catch {
+      // try next origin
+    }
+  }
+  const bq = await fetchJsonViaTbBrowser<{ errno?: number; used?: number; total?: number }>(
+    '/api/quota?checkexpire=1&checkfree=1'
+  );
+  if (bq && bq.errno === 0) {
+    return {
+      connected: true,
+      user: 'TeraBox Account',
+      quotaUsed: Number(bq.used || 0),
+      quotaTotal: Number(bq.total || 0),
+    };
+  }
+  return { connected: true, user: 'TeraBox Account' };
+}
+
+export async function openTeraBoxLoginWindow(): Promise<TeraBoxStatus> {
+  const ses = session.fromPartition(getTeraBoxPartition());
+  const win = new BrowserWindow({
+    width: 980,
+    height: 740,
+    title: 'Sign in to TeraBox — LocalBinge',
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: getTeraBoxPartition(),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+
+  return new Promise<TeraBoxStatus>((resolve) => {
+    let settled = false;
+    const finish = async () => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (!win.isDestroyed()) {
+          const u = win.webContents.getURL();
+          if (u && /^https?:\/\//i.test(u)) preferredTbOrigin = new URL(u).origin;
+        }
+      } catch {
+        // ignore
+      }
+      if (reusableTbWin && !reusableTbWin.isDestroyed()) {
+        reusableTbWin.destroy();
+      }
+      reusableTbWin = null;
+      reusableTbReady = false;
+      ses.cookies.removeListener('changed', onCookieChanged);
+      if (!win.isDestroyed()) win.close();
+      resolve(await getTeraBoxStatus());
+    };
+
+    const onCookieChanged = (
+      _event: Electron.Event,
+      cookie: Electron.Cookie,
+      _cause: string,
+      removed: boolean
+    ) => {
+      if (!removed && cookie.name === 'ndus' && cookie.value) {
+        setTimeout(() => {
+          void finish();
+        }, 1200);
+      }
+    };
+
+    ses.cookies.on('changed', onCookieChanged);
+    win.on('closed', () => {
+      void finish();
+    });
+    win.webContents.setUserAgent(DEFAULT_UA);
+    void win.loadURL('https://www.terabox.com');
+  });
+}
+
+export async function logoutTeraBox(): Promise<void> {
+  if (reusableTbWin && !reusableTbWin.isDestroyed()) {
+    reusableTbWin.destroy();
+  }
+  reusableTbWin = null;
+  reusableTbReady = false;
+  const ses = session.fromPartition(getTeraBoxPartition());
+  await ses.clearStorageData({ storages: ['cookies', 'localstorage'] });
+  streamCache.clear();
 }
 
 interface RawTbFile {
@@ -66,6 +335,211 @@ interface ShortUrlInfoResp {
   sign?: string;
   timestamp?: string | number;
   list?: RawTbFile[];
+}
+
+export async function listTeraBoxFolder(dir = '/'): Promise<TeraBoxEntry[]> {
+  const cookieHeader = await getTeraBoxCookieHeader();
+  if (!cookieHeader || !/\bndus=/i.test(cookieHeader)) {
+    throw new Error('Please connect your TeraBox account first.');
+  }
+  const apiPath = `/api/list?dir=${encodeURIComponent(
+    dir || '/'
+  )}&num=200&order=name&desc=0&showempty=0&web=1&channel=dubbed&clienttype=0&app_id=250528`;
+
+  let json: { errno?: number; errmsg?: string; list?: RawTbFile[] } | null = null;
+  for (const origin of Array.from(new Set([preferredTbOrigin, ...TB_ORIGINS]))) {
+    try {
+      const res = await fetch(`${origin}${apiPath}`, {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Cookie: cookieHeader,
+          Referer: `${origin}/main`,
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) continue;
+      const parsed = (await res.json()) as { errno?: number; errmsg?: string; list?: RawTbFile[] };
+      if (parsed.errno === 0 && Array.isArray(parsed.list)) {
+        preferredTbOrigin = origin;
+        json = parsed;
+        break;
+      }
+      json = parsed;
+    } catch {
+      // try next origin
+    }
+  }
+
+  if (!json || json.errno !== 0 || !Array.isArray(json.list)) {
+    const bJson = await fetchJsonViaTbBrowser<{ errno?: number; errmsg?: string; list?: RawTbFile[] }>(apiPath);
+    if (bJson && bJson.errno === 0 && Array.isArray(bJson.list)) {
+      json = bJson;
+    }
+  }
+
+  if (!json || json.errno !== 0 || !Array.isArray(json.list)) {
+    throw new Error(
+      `Could not read TeraBox folder (errno=${json?.errno ?? 'unknown'}${
+        json?.errmsg ? `: ${json.errmsg}` : ''
+      } — try Disconnect and reconnect TeraBox).`
+    );
+  }
+  const out: TeraBoxEntry[] = [];
+  for (const f of json.list) {
+    const isDir = Number(f.isdir) === 1;
+    const name = String(f.server_filename || '').trim();
+    if (!name) continue;
+    if (!isDir && !isVideoFileName(name, f.category)) continue;
+    out.push({
+      fsId: String(f.fs_id || ''),
+      path: String(f.path || `${dir.replace(/\/$/, '')}/${name}`),
+      name,
+      isDir,
+      size: Number(f.size || 0) || 0,
+      thumbnailUrl: f.thumbs?.url3 || f.thumbs?.url2 || f.thumbs?.url1 || null,
+    });
+  }
+  return out;
+}
+
+export async function searchTeraBoxFiles(query: string): Promise<TeraBoxEntry[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const cookieHeader = await getTeraBoxCookieHeader();
+  if (!cookieHeader || !/\bndus=/i.test(cookieHeader)) return [];
+  const apiPath = `/api/search?key=${encodeURIComponent(
+    q
+  )}&recursion=1&order=time&desc=1&page=1&num=50&web=1&clienttype=0&app_id=250528`;
+  try {
+    let json: { errno?: number; list?: RawTbFile[] } | null = null;
+    for (const origin of Array.from(new Set([preferredTbOrigin, ...TB_ORIGINS]))) {
+      try {
+        const res = await fetch(`${origin}${apiPath}`, {
+          headers: {
+            'User-Agent': DEFAULT_UA,
+            Cookie: cookieHeader,
+            Referer: `${origin}/main`,
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) continue;
+        const parsed = (await res.json()) as { errno?: number; list?: RawTbFile[] };
+        if (parsed.errno === 0 && Array.isArray(parsed.list)) {
+          json = parsed;
+          break;
+        }
+      } catch {
+        // try next
+      }
+    }
+    if (!json || json.errno !== 0 || !Array.isArray(json.list)) {
+      json = await fetchJsonViaTbBrowser<{ errno?: number; list?: RawTbFile[] }>(apiPath);
+    }
+    if (!json || json.errno !== 0 || !Array.isArray(json.list)) return [];
+    const out: TeraBoxEntry[] = [];
+    for (const f of json.list) {
+      if (Number(f.isdir) === 1) continue;
+      const name = String(f.server_filename || '').trim();
+      if (!name || !isVideoFileName(name, f.category)) continue;
+      out.push({
+        fsId: String(f.fs_id || ''),
+        path: String(f.path || `/${name}`),
+        name,
+        isDir: false,
+        size: Number(f.size || 0) || 0,
+        thumbnailUrl: f.thumbs?.url3 || f.thumbs?.url2 || f.thumbs?.url1 || null,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveOwnTeraBoxFile(tbUri: string): Promise<TeraBoxResolvedItem | null> {
+  const cached = streamCache.get(tbUri);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+
+  const parsed = parseOwnTeraBoxUri(tbUri);
+  if (!parsed) return null;
+  const cookieHeader = await getTeraBoxCookieHeader();
+  if (!cookieHeader) return null;
+
+  if (parsed.path) {
+    const metaPath = `/api/filemetas?blocks=0&dlink=1&target=${encodeURIComponent(
+      JSON.stringify([parsed.path])
+    )}&web=1&clienttype=0&app_id=250528`;
+    try {
+      type FileMetasResponse = {
+        errno?: number;
+        info?: Array<{ fs_id?: string | number; server_filename?: string; size?: number; dlink?: string; thumbs?: { url3?: string; url1?: string } }>;
+      };
+      let json: FileMetasResponse | null = null;
+
+      for (const origin of Array.from(new Set([preferredTbOrigin, ...TB_ORIGINS]))) {
+        try {
+          const res = await fetch(`${origin}${metaPath}`, {
+            headers: {
+              'User-Agent': DEFAULT_UA,
+              Cookie: cookieHeader,
+              Referer: `${origin}/main`,
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) continue;
+          const p = (await res.json()) as FileMetasResponse;
+          if (p && p.errno === 0 && p.info?.[0]?.dlink) {
+            preferredTbOrigin = origin;
+            json = p;
+            break;
+          }
+        } catch {
+          // try next
+        }
+      }
+      if (!json || !json.info?.[0]?.dlink) {
+        json = await fetchJsonViaTbBrowser<FileMetasResponse>(metaPath);
+      }
+
+      const info = json?.info?.[0];
+      if (json?.errno === 0 && info?.dlink) {
+        const item: TeraBoxResolvedItem = {
+          tbUri,
+          fileName: info.server_filename || parsed.path.split('/').pop() || 'TeraBox Video',
+          sizeBytes: Number(info.size || 0) || 0,
+          dlink: info.dlink,
+          isHls: false,
+          thumbnailUrl: info.thumbs?.url3 || info.thumbs?.url1 || null,
+          cookieHeader,
+          userAgent: DEFAULT_UA,
+          referer: `${preferredTbOrigin}/main`,
+        };
+        streamCache.set(tbUri, { ...item, expiresAt: Date.now() + CACHE_TTL_MS });
+        return item;
+      }
+    } catch {
+      // Fall back to authenticated /api/streaming M3U8
+    }
+
+    const m3u8Url = `${preferredTbOrigin}/api/streaming?path=${encodeURIComponent(
+      parsed.path
+    )}&type=M3U8_AUTO_720&vip=1&clienttype=0&app_id=250528`;
+    const item: TeraBoxResolvedItem = {
+      tbUri,
+      fileName: parsed.path.split('/').pop() || 'TeraBox Video',
+      sizeBytes: 0,
+      dlink: m3u8Url,
+      isHls: true,
+      thumbnailUrl: null,
+      cookieHeader,
+      userAgent: DEFAULT_UA,
+      referer: `${preferredTbOrigin}/main`,
+    };
+    streamCache.set(tbUri, { ...item, expiresAt: Date.now() + CACHE_TTL_MS });
+    return item;
+  }
+
+  return null;
 }
 
 function buildStreamingM3u8Url(
@@ -143,6 +617,7 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
     }
   })();
 
+  const persistedCookies = await getTeraBoxCookieHeader(shareUrl);
   const origins = Array.from(
     new Set([parsedOrigin, 'https://www.terabox.com', 'https://www.1024tera.com'])
   );
@@ -155,17 +630,18 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
           'User-Agent': DEFAULT_UA,
           Referer: shareUrl,
           Accept: 'application/json, text/plain, */*',
+          ...(persistedCookies ? { Cookie: persistedCookies } : {}),
         },
         signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) continue;
       const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-      const cookieHeader = setCookies.map((c) => c.split(';')[0]).join('; ');
+      const freshCookie = setCookies.map((c) => c.split(';')[0]).join('; ');
+      const cookieHeader = [persistedCookies, freshCookie].filter(Boolean).join('; ');
       const json = (await res.json()) as ShortUrlInfoResp;
       if (json.errno !== 0 || !Array.isArray(json.list) || json.list.length === 0) continue;
 
       let fileList = json.list;
-      // If root is a single folder, fetch its contents
       if (fileList.length === 1 && Number(fileList[0].isdir) === 1 && fileList[0].path) {
         try {
           const listRes = await fetch(
@@ -188,7 +664,6 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
         }
       }
 
-      // If dlink is missing, try /share/download for the first video file
       if (json.sign && json.timestamp && json.shareid && json.uk) {
         for (const f of fileList) {
           if (Number(f.isdir) === 1 || f.dlink || !f.fs_id) continue;
@@ -208,12 +683,11 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
               if (got) f.dlink = got;
             }
           } catch {
-            // fallback to streaming m3u8 in normalizeItems
+            // fallback to streaming m3u8
           }
         }
       }
 
-      // Verify /share/streaming actually returns #EXTM3U before accepting fallback HLS URL
       if (json.uk && json.shareid && json.sign && json.timestamp) {
         for (const f of fileList) {
           if (Number(f.isdir) === 1 || f.dlink || !f.fs_id) continue;
@@ -231,12 +705,11 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
               }
             }
           } catch {
-            // Leave f.dlink empty so we fall back to resolveViaHiddenBrowser
+            // fallback to BrowserWindow
           }
         }
       }
 
-      // Only accept files that actually got a verified dlink or verified M3U8
       const verifiedList = fileList.filter((f) => Number(f.isdir) === 1 || Boolean(f.dlink));
       if (verifiedList.length === 0) continue;
 
@@ -255,6 +728,7 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
     width: 960,
     height: 720,
     webPreferences: {
+      partition: getTeraBoxPartition(),
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -340,7 +814,6 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
     const cookies = await win.webContents.session.cookies.get({ url: currentUrl });
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
 
-    // If page player already triggered a streaming URL, attach it to the first video without dlink
     if (capturedUrls.length > 0) {
       const firstVid = resp.list.find((f) => Number(f.isdir) !== 1 && !f.dlink);
       if (firstVid) firstVid.dlink = capturedUrls[0];
@@ -379,6 +852,9 @@ export async function resolveTeraBoxShare(rawUrl: string): Promise<TeraBoxResolv
 }
 
 export async function resolveTeraBoxStream(tbUri: string): Promise<TeraBoxResolvedItem | null> {
+  if (/^terabox-own:\/\//i.test(tbUri)) {
+    return resolveOwnTeraBoxFile(tbUri);
+  }
   const cached = streamCache.get(tbUri);
   if (cached && cached.expiresAt > Date.now()) {
     return cached;

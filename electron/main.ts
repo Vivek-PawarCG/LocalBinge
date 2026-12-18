@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import {
   addFolder,
   addSubtitleToMedia,
+  bulkDeleteItems,
+  bulkUpdateCategory,
   clearLibraryMedia,
   createProfile,
   deleteMediaItem,
@@ -32,6 +34,7 @@ import {
   saveSettings,
   toggleMyList,
   updateMovieMetadata,
+  updateProfile,
   updateSeriesMetadata,
   updateWatchProgress,
   upsertMediaItem,
@@ -65,7 +68,19 @@ import {
 } from './scanControl';
 import { getLanIps, resolveStreamUrl, startMediaServer } from './server';
 import { extractGoogleDriveFolderId, listGoogleDriveFolderVideos } from './gdrive';
-import { isTeraBoxUrl, resolveTeraBoxShare } from './terabox';
+import {
+  buildOwnTeraBoxUri,
+  getTeraBoxStatus,
+  isTeraBoxUrl,
+  listTeraBoxFolder,
+  logoutTeraBox,
+  openTeraBoxLoginWindow,
+  resolveTeraBoxShare,
+  setActiveTeraBoxProfile,
+  searchTeraBoxFiles,
+  setTeraBoxNdusCookie,
+  TeraBoxEntry,
+} from './terabox';
 import {
   commitEphemeralMedia,
   getTelegramStatus,
@@ -243,6 +258,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('get-library', (_event, profileId = 1) => {
     activeProfileId = profileId;
+    setActiveTeraBoxProfile(profileId);
     return {
       continueWatching: getContinueWatching(profileId, 20),
       series: getAllSeries(profileId),
@@ -260,6 +276,14 @@ app.whenReady().then(async () => {
     'create-profile',
     (_event, name: string, avatarColor: string, isKids: boolean, pin: string | null) =>
       createProfile(name, avatarColor, isKids, pin)
+  );
+  ipcMain.handle(
+    'update-profile',
+    (
+      _event,
+      profileId: number,
+      updates: { name?: string; avatar_color?: string; is_kids?: boolean; pin?: string | null }
+    ) => updateProfile(profileId, updates)
   );
   ipcMain.handle('delete-profile', (_event, profileId: number) => deleteProfile(profileId));
 
@@ -329,6 +353,20 @@ app.whenReady().then(async () => {
     removeWatchHistory(mediaId, profileId);
     return true;
   });
+
+  ipcMain.handle(
+    'bulk-update-category',
+    (
+      _event,
+      items: Array<{ type: 'media' | 'series'; id: number }>,
+      category: MediaCategory
+    ) => bulkUpdateCategory(items, category)
+  );
+
+  ipcMain.handle(
+    'bulk-delete-items',
+    (_event, items: Array<{ type: 'media' | 'series'; id: number }>) => bulkDeleteItems(items)
+  );
 
   ipcMain.handle('add-stream-url', async (_event, title: string, url: string, category: MediaCategory) => {
     const cleanUrl = url.trim();
@@ -546,6 +584,133 @@ app.whenReady().then(async () => {
   );
 
   ipcMain.handle('get-watch-stats', (_event, profileId = 1) => getWatchStats(profileId));
+
+  // --- TeraBox My Cloud IPC ---
+  ipcMain.handle('tb-status', () => getTeraBoxStatus());
+  ipcMain.handle('tb-login', () => openTeraBoxLoginWindow());
+  ipcMain.handle('tb-set-cookie', (_event, ndus: string) => setTeraBoxNdusCookie(ndus));
+  ipcMain.handle('tb-logout', () => logoutTeraBox());
+  ipcMain.handle('tb-list-folder', (_event, dir = '/') => listTeraBoxFolder(dir));
+  ipcMain.handle('tb-search-files', async (_event, query: string) => {
+    const entries = await searchTeraBoxFiles(query);
+    return entries.map((e, idx) => {
+      const parsed = parseMediaPath(e.name, '', 'auto');
+      const tbUri = buildOwnTeraBoxUri(e.fsId, e.path);
+      return {
+        id: -(900000 + idx + 1),
+        profile_id: activeProfileId,
+        series_id: null,
+        folder_id: null,
+        title: parsed.episodeTitle,
+        file_path: tbUri,
+        stream_url: tbUri,
+        media_type: parsed.mediaType,
+        category: parsed.category,
+        season_number: parsed.seasonNumber,
+        episode_number: parsed.episodeNumber,
+        duration: 0,
+        video_codec: 'h264',
+        audio_codec: 'aac',
+        width: null,
+        height: null,
+        thumbnail_path: null,
+        poster_url: e.thumbnailUrl,
+        backdrop_url: e.thumbnailUrl,
+        logo_url: null,
+        overview: null,
+        genres: null,
+        year: parsed.year,
+        subtitles_json: '[]',
+        audio_tracks_json: '[]',
+        chapters_json: '[]',
+        added_at: new Date().toISOString(),
+        position: 0,
+        completed: 0,
+      };
+    });
+  });
+
+  const importTeraBoxEntries = async (
+    entries: TeraBoxEntry[],
+    category: FolderCategory
+  ): Promise<number> => {
+    let added = 0;
+    const seenEp = new Set<string>();
+    for (const e of entries) {
+      if (e.isDir) continue;
+      const parsed = parseMediaPath(e.name, '', category);
+      let seriesId: number | null = null;
+      if (parsed.mediaType === 'episode' && parsed.seriesTitle && parsed.cleanSeriesTitle) {
+        const epKey = `${parsed.cleanSeriesTitle}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
+        if (seenEp.has(epKey)) continue;
+        seenEp.add(epKey);
+        const series = upsertSeries({
+          title: parsed.seriesTitle,
+          cleanTitle: parsed.cleanSeriesTitle,
+          category: parsed.category === 'anime' ? 'anime' : 'series',
+          profileId: activeProfileId,
+        });
+        seriesId = series.id;
+      }
+      const tbUri = buildOwnTeraBoxUri(e.fsId, e.path);
+      upsertMediaItem({
+        profile_id: activeProfileId,
+        series_id: seriesId,
+        folder_id: null,
+        title: parsed.episodeTitle,
+        file_path: tbUri,
+        stream_url: tbUri,
+        media_type: parsed.mediaType,
+        category: category === 'auto' ? parsed.category : (category as MediaCategory),
+        season_number: parsed.seasonNumber,
+        episode_number: parsed.episodeNumber,
+        duration: 0,
+        video_codec: 'h264',
+        audio_codec: 'aac',
+        width: null,
+        height: null,
+        thumbnail_path: null,
+        poster_url: e.thumbnailUrl,
+        backdrop_url: e.thumbnailUrl,
+        year: parsed.year,
+        subtitles_json: '[]',
+      });
+      added += 1;
+    }
+    if (added > 0) {
+      void enrichLibraryMetadata(sendScanProgress, false, activeProfileId);
+    }
+    return added;
+  };
+
+  ipcMain.handle(
+    'tb-import-folder',
+    async (_event, dir: string, category: FolderCategory = 'auto') => {
+      const top = await listTeraBoxFolder(dir);
+      const files: TeraBoxEntry[] = top.filter((e) => !e.isDir);
+      const subDirs = top.filter((e) => e.isDir).slice(0, 25);
+      for (const sub of subDirs) {
+        try {
+          const subEntries = await listTeraBoxFolder(sub.path);
+          for (const se of subEntries) {
+            if (!se.isDir) files.push(se);
+          }
+        } catch {
+          // skip unreadable subfolder
+        }
+      }
+      const added = await importTeraBoxEntries(files, category);
+      return { added };
+    }
+  );
+
+  ipcMain.handle(
+    'tb-add-file',
+    async (_event, entry: TeraBoxEntry, category: FolderCategory = 'auto') => {
+      const added = await importTeraBoxEntries([entry], category);
+      return { added };
+    }
+  );
 
   // --- Telegram IPC ---
   ipcMain.handle('tg-status', () => getTelegramStatus());

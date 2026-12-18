@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, Film, ListVideo, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
+import { Check, ChevronDown, Film, ListVideo, Lock, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
 import { formatQualitySummary } from '../utils/movieGrouping';
@@ -8,6 +8,9 @@ interface MediaCardProps {
   media?: MediaItem;
   series?: SeriesItem;
   landscape?: boolean;
+  locked?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
   serverPort: number;
   inMyList?: boolean;
   onClick: () => void;
@@ -23,6 +26,9 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   media,
   series,
   landscape = false,
+  locked = false,
+  selectable = false,
+  selected = false,
   serverPort,
   inMyList = false,
   onClick,
@@ -109,10 +115,91 @@ export const MediaCard: React.FC<MediaCardProps> = ({
     setLogoFailed(false);
   }, [media?.id, media?.backdrop_url, media?.poster_url, series?.id, series?.backdrop_url, series?.poster_url]);
 
+  if (locked) {
+    return (
+      <div
+        className="media-card"
+        tabIndex={0}
+        onClick={onClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        }}
+        title="My Cloud is locked. Click to unlock."
+      >
+        <div className="card-thumb" style={{ background: '#111', position: 'relative', overflow: 'hidden' }}>
+          {imageUrl && (
+            <img
+              className="card-bg-img"
+              src={imageUrl}
+              alt=""
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              style={{
+                filter: 'blur(26px) brightness(0.28)',
+                transform: 'scale(1.2)',
+                pointerEvents: 'none',
+              }}
+              onError={() => setImgIdx((prev) => prev + 1)}
+            />
+          )}
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              background: 'rgba(0,0,0,0.35)',
+            }}
+          >
+            <div
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: '50%',
+                background: 'rgba(255,255,255,0.1)',
+                border: '1px solid rgba(255,255,255,0.18)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Lock size={19} color="#f4f4f5" />
+            </div>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: 0.4,
+                color: '#d4d4d8',
+              }}
+            >
+              Cloud Locked
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="media-card"
       tabIndex={0}
+      style={
+        selectable
+          ? {
+              outline: selected ? '2px solid #e50914' : '1px solid rgba(255,255,255,0.14)',
+              outlineOffset: selected ? 2 : 0,
+              borderRadius: 6,
+            }
+          : undefined
+      }
       onClick={onClick}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -122,6 +209,27 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       }}
     >
       <div className="card-thumb">
+        {selectable && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 8,
+              left: 8,
+              zIndex: 6,
+              width: 22,
+              height: 22,
+              borderRadius: 6,
+              background: selected ? '#e50914' : 'rgba(0,0,0,0.72)',
+              border: selected ? '2px solid #fff' : '2px solid rgba(255,255,255,0.65)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 2px 6px rgba(0,0,0,0.5)',
+            }}
+          >
+            {selected && <Check size={13} color="#fff" strokeWidth={3} />}
+          </div>
+        )}
         {imageUrl ? (
           <img
             className="card-bg-img"
@@ -175,6 +283,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       </div>
 
       {/* Netflix-style expandable drawer below the 16:9 image */}
+      {!selectable && (
       <div className="card-hover-drawer">
         <div className="card-hover-actions">
           <button
@@ -277,6 +386,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

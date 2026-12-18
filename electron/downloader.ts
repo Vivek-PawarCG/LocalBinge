@@ -229,7 +229,7 @@ export async function downloadMediaOffline(
 
     let remoteUrl = media.stream_url;
     const fetchHeaders: Record<string, string> = {};
-    if (remoteUrl && remoteUrl.startsWith('terabox://')) {
+    if (remoteUrl && (remoteUrl.startsWith('terabox://') || remoteUrl.startsWith('terabox-own://'))) {
       const tb = await resolveTeraBoxStream(remoteUrl);
       if (!tb) throw new Error('Could not resolve TeraBox download URL');
       remoteUrl = tb.dlink;

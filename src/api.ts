@@ -72,6 +72,14 @@ export const api = {
     });
   },
 
+  updateProfile: async (
+    profileId: number,
+    updates: { name?: string; avatar_color?: string; is_kids?: boolean; pin?: string | null }
+  ): Promise<Profile | null> => {
+    if (window.bingeflix) return window.bingeflix.updateProfile(profileId, updates);
+    return null;
+  },
+
   deleteProfile: async (profileId: number): Promise<boolean> => {
     if (window.bingeflix) return window.bingeflix.deleteProfile(profileId);
     const res = await apiFetch<{ ok: boolean }>(`/api/profiles/${profileId}`, { method: 'DELETE' });
@@ -199,6 +207,21 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.deleteSeries(seriesId);
     await apiFetch('/api/series/delete', { method: 'POST', body: JSON.stringify({ seriesId }) });
     return true;
+  },
+
+  bulkUpdateCategory: async (
+    items: Array<{ type: 'media' | 'series'; id: number }>,
+    category: MediaCategory
+  ): Promise<number> => {
+    if (window.bingeflix) return window.bingeflix.bulkUpdateCategory(items, category);
+    return 0;
+  },
+
+  bulkDeleteItems: async (
+    items: Array<{ type: 'media' | 'series'; id: number }>
+  ): Promise<number> => {
+    if (window.bingeflix) return window.bingeflix.bulkDeleteItems(items);
+    return 0;
   },
 
   saveSettings: async (partial: Partial<AppSettings>): Promise<AppSettings> => {

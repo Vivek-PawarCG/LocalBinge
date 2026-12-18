@@ -8,6 +8,10 @@ contextBridge.exposeInMainWorld('bingeflix', {
   getProfiles: () => ipcRenderer.invoke('get-profiles'),
   createProfile: (name: string, avatarColor: string, isKids: boolean, pin: string | null) =>
     ipcRenderer.invoke('create-profile', name, avatarColor, isKids, pin),
+  updateProfile: (
+    profileId: number,
+    updates: { name?: string; avatar_color?: string; is_kids?: boolean; pin?: string | null }
+  ) => ipcRenderer.invoke('update-profile', profileId, updates),
   deleteProfile: (profileId: number) => ipcRenderer.invoke('delete-profile', profileId),
   toggleMyList: (profileId: number, itemType: 'media' | 'series', itemId: number) =>
     ipcRenderer.invoke('toggle-my-list', profileId, itemType, itemId),
@@ -33,6 +37,12 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('add-stream-url', title, url, category),
   deleteMedia: (mediaId: number) => ipcRenderer.invoke('delete-media', mediaId),
   deleteSeries: (seriesId: number) => ipcRenderer.invoke('delete-series', seriesId),
+  bulkUpdateCategory: (
+    items: Array<{ type: 'media' | 'series'; id: number }>,
+    category: MediaCategory
+  ) => ipcRenderer.invoke('bulk-update-category', items, category),
+  bulkDeleteItems: (items: Array<{ type: 'media' | 'series'; id: number }>) =>
+    ipcRenderer.invoke('bulk-delete-items', items),
   saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke('save-settings', partial),
   searchFixMatch: (query: string, kind: 'movie' | 'series' | 'anime') =>
     ipcRenderer.invoke('search-fix-match', query, kind),
@@ -69,6 +79,16 @@ contextBridge.exposeInMainWorld('bingeflix', {
   tgRemoveChannel: (id: number, channel: string) =>
     ipcRenderer.invoke('tg-remove-channel', id, channel),
   tgSearchChannels: (query: string) => ipcRenderer.invoke('tg-search-channels', query),
+  tbStatus: () => ipcRenderer.invoke('tb-status'),
+  tbLogin: () => ipcRenderer.invoke('tb-login'),
+  tbSetCookie: (ndus: string) => ipcRenderer.invoke('tb-set-cookie', ndus),
+  tbLogout: () => ipcRenderer.invoke('tb-logout'),
+  tbListFolder: (dir?: string) => ipcRenderer.invoke('tb-list-folder', dir),
+  tbSearchFiles: (query: string) => ipcRenderer.invoke('tb-search-files', query),
+  tbImportFolder: (dir: string, category?: FolderCategory) =>
+    ipcRenderer.invoke('tb-import-folder', dir, category),
+  tbAddFile: (entry: unknown, category?: FolderCategory) =>
+    ipcRenderer.invoke('tb-add-file', entry, category),
   commitEphemeralMedia: (item: unknown) => ipcRenderer.invoke('commit-ephemeral-media', item),
   getDownloadInfo: (mediaId: number) => ipcRenderer.invoke('get-download-info', mediaId),
   getDownloads: () => ipcRenderer.invoke('get-downloads'),

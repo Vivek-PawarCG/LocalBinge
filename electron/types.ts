@@ -139,6 +139,7 @@ export interface AppSettings {
   traktClientId?: string;
   traktAccessToken?: string;
   downloadDir?: string;
+  myCloudPins?: Record<string, string>;
 }
 
 export interface ScanProgress {

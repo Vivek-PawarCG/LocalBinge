@@ -274,7 +274,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         video.play().catch(() => {});
       };
     } else if (media.media_type === 'stream' && media.stream_url) {
-      if (media.stream_url.startsWith('terabox://') && origin) {
+      if (
+        (media.stream_url.startsWith('terabox://') || media.stream_url.startsWith('terabox-own://')) &&
+        origin
+      ) {
         const tbStreamUrl = `${origin}/terabox-stream?uri=${encodeURIComponent(media.stream_url)}`;
         video.src = tbStreamUrl;
         video.onloadedmetadata = () => {
@@ -681,7 +684,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isOnlineMedia = Boolean(
     media.id > 0 &&
       media.stream_url &&
-      (media.stream_url.startsWith('tg://') || /^https?:\/\//i.test(media.stream_url))
+      (media.stream_url.startsWith('tg://') ||
+        media.stream_url.startsWith('terabox://') ||
+        media.stream_url.startsWith('terabox-own://') ||
+        /^https?:\/\//i.test(media.stream_url))
   );
 
   const handleDownloadOffline = async () => {
