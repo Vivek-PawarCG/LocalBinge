@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -63,6 +63,8 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
   const [showCookieBox, setShowCookieBox] = useState(false);
   const [cookieInput, setCookieInput] = useState('');
   const [savingCookie, setSavingCookie] = useState(false);
+  const [webViewConnected, setWebViewConnected] = useState(false);
+  const loginWebViewRef = useRef<any>(null);
   const [quickLink, setQuickLink] = useState('');
   const [resolvingLink, setResolvingLink] = useState(false);
   const [quickError, setQuickError] = useState('');
@@ -75,12 +77,55 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
   const [isSearching, setIsSearching] = useState(false);
   const [page, setPage] = useState(1);
 
+  const mapRawEntries = (list: Array<Record<string, unknown>>): MobileTbEntry[] => {
+    const videoExts = ['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.flv'];
+    const out: MobileTbEntry[] = [];
+    for (const item of list) {
+      const isDir = item.isdir === 1;
+      const name = String(item.server_filename || '');
+      if (!name) continue;
+      if (!isDir && !videoExts.some((ext) => name.toLowerCase().endsWith(ext))) continue;
+      const thumbs = (item.thumbs || {}) as Record<string, string | undefined>;
+      out.push({
+        fsId: String(item.fs_id ?? ''),
+        path: String(item.path || `/${name}`),
+        name,
+        isDir,
+        size: Number(item.size || 0),
+        thumbnailUrl: thumbs.url3 || thumbs.url2 || thumbs.url1 || null,
+      });
+    }
+    return out.sort((a, b) =>
+      a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)
+    );
+  };
+
+  const triggerWebViewList = useCallback((dir: string) => {
+    loginWebViewRef.current?.injectJavaScript(`
+      (function() {
+        fetch('/api/list?dir=${encodeURIComponent(dir)}&order=name&desc=0&num=100&page=1&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
+          .then(function(r) { return r.json(); })
+          .then(function(j) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'list_result', dir: ${JSON.stringify(dir)}, data: j }));
+          })
+          .catch(function(err) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'list_error', error: String(err) }));
+          });
+      })();
+      true;
+    `);
+  }, []);
+
   const loadFolder = useCallback(
     async (dir: string) => {
       setLoadingDir(true);
       setError('');
       setIsSearching(false);
       setPage(1);
+      if (webViewConnected && loginWebViewRef.current) {
+        triggerWebViewList(dir);
+        return;
+      }
       try {
         const list = await listTeraBoxFolder(profileId, dir);
         setEntries(list);
@@ -91,7 +136,7 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
         setLoadingDir(false);
       }
     },
-    [profileId]
+    [profileId, webViewConnected, triggerWebViewList]
   );
 
   const refresh = useCallback(async () => {
@@ -622,18 +667,34 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
               <TouchableOpacity
                 style={styles.smallPrimaryBtn}
                 onPress={() => {
-                  setShowLoginWebView(false);
-                  setShowCookieBox(true);
-                  Alert.alert(
-                    'Paste ndus Cookie',
-                    'If your TeraBox login cookie is HttpOnly on Android, copy the ndus value from your desktop browser DevTools and paste it here.'
-                  );
+                  loginWebViewRef.current?.injectJavaScript(`
+                    (function() {
+                      fetch('/api/quota?checkexpire=1&checkfree=1', { credentials: 'include' })
+                        .then(function(r) { return r.json(); })
+                        .then(function(q) {
+                          if (q && q.errno === 0) {
+                            fetch('/api/list?dir=%2F&order=name&desc=0&num=100&page=1&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
+                              .then(function(r2) { return r2.json(); })
+                              .then(function(l) {
+                                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'logged_in', quota: q, list: l }));
+                              });
+                          } else {
+                            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'not_logged_in', errno: q ? q.errno : -1 }));
+                          }
+                        })
+                        .catch(function(e) {
+                          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'not_logged_in', error: String(e) }));
+                        });
+                    })();
+                    true;
+                  `);
                 }}
               >
-                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Paste Cookie</Text>
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Done — Open</Text>
               </TouchableOpacity>
             </View>
             <WebView
+              ref={loginWebViewRef}
               source={{ uri: 'https://www.1024terabox.com/main' }}
               userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
               sharedCookiesEnabled
@@ -658,20 +719,66 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
               `}
               injectedJavaScript={`
                 (function() {
-                  function sendCookies() {
-                    if (document.cookie && document.cookie.indexOf('ndus=') !== -1) {
-                      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'cookie', cookie: document.cookie }));
-                    }
+                  var notified = false;
+                  function checkSession() {
+                    if (notified) return;
+                    fetch('/api/quota?checkexpire=1&checkfree=1', { credentials: 'include' })
+                      .then(function(r) { return r.json(); })
+                      .then(function(q) {
+                        if (q && q.errno === 0 && !notified) {
+                          notified = true;
+                          fetch('/api/list?dir=%2F&order=name&desc=0&num=100&page=1&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
+                            .then(function(r2) { return r2.json(); })
+                            .then(function(l) {
+                              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'logged_in', quota: q, list: l }));
+                            });
+                        }
+                      })
+                      .catch(function() {});
                   }
-                  setInterval(sendCookies, 1500);
-                  sendCookies();
+                  setInterval(checkSession, 2000);
+                  checkSession();
                 })();
                 true;
               `}
-              onMessage={(ev) => {
+              onMessage={(ev: { nativeEvent: { data: string } }) => {
                 try {
                   const data = JSON.parse(ev.nativeEvent.data);
-                  if (data.type === 'cookie' && data.cookie) {
+                  if (data.type === 'logged_in') {
+                    setWebViewConnected(true);
+                    setStatus({
+                      connected: true,
+                      quotaUsed: data.quota?.used,
+                      quotaTotal: data.quota?.total,
+                    });
+                    if (data.list?.errno === 0 && Array.isArray(data.list?.list)) {
+                      setEntries(mapRawEntries(data.list.list));
+                      setCurrentDir('/');
+                    }
+                    setShowLoginWebView(false);
+                    setLoadingStatus(false);
+                    setLoadingDir(false);
+                    setError('');
+                  } else if (data.type === 'list_result') {
+                    if (data.data?.errno === 0 && Array.isArray(data.data?.list)) {
+                      setEntries(mapRawEntries(data.data.list));
+                      setCurrentDir(data.dir || '/');
+                      setError('');
+                    } else {
+                      setError(
+                        `Could not read TeraBox folder (errno ${data.data?.errno ?? '?'}). Tap "Login with TeraBox" again.`
+                      );
+                    }
+                    setLoadingDir(false);
+                  } else if (data.type === 'list_error') {
+                    setError(data.error || 'Failed to read TeraBox folder.');
+                    setLoadingDir(false);
+                  } else if (data.type === 'not_logged_in') {
+                    Alert.alert(
+                      'Not signed in yet',
+                      'Finish signing in to TeraBox first, then tap "Done — Open".'
+                    );
+                  } else if (data.type === 'cookie' && data.cookie) {
                     void handleSaveCookie(data.cookie);
                   }
                 } catch {

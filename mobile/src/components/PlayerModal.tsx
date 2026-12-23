@@ -141,6 +141,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
         setResolvedSource({
           uri: res.uri,
           headers: res.headers,
+          contentType: res.isHls ? 'hls' : 'auto',
         });
       })
       .catch(() => {

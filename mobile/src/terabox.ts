@@ -34,6 +34,7 @@ export interface MobileTbResolvedStream {
   uri: string;
   headers: Record<string, string>;
   fileName: string;
+  isHls?: boolean;
   thumbnailUrl?: string | null;
   size?: number;
 }
@@ -96,27 +97,35 @@ export async function resolveTeraBoxShareUrl(
         return {
           uri: candidate.dlink,
           fileName: candidate.server_filename || 'video.mp4',
+          isHls: candidate.dlink.toLowerCase().includes('.m3u8'),
           thumbnailUrl: candidate.thumbs?.url3 || candidate.thumbs?.url1 || null,
           size: Number(candidate.size || 0),
           headers,
         };
       }
 
-      // Step 2: if no dlink directly, try /share/streaming (M3U8)
+      // Step 2: if no dlink directly, try /share/streaming (M3U8) and verify it returns #EXTM3U
       if (infoJson.shareid && infoJson.uk && candidate.fs_id) {
         const m3u8Url = `${origin}/share/streaming?app_id=250528&web=1&channel=dubox&clienttype=0&uk=${encodeURIComponent(
           String(infoJson.uk)
         )}&shareid=${encodeURIComponent(String(infoJson.shareid))}&type=M3U8_AUTO_480&fid=${encodeURIComponent(
           String(candidate.fs_id)
         )}`;
-        preferredOrigin = origin;
-        return {
-          uri: m3u8Url,
-          fileName: candidate.server_filename || 'video.mp4',
-          thumbnailUrl: candidate.thumbs?.url3 || candidate.thumbs?.url1 || null,
-          size: Number(candidate.size || 0),
-          headers,
-        };
+        const probe = await fetch(m3u8Url, { headers }).catch(() => null);
+        if (probe && probe.ok) {
+          const text = await probe.text().catch(() => '');
+          if (text.trimStart().startsWith('#EXTM3U')) {
+            preferredOrigin = origin;
+            return {
+              uri: m3u8Url,
+              fileName: candidate.server_filename || 'video.mp4',
+              isHls: true,
+              thumbnailUrl: candidate.thumbs?.url3 || candidate.thumbs?.url1 || null,
+              size: Number(candidate.size || 0),
+              headers,
+            };
+          }
+        }
       }
     } catch {
       // try next origin
@@ -413,6 +422,7 @@ export async function resolveOwnTeraBoxStream(
   return {
     uri: info.dlink,
     fileName: info.server_filename || parsed.path.split('/').pop() || 'video.mp4',
+    isHls: info.dlink.toLowerCase().includes('.m3u8'),
     headers: {
       'User-Agent': DEFAULT_UA,
       Cookie: `ndus=${ndus}`,
