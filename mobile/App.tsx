@@ -41,7 +41,9 @@ import {
   resolveMobileStreamUrl,
 } from './src/resolvers';
 import { DetailModal } from './src/components/DetailModal';
+import { MyCloudModal } from './src/components/MyCloudModal';
 import { PlayerModal } from './src/components/PlayerModal';
+import { buildOwnTeraBoxUri, cleanTbTitle } from './src/terabox';
 import type { MobileTgDialog, MobileTgStatus } from './src/telegram';
 import { groupMobileLibrary, MobileProfile, verifyProfilePin } from './src/utils';
 import {
@@ -123,6 +125,7 @@ function MainApp() {
   const [updateCheckStatus, setUpdateCheckStatus] = useState('');
   const [latestReleaseUrl, setLatestReleaseUrl] = useState('');
   const [showTelegramModal, setShowTelegramModal] = useState(false);
+  const [showMyCloudModal, setShowMyCloudModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
   const [defaultQuality, setDefaultQuality] = useState<'Auto' | '1080p' | '720p' | '480p'>('Auto');
   const [tgStatus, setTgStatus] = useState<MobileTgStatus>({ connected: false, hasCredentials: false });
@@ -956,6 +959,9 @@ function MainApp() {
                   <Ionicons name="sync" size={21} color={tgBusy ? '#E50914' : '#46d369'} />
                 </TouchableOpacity>
               )}
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowMyCloudModal(true)}>
+                <Ionicons name="cloud-outline" size={21} color="#38bdf8" />
+              </TouchableOpacity>
               <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowTelegramModal(true)}>
                 <Ionicons name="paper-plane-outline" size={21} color="#fff" />
               </TouchableOpacity>
@@ -2196,6 +2202,35 @@ function MainApp() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
+
+      <MyCloudModal
+        visible={showMyCloudModal}
+        profileId={activeProfileId || '1'}
+        profileName={activeProfile?.name || 'Home'}
+        onClose={() => setShowMyCloudModal(false)}
+        onPlayMedia={(item) => {
+          setShowMyCloudModal(false);
+          setPlayingItem(item);
+        }}
+        onAddMedia={async (entry) => {
+          const pid = activeProfileId || '1';
+          const uri = buildOwnTeraBoxUri(entry.fsId, entry.path);
+          await upsertMobileMedia(
+            {
+              title: cleanTbTitle(entry.name),
+              media_type: 'stream',
+              category: 'stream',
+              stream_url: uri,
+              poster_url: entry.thumbnailUrl,
+              backdrop_url: entry.thumbnailUrl,
+              duration: 0,
+            },
+            pid
+          );
+          await reloadLibrary(pid);
+          Alert.alert('Added to Library', `"${cleanTbTitle(entry.name)}" saved to your library.`);
+        }}
+      />
 
       {/* Native ExoPlayer Modal */}
       {playingItem && (

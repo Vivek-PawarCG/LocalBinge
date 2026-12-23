@@ -1,22 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useVideoPlayer, VideoView } from 'expo-video';
+import { ActivityIndicator, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useVideoPlayer, VideoSource, VideoView } from 'expo-video';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileMediaItem } from '../types';
+import { isTeraBoxShareUrl, resolveOwnTeraBoxStream, resolveTeraBoxShareUrl } from '../terabox';
 
 interface PlayerModalProps {
   media: MobileMediaItem;
   onClose: (position: number, duration: number) => void;
 }
 
-export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
-  const sourceUri = media.offline_uri || media.stream_url;
+const PlayerBody: React.FC<{
+  media: MobileMediaItem;
+  source: VideoSource;
+  onClose: (position: number, duration: number) => void;
+}> = ({ media, source, onClose }) => {
   const [pos, setPos] = useState(media.position || 0);
   const [dur, setDur] = useState(media.duration || 0);
   const [playerErr, setPlayerErr] = useState<string | null>(null);
 
-  const player = useVideoPlayer(sourceUri, (p) => {
+  const player = useVideoPlayer(source, (p) => {
     p.loop = false;
     if (media.position > 5) {
       p.currentTime = media.position;
@@ -62,40 +66,121 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
   };
 
   return (
-    <Modal visible animationType="fade" supportedOrientations={['portrait', 'landscape']} onRequestClose={handleClose}>
-      <View style={styles.container}>
-        <View style={styles.topBar}>
-          <TouchableOpacity onPress={handleClose} style={styles.backBtn}>
-            <Ionicons name="arrow-back" size={24} color="#fff" />
-            <Text style={styles.title} numberOfLines={1}>
-              {media.title}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={handleClose} style={styles.stopBtn}>
-            <Text style={styles.stopText}>Stop</Text>
-          </TouchableOpacity>
-        </View>
-
-        <VideoView
-          style={styles.video}
-          player={player}
-          allowsPictureInPicture
-          nativeControls
-          onFullscreenEnter={() => {
-            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
-          }}
-          onFullscreenExit={() => {
-            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
-              .then(() => ScreenOrientation.unlockAsync())
-              .catch(() => {});
-          }}
-        />
-        {playerErr ? (
-          <View style={{ padding: 14, backgroundColor: '#7f1d1d' }}>
-            <Text style={{ color: '#fff', fontSize: 13, textAlign: 'center' }}>{playerErr}</Text>
-          </View>
-        ) : null}
+    <View style={styles.container}>
+      <View style={styles.topBar}>
+        <TouchableOpacity onPress={handleClose} style={styles.backBtn}>
+          <Ionicons name="arrow-back" size={24} color="#fff" />
+          <Text style={styles.title} numberOfLines={1}>
+            {media.title}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={handleClose} style={styles.stopBtn}>
+          <Text style={styles.stopText}>Stop</Text>
+        </TouchableOpacity>
       </View>
+
+      <VideoView
+        style={styles.video}
+        player={player}
+        allowsPictureInPicture
+        nativeControls
+        onFullscreenEnter={() => {
+          ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+        }}
+        onFullscreenExit={() => {
+          ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
+            .then(() => ScreenOrientation.unlockAsync())
+            .catch(() => {});
+        }}
+      />
+
+      {playerErr ? (
+        <View style={styles.errBanner}>
+          <Text style={styles.errText}>{playerErr}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+};
+
+export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
+  const isTbOwn = media.stream_url.startsWith('terabox-own://');
+  const isTbShare =
+    media.stream_url.startsWith('terabox://') || isTeraBoxShareUrl(media.stream_url);
+  const needsTbResolve = !media.offline_uri && (isTbOwn || isTbShare);
+  const [resolvedSource, setResolvedSource] = useState<VideoSource | null>(
+    needsTbResolve ? null : media.offline_uri || media.stream_url
+  );
+  const [resolveErr, setResolveErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!needsTbResolve) {
+      setResolvedSource(media.offline_uri || media.stream_url);
+      setResolveErr(null);
+      return;
+    }
+    let cancelled = false;
+    setResolvedSource(null);
+    setResolveErr(null);
+    const pid = media.profile_id || '1';
+    const promise = isTbOwn
+      ? resolveOwnTeraBoxStream(pid, media.stream_url)
+      : resolveTeraBoxShareUrl(
+          pid,
+          media.stream_url.startsWith('terabox://')
+            ? media.stream_url.slice('terabox://'.length)
+            : media.stream_url
+        );
+    promise
+      .then((res) => {
+        if (cancelled) return;
+        if (!res) {
+          setResolveErr('Could not resolve TeraBox stream. Reconnect My Cloud or update your ndus cookie.');
+          return;
+        }
+        setResolvedSource({
+          uri: res.uri,
+          headers: res.headers,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setResolveErr('Failed to reach TeraBox.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [media.offline_uri, media.stream_url, media.profile_id, needsTbResolve]);
+
+  return (
+    <Modal
+      visible
+      animationType="fade"
+      supportedOrientations={['portrait', 'landscape']}
+      onRequestClose={() => onClose(media.position || 0, media.duration || 0)}
+    >
+      {resolvedSource ? (
+        <PlayerBody media={media} source={resolvedSource} onClose={onClose} />
+      ) : (
+        <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }]}>
+          {resolveErr ? (
+            <>
+              <Ionicons name="alert-circle-outline" size={38} color="#f87171" />
+              <Text style={styles.errText}>{resolveErr}</Text>
+              <TouchableOpacity
+                style={styles.stopBtn}
+                onPress={() => onClose(media.position || 0, media.duration || 0)}
+              >
+                <Text style={styles.stopText}>Close</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <ActivityIndicator size="large" color="#38bdf8" />
+              <Text style={{ color: '#ccc', fontSize: 13 }}>Resolving TeraBox stream...</Text>
+            </>
+          )}
+        </View>
+      )}
     </Modal>
   );
 };
@@ -106,14 +191,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 44,
     paddingHorizontal: 14,
+    paddingTop: 42,
     paddingBottom: 10,
-    backgroundColor: 'rgba(0,0,0,0.8)',
+    backgroundColor: 'rgba(0,0,0,0.85)',
   },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
-  title: { color: '#fff', fontSize: 16, fontWeight: '600', flex: 1 },
-  stopBtn: { backgroundColor: '#e50914', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 6 },
-  stopText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, marginRight: 12 },
+  title: { color: '#fff', fontSize: 16, fontWeight: '700', flex: 1 },
+  stopBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#e50914',
+  },
+  stopText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   video: { flex: 1, width: '100%' },
+  errBanner: {
+    position: 'absolute',
+    bottom: 24,
+    left: 16,
+    right: 16,
+    backgroundColor: 'rgba(220,38,38,0.9)',
+    borderRadius: 8,
+    padding: 12,
+  },
+  errText: { color: '#fff', fontSize: 13, textAlign: 'center' },
 });
