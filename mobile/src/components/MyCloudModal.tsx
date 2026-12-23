@@ -635,10 +635,27 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
             </View>
             <WebView
               source={{ uri: 'https://www.1024terabox.com/main' }}
+              userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
               sharedCookiesEnabled
               thirdPartyCookiesEnabled
               javaScriptEnabled
               domStorageEnabled
+              scalesPageToFit
+              setSupportMultipleWindows={false}
+              injectedJavaScriptBeforeContentLoaded={`
+                (function() {
+                  var meta = document.querySelector('meta[name="viewport"]');
+                  if (!meta) {
+                    meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    document.head && document.head.appendChild(meta);
+                  }
+                  if (meta) {
+                    meta.content = 'width=1280, initial-scale=0.35, maximum-scale=3.0, user-scalable=yes';
+                  }
+                })();
+                true;
+              `}
               injectedJavaScript={`
                 (function() {
                   function sendCookies() {

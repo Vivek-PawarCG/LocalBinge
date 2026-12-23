@@ -12,6 +12,7 @@ const DEFAULT_UA =
 const VIDEO_EXTS = ['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.flv'];
 
 let preferredOrigin = TB_ORIGINS[0];
+const jsTokenCache = new Map<string, string>();
 
 export interface MobileTbStatus {
   connected: boolean;
@@ -152,11 +153,15 @@ export async function saveNdus(profileId: string, rawCookie: string): Promise<st
   if (!token) {
     throw new Error('Could not find a valid ndus cookie value.');
   }
-  await setSetting(ndusKey(profileId), token);
-  return token;
+  const trimmed = rawCookie.trim();
+  const toStore = trimmed.includes('ndus=') && trimmed.includes(';') ? trimmed : token;
+  jsTokenCache.clear();
+  await setSetting(ndusKey(profileId), toStore);
+  return toStore;
 }
 
 export async function clearNdus(profileId: string): Promise<void> {
+  jsTokenCache.clear();
   await setSetting(ndusKey(profileId), '');
 }
 
@@ -216,20 +221,66 @@ function getOrderedOrigins(): string[] {
   return Array.from(new Set([preferredOrigin, ...TB_ORIGINS]));
 }
 
+async function fetchJsToken(origin: string, ndus: string): Promise<string> {
+  const cacheKey = `${origin}::${ndus.slice(0, 16)}`;
+  const cached = jsTokenCache.get(cacheKey);
+  if (cached) return cached;
+  try {
+    const res = await fetch(`${origin}/main`, {
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Cookie: ndus.includes('=') ? ndus : `ndus=${ndus}`,
+        Referer: `${origin}/`,
+      },
+    });
+    if (!res.ok) return '';
+    const html = await res.text();
+    const patterns = [
+      /fn\("([a-fA-F0-9]{64,})"\)/,
+      /fn%28%22([a-fA-F0-9]{64,})%22%29/,
+      /jsToken['"]?\s*[:=]\s*['"]([a-fA-F0-9]{64,})['"]/,
+    ];
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m?.[1]) {
+        jsTokenCache.set(cacheKey, m[1]);
+        return m[1];
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return '';
+}
+
+function withJsToken(apiPath: string, jsToken: string): string {
+  let out = apiPath;
+  if (!out.includes('channel=')) {
+    out += `${out.includes('?') ? '&' : '?'}channel=dubox`;
+  }
+  if (jsToken && !out.includes('jsToken=')) {
+    out += `${out.includes('?') ? '&' : '?'}jsToken=${encodeURIComponent(jsToken)}`;
+  }
+  return out;
+}
+
 async function tbFetchJson<T>(
   profileId: string,
   apiPath: string
 ): Promise<{ data: T | null; origin: string; lastErrno?: number }> {
   const ndus = await getSavedNdus(profileId);
   if (!ndus) return { data: null, origin: preferredOrigin };
+  const cookieHeader = ndus.includes('=') ? ndus : `ndus=${ndus}`;
   let lastErrno: number | undefined;
 
   for (const origin of getOrderedOrigins()) {
     try {
-      const res = await fetch(`${origin}${apiPath}`, {
+      const jsToken = await fetchJsToken(origin, ndus);
+      const fullPath = withJsToken(apiPath, jsToken);
+      const res = await fetch(`${origin}${fullPath}`, {
         headers: {
           'User-Agent': DEFAULT_UA,
-          Cookie: `ndus=${ndus}`,
+          Cookie: cookieHeader,
           Referer: `${origin}/main`,
         },
       });
@@ -240,6 +291,10 @@ async function tbFetchJson<T>(
         if (json.errno === 0) {
           preferredOrigin = origin;
           return { data: json, origin, lastErrno: 0 };
+        }
+        // Clear cached jsToken and retry once on auth/token errors (-5, -6, 111)
+        if (json.errno === -5 || json.errno === -6 || json.errno === 111) {
+          jsTokenCache.delete(`${origin}::${ndus.slice(0, 16)}`);
         }
       }
     } catch {
