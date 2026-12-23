@@ -563,129 +563,178 @@ export async function enrichLibraryMetadata(
   }
 }
 
+export type MetadataProvider = 'all' | 'cinemeta' | 'imdb' | 'anilist' | 'tvmaze' | 'itunes';
+
 export async function searchMetadataCandidates(
   queryTitle: string,
-  kind: 'movie' | 'series' | 'anime'
+  kind: 'movie' | 'series' | 'anime',
+  provider: MetadataProvider = 'all'
 ): Promise<MetadataCandidate[]> {
-  const results: MetadataCandidate[] = [];
   const raw = queryTitle.trim();
-  if (!raw) return results;
+  if (!raw) return [];
   const q = cleanSearchQuery(raw) || raw.replace(/[-_:]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
-  if (!q) return results;
+  if (!q) return [];
+  const imdbQ = q.replace(/[^\w\s]/g, ' ').replace(/\s{2,}/g, ' ').trim() || q;
+  const cinemetaType = kind === 'movie' ? 'movie' : 'series';
 
   const fetchOpts = {
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
     signal: AbortSignal.timeout(7000),
   };
 
-  try {
-    if (kind === 'anime') {
-      const gql = `
-        query ($search: String) {
-          Page(perPage: 6) {
-            media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
-              id
-              title { english romaji }
-              description(asHtml: false)
-              coverImage { extraLarge large }
-              bannerImage
-              genres
-              seasonYear
-              averageScore
-            }
-          }
-        }
-      `;
-      try {
-        const res = await fetch('https://graphql.anilist.co', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ query: gql, variables: { search: q } }),
-          signal: AbortSignal.timeout(7000),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as {
-            data?: {
-              Page?: {
-                media?: Array<{
-                  id: number;
-                  title?: { english?: string; romaji?: string };
-                  description?: string;
-                  coverImage?: { extraLarge?: string; large?: string };
-                  bannerImage?: string;
-                  genres?: string[];
-                  seasonYear?: number;
-                  averageScore?: number;
-                }>;
-              };
-            };
-          };
-          for (const m of json.data?.Page?.media || []) {
-            results.push({
-              id: `anilist-${m.id}`,
-              title: m.title?.english || m.title?.romaji || q,
-              year: m.seasonYear ?? null,
-              poster_url: m.coverImage?.extraLarge || m.coverImage?.large || null,
-              backdrop_url: m.bannerImage || m.coverImage?.extraLarge || null,
-              logo_url: null,
-              overview: stripHtml(m.description),
-              genres: Array.isArray(m.genres) ? m.genres.slice(0, 3).join(', ') : null,
-              rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null,
-              source: 'anilist',
-            });
-          }
-        }
-      } catch {
-        // AniList optional
-      }
-    }
+  const want = (p: MetadataProvider) => provider === 'all' || provider === p;
 
-    const imdbQ = q.replace(/[^\w\s]/g, ' ').replace(/\s{2,}/g, ' ').trim() || q;
+  const fetchAniList = async (): Promise<MetadataCandidate[]> => {
+    const out: MetadataCandidate[] = [];
+    const gql = `
+      query ($search: String) {
+        Page(perPage: 6) {
+          media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
+            id
+            title { english romaji }
+            description(asHtml: false)
+            coverImage { extraLarge large }
+            bannerImage
+            genres
+            seasonYear
+            averageScore
+          }
+        }
+      }
+    `;
+    try {
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query: gql, variables: { search: q } }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) return out;
+      const json = (await res.json()) as {
+        data?: {
+          Page?: {
+            media?: Array<{
+              id: number;
+              title?: { english?: string; romaji?: string };
+              description?: string;
+              coverImage?: { extraLarge?: string; large?: string };
+              bannerImage?: string;
+              genres?: string[];
+              seasonYear?: number;
+              averageScore?: number;
+            }>;
+          };
+        };
+      };
+      for (const m of json.data?.Page?.media || []) {
+        out.push({
+          id: `anilist-${m.id}`,
+          title: m.title?.english || m.title?.romaji || q,
+          year: m.seasonYear ?? null,
+          poster_url: m.coverImage?.extraLarge || m.coverImage?.large || null,
+          backdrop_url: m.bannerImage || m.coverImage?.extraLarge || null,
+          logo_url: null,
+          overview: stripHtml(m.description),
+          genres: Array.isArray(m.genres) ? m.genres.slice(0, 3).join(', ') : null,
+          rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : null,
+          source: 'anilist',
+        });
+      }
+    } catch {
+      // Optional provider
+    }
+    return out;
+  };
+
+  const fetchImdb = async (): Promise<MetadataCandidate[]> => {
+    const out: MetadataCandidate[] = [];
     const firstChar = /^[a-z0-9]/i.test(imdbQ) ? imdbQ[0].toLowerCase() : 'x';
     try {
       const imdbRes = await fetch(
         `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(imdbQ.toLowerCase())}.json`,
         fetchOpts
       );
-      if (imdbRes.ok) {
-        const imdbJson = (await imdbRes.json()) as {
-          d?: Array<{
-            id?: string;
-            l?: string;
-            y?: number;
-            qid?: string;
-            i?: { imageUrl?: string };
-          }>;
-        };
-        const items = (imdbJson.d || []).filter((it) => it.id && it.id.startsWith('tt') && it.i?.imageUrl).slice(0, 5);
-        const cinemetaType = kind === 'movie' ? 'movie' : 'series';
+      if (!imdbRes.ok) return out;
+      const imdbJson = (await imdbRes.json()) as {
+        d?: Array<{
+          id?: string;
+          l?: string;
+          y?: number;
+          i?: { imageUrl?: string };
+        }>;
+      };
+      const items = (imdbJson.d || []).filter((it) => it.id && it.id.startsWith('tt') && it.i?.imageUrl).slice(0, 6);
+      for (const it of items) {
+        const poster = it.i?.imageUrl
+          ? it.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_UX500_.jpg')
+          : null;
+        out.push({
+          id: it.id!,
+          title: it.l || q,
+          year: it.y ?? null,
+          poster_url: poster,
+          backdrop_url: null,
+          logo_url: null,
+          overview: null,
+          genres: null,
+          rating: null,
+          source: 'imdb',
+        });
+      }
+    } catch {
+      // Optional provider (may fail SSL on some ISPs)
+    }
+    return out;
+  };
 
-        await Promise.all(
-          items.map(async (it) => {
-            const poster = it.i?.imageUrl
-              ? it.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_UX500_.jpg')
-              : null;
-            let candidate: MetadataCandidate = {
-              id: it.id!,
-              title: it.l || q,
-              year: it.y ?? null,
-              poster_url: poster,
-              backdrop_url: null,
-              logo_url: null,
-              overview: null,
-              genres: null,
-              rating: null,
-              source: 'imdb',
-            };
+  const fetchCinemeta = async (): Promise<MetadataCandidate[]> => {
+    const out: MetadataCandidate[] = [];
+    try {
+      const catRes = await fetch(
+        `https://v3-cinemeta.strem.io/catalog/${cinemetaType}/top/search=${encodeURIComponent(imdbQ)}.json`,
+        fetchOpts
+      );
+      if (!catRes.ok) return out;
+      const catJson = (await catRes.json()) as {
+        metas?: Array<{
+          id?: string;
+          name?: string;
+          poster?: string;
+          background?: string;
+          logo?: string;
+          description?: string;
+          genres?: string[];
+          releaseInfo?: string;
+          year?: number;
+          imdbRating?: string | number;
+        }>;
+      };
+      const metas = (catJson.metas || []).filter((m) => m.id && m.name).slice(0, 6);
+      await Promise.all(
+        metas.map(async (m) => {
+          const yearMatch = String(m.releaseInfo || m.year || '').match(/\d{4}/);
+          let candidate: MetadataCandidate = {
+            id: m.id!,
+            title: m.name || q,
+            year: yearMatch ? parseInt(yearMatch[0], 10) : null,
+            poster_url: m.poster || null,
+            backdrop_url: m.background || null,
+            logo_url: m.logo || null,
+            overview: m.description || null,
+            genres: Array.isArray(m.genres) ? m.genres.slice(0, 3).join(', ') : null,
+            rating: m.imdbRating ? parseFloat(String(m.imdbRating)) || null : null,
+            source: 'cinemeta',
+          };
+          if (!candidate.backdrop_url || !candidate.logo_url) {
             try {
-              const cRes = await fetch(
-                `https://v3-cinemeta.strem.io/meta/${cinemetaType}/${it.id}.json`,
+              const metaRes = await fetch(
+                `https://v3-cinemeta.strem.io/meta/${cinemetaType}/${m.id}.json`,
                 fetchOpts
               );
-              if (cRes.ok) {
-                const cJson = (await cRes.json()) as {
+              if (metaRes.ok) {
+                const metaJson = (await metaRes.json()) as {
                   meta?: {
-                    name?: string;
+                    poster?: string;
                     background?: string;
                     logo?: string;
                     description?: string;
@@ -693,117 +742,138 @@ export async function searchMetadataCandidates(
                     imdbRating?: string | number;
                   };
                 };
-                const cm = cJson.meta;
+                const cm = metaJson.meta;
                 if (cm) {
                   candidate = {
                     ...candidate,
-                    title: candidate.title || cm.name || candidate.title,
-                    backdrop_url: cm.background || null,
-                    logo_url: cm.logo || null,
-                    overview: cm.description || null,
-                    genres: Array.isArray(cm.genres) ? cm.genres.slice(0, 3).join(', ') : null,
-                    rating: cm.imdbRating ? parseFloat(String(cm.imdbRating)) || null : null,
-                    source: 'cinemeta',
+                    poster_url: candidate.poster_url || cm.poster || null,
+                    backdrop_url: cm.background || candidate.backdrop_url,
+                    logo_url: cm.logo || candidate.logo_url,
+                    overview: cm.description || candidate.overview,
+                    genres: Array.isArray(cm.genres) ? cm.genres.slice(0, 3).join(', ') : candidate.genres,
+                    rating: cm.imdbRating ? parseFloat(String(cm.imdbRating)) || candidate.rating : candidate.rating,
                   };
                 }
               }
             } catch {
-              // Ignore Cinemeta miss
+              // Keep catalog fields
             }
-            results.push(candidate);
-          })
-        );
+          }
+          out.push(candidate);
+        })
+      );
+    } catch {
+      // Optional provider
+    }
+    return out;
+  };
+
+  const fetchTvMaze = async (): Promise<MetadataCandidate[]> => {
+    const out: MetadataCandidate[] = [];
+    try {
+      const tvRes = await fetch(
+        `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(imdbQ)}`,
+        fetchOpts
+      );
+      if (!tvRes.ok) return out;
+      const shows = (await tvRes.json()) as Array<{
+        show?: {
+          id: number;
+          name: string;
+          premiered?: string;
+          summary?: string;
+          genres?: string[];
+          rating?: { average?: number | null };
+          image?: { medium?: string; original?: string };
+        };
+      }>;
+      for (const entry of shows.slice(0, 6)) {
+        const s = entry.show;
+        if (!s?.name) continue;
+        const img = s.image?.original || s.image?.medium || null;
+        out.push({
+          id: `tvmaze-${s.id}`,
+          title: s.name,
+          year: s.premiered ? parseInt(s.premiered.slice(0, 4), 10) || null : null,
+          poster_url: img,
+          backdrop_url: img,
+          logo_url: null,
+          overview: stripHtml(s.summary),
+          genres: Array.isArray(s.genres) ? s.genres.slice(0, 3).join(', ') : null,
+          rating: s.rating?.average ?? null,
+          source: 'tvmaze',
+        });
       }
     } catch {
-      // IMDb optional; fall back to TVMaze/iTunes
+      // Optional provider
     }
+    return out;
+  };
 
-    // Fallback: TVMaze for series/anime, iTunes for movies
-    if (results.length === 0 && (kind === 'series' || kind === 'anime')) {
-      try {
-        const tvRes = await fetch(
-          `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(imdbQ)}`,
-          fetchOpts
-        );
-        if (tvRes.ok) {
-          const shows = (await tvRes.json()) as Array<{
-            show?: {
-              id: number;
-              name: string;
-              premiered?: string;
-              summary?: string;
-              genres?: string[];
-              rating?: { average?: number | null };
-              image?: { medium?: string; original?: string };
-            };
-          }>;
-          for (const entry of shows.slice(0, 5)) {
-            const s = entry.show;
-            if (!s?.name) continue;
-            const img = s.image?.original || s.image?.medium || null;
-            results.push({
-              id: `tvmaze-${s.id}`,
-              title: s.name,
-              year: s.premiered ? parseInt(s.premiered.slice(0, 4), 10) || null : null,
-              poster_url: img,
-              backdrop_url: img,
-              logo_url: null,
-              overview: stripHtml(s.summary),
-              genres: Array.isArray(s.genres) ? s.genres.slice(0, 3).join(', ') : null,
-              rating: s.rating?.average ?? null,
-              source: 'tvmaze',
-            });
-          }
-        }
-      } catch {
-        // TVMaze optional
+  const fetchItunes = async (): Promise<MetadataCandidate[]> => {
+    const out: MetadataCandidate[] = [];
+    try {
+      const itMedia = kind === 'movie' ? 'movie' : 'tvShow';
+      const itRes = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(imdbQ)}&media=${itMedia}&limit=6`,
+        fetchOpts
+      );
+      if (!itRes.ok) return out;
+      const itJson = (await itRes.json()) as {
+        results?: Array<{
+          trackId?: number;
+          collectionId?: number;
+          trackName?: string;
+          collectionName?: string;
+          releaseDate?: string;
+          primaryGenreName?: string;
+          longDescription?: string;
+          artworkUrl100?: string;
+        }>;
+      };
+      for (const r of itJson.results || []) {
+        const title = r.trackName || r.collectionName;
+        if (!title) continue;
+        const art = r.artworkUrl100 ? r.artworkUrl100.replace(/100x100bb/i, '600x600bb') : null;
+        out.push({
+          id: `itunes-${r.trackId || r.collectionId || title}`,
+          title,
+          year: r.releaseDate ? parseInt(r.releaseDate.slice(0, 4), 10) || null : null,
+          poster_url: art,
+          backdrop_url: art,
+          logo_url: null,
+          overview: r.longDescription || null,
+          genres: r.primaryGenreName || null,
+          rating: null,
+          source: 'itunes',
+        });
+      }
+    } catch {
+      // Optional provider
+    }
+    return out;
+  };
+
+  const tasks: Promise<MetadataCandidate[]>[] = [];
+  if (want('cinemeta')) tasks.push(fetchCinemeta());
+  if (want('imdb')) tasks.push(fetchImdb());
+  if (want('anilist') && (provider === 'anilist' || kind === 'anime')) tasks.push(fetchAniList());
+  if (want('tvmaze') && (provider === 'tvmaze' || kind !== 'movie')) tasks.push(fetchTvMaze());
+  if (want('itunes') && (provider === 'itunes' || kind === 'movie')) tasks.push(fetchItunes());
+
+  const settled = await Promise.allSettled(tasks);
+  const seen = new Set<string>();
+  const results: MetadataCandidate[] = [];
+  for (const s of settled) {
+    if (s.status !== 'fulfilled') continue;
+    for (const c of s.value) {
+      const k = `${c.source}:${c.id}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        results.push(c);
       }
     }
-
-    if (results.length === 0 && kind === 'movie') {
-      try {
-        const itRes = await fetch(
-          `https://itunes.apple.com/search?term=${encodeURIComponent(imdbQ)}&media=movie&limit=5`,
-          fetchOpts
-        );
-        if (itRes.ok) {
-          const itJson = (await itRes.json()) as {
-            results?: Array<{
-              trackId?: number;
-              trackName?: string;
-              releaseDate?: string;
-              primaryGenreName?: string;
-              longDescription?: string;
-              artworkUrl100?: string;
-            }>;
-          };
-          for (const r of itJson.results || []) {
-            if (!r.trackName) continue;
-            const art = r.artworkUrl100
-              ? r.artworkUrl100.replace(/100x100bb/i, '600x600bb')
-              : null;
-            results.push({
-              id: `itunes-${r.trackId || r.trackName}`,
-              title: r.trackName,
-              year: r.releaseDate ? parseInt(r.releaseDate.slice(0, 4), 10) || null : null,
-              poster_url: art,
-              backdrop_url: art,
-              logo_url: null,
-              overview: r.longDescription || null,
-              genres: r.primaryGenreName || null,
-              rating: null,
-              source: 'itunes',
-            });
-          }
-        }
-      } catch {
-        // iTunes optional
-      }
-    }
-  } catch {
-    // Offline
   }
-
   return results;
 }
 

@@ -16,11 +16,19 @@ import {
   Scan,
   Search,
   SkipForward,
+  Sparkles,
   Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { api, getMediaOrigin, isElectron } from '../api';
+import {
+  createGpuUpscaler,
+  getCssFilterForMode,
+  GpuUpscalerHandle,
+  UpscaleBackend,
+  UpscaleMode,
+} from '../utils/gpuUpscaler';
 import { AudioTrack, ChapterMarker, MediaItem, OnlineSubtitle, SubtitleTrack, formatTime } from '../types';
 
 interface VideoPlayerProps {
@@ -189,6 +197,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [volume, setVolume] = useState<number>(1);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [upscaleMode, setUpscaleMode] = useState<UpscaleMode>(() => {
+    try {
+      const saved = localStorage.getItem('lb_upscale_mode');
+      return saved === 'balanced' || saved === 'anime' ? saved : 'off';
+    } catch {
+      return 'off';
+    }
+  });
+  const [upscaleBackend, setUpscaleBackend] = useState<UpscaleBackend>('webgl2');
+  const upscaleCanvasRef = useRef<HTMLCanvasElement>(null);
+  const upscalerRef = useRef<GpuUpscalerHandle | null>(null);
   const [showUi, setShowUi] = useState<boolean>(true);
   const [toast, setToast] = useState<string | null>(
     initialPos > 5 ? `Resumed from ${formatTime(initialPos)}` : null
@@ -258,9 +277,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (quality !== 'original') params.set('quality', quality);
       }
       const qs = params.toString();
-      video.src = `${origin}/tg-stream/${encodeURIComponent(tgTarget.channel)}/${tgTarget.msgId}${
-        qs ? `?${qs}` : ''
-      }`;
+      video.src = `${origin}/tg-stream/${encodeURIComponent(tgTarget.channel)}/${tgTarget.msgId}${qs ? `?${qs}` : ''
+        }`;
       video.onloadedmetadata = () => {
         if (!useTranscode && video.videoWidth === 0) {
           setToast('Switching to compatible video stream...');
@@ -271,28 +289,67 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (!useTranscode && initialPos > 0 && video.currentTime < 2) {
           video.currentTime = initialPos;
         }
-        video.play().catch(() => {});
+        video.play().catch(() => { });
       };
     } else if (media.media_type === 'stream' && media.stream_url) {
+      const hlsConfig = {
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        backBufferLength: 30,
+        startFragPrefetch: true,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 1000,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+      };
+
       if (
         (media.stream_url.startsWith('terabox://') || media.stream_url.startsWith('terabox-own://')) &&
         origin
       ) {
         const tbStreamUrl = `${origin}/terabox-stream?uri=${encodeURIComponent(media.stream_url)}`;
-        video.src = tbStreamUrl;
-        video.onloadedmetadata = () => {
-          if (initialPos > 0) video.currentTime = initialPos;
-          video.play().catch(() => {});
+        let cancelled = false;
+        const attachHls = () => {
+          if (cancelled || hls || !Hls.isSupported()) return;
+          hls = new Hls(hlsConfig);
+          hls.loadSource(tbStreamUrl);
+          hls.attachMedia(video);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (initialPos > 0) video.currentTime = initialPos;
+            video.play().catch(() => { });
+          });
         };
-        video.onerror = () => {
-          if (!hls && Hls.isSupported()) {
-            hls = new Hls();
-            hls.loadSource(tbStreamUrl);
-            hls.attachMedia(video);
-            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+
+        fetch(tbStreamUrl, { method: 'HEAD' })
+          .then((res) => {
+            if (cancelled) return;
+            const isHls = res.headers.get('x-localbinge-hls') === '1';
+            if (isHls && Hls.isSupported()) {
+              attachHls();
+            } else {
+              video.src = tbStreamUrl;
+              video.onloadedmetadata = () => {
+                if (initialPos > 0) video.currentTime = initialPos;
+                video.play().catch(() => { });
+              };
+              video.onerror = () => attachHls();
+            }
+          })
+          .catch(() => {
+            if (cancelled) return;
+            video.src = tbStreamUrl;
+            video.onloadedmetadata = () => {
               if (initialPos > 0) video.currentTime = initialPos;
-              video.play().catch(() => {});
-            });
+              video.play().catch(() => { });
+            };
+            video.onerror = () => attachHls();
+          });
+
+        return () => {
+          cancelled = true;
+          if (hls) {
+            hls.destroy();
+            hls = null;
           }
         };
       } else if (isGoogleDriveUrl(media.stream_url) && origin) {
@@ -305,21 +362,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         });
         video.src = `${origin}/proxy?${params.toString()}`;
         video.onloadedmetadata = () => {
-          video.play().catch(() => {});
+          video.play().catch(() => { });
         };
       } else if (media.stream_url.includes('.m3u8') && Hls.isSupported()) {
-        hls = new Hls();
+        hls = new Hls(hlsConfig);
         hls.loadSource(media.stream_url);
         hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (initialPos > 0) video.currentTime = initialPos;
-          video.play().catch(() => {});
+          video.play().catch(() => { });
         });
       } else {
         video.src = media.stream_url;
         video.onloadedmetadata = () => {
           if (initialPos > 0) video.currentTime = initialPos;
-          video.play().catch(() => {});
+          video.play().catch(() => { });
         };
       }
     } else if (origin) {
@@ -346,7 +403,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (!transcoded && video.duration && Number.isFinite(video.duration)) {
           setDuration(video.duration);
         }
-        video.play().catch(() => {});
+        video.play().catch(() => { });
       };
     }
 
@@ -453,7 +510,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.load();
     }
     if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
     }
     onProgressSaved();
     onClose();
@@ -474,7 +531,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
-      video.play().catch(() => {});
+      video.play().catch(() => { });
     } else {
       video.pause();
       const actualPos = transcoded ? streamOffset + video.currentTime : video.currentTime;
@@ -508,7 +565,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           await el.requestFullscreen();
           await (
             screen.orientation as unknown as { lock?: (o: string) => Promise<void> }
-          )?.lock?.('landscape')?.catch(() => {});
+          )?.lock?.('landscape')?.catch(() => { });
         } else if (video?.webkitEnterFullscreen) {
           video.webkitEnterFullscreen();
         }
@@ -584,7 +641,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
-          document.exitFullscreen().catch(() => {});
+          document.exitFullscreen().catch(() => { });
         } else {
           handleClose();
         }
@@ -681,13 +738,112 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     });
   }, [media.id, onProgressSaved]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('lb_upscale_mode', upscaleMode);
+    } catch {
+      // Ignore storage errors
+    }
+    if (upscaleMode === 'off') {
+      if (upscalerRef.current) {
+        upscalerRef.current.destroy();
+        upscalerRef.current = null;
+      }
+      return;
+    }
+    const video = videoRef.current;
+    const canvas = upscaleCanvasRef.current;
+    if (!video || !canvas) return;
+
+    if (!upscalerRef.current) {
+      const handle = createGpuUpscaler(video, canvas, upscaleMode, coverFit);
+      if (!handle) {
+        setUpscaleBackend('filter');
+        return;
+      }
+      setUpscaleBackend(handle.backend);
+      upscalerRef.current = handle;
+    } else {
+      upscalerRef.current.setMode(upscaleMode);
+      upscalerRef.current.setCoverFit(coverFit);
+    }
+
+    let stopped = false;
+    let rafId = 0;
+    let vfcId = 0;
+    const rVFC = (
+      video as HTMLVideoElement & {
+        requestVideoFrameCallback?: (cb: () => void) => number;
+        cancelVideoFrameCallback?: (id: number) => void;
+      }
+    ).requestVideoFrameCallback;
+    const cVFC = (
+      video as HTMLVideoElement & {
+        cancelVideoFrameCallback?: (id: number) => void;
+      }
+    ).cancelVideoFrameCallback;
+
+    const tick = () => {
+      if (stopped) return;
+      upscalerRef.current?.renderFrame();
+      if (typeof rVFC === 'function') {
+        vfcId = rVFC.call(video, tick);
+      } else {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    upscalerRef.current.renderFrame();
+    if (typeof rVFC === 'function') {
+      vfcId = rVFC.call(video, tick);
+    } else {
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    const onResize = () => upscalerRef.current?.renderFrame();
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      stopped = true;
+      window.removeEventListener('resize', onResize);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (vfcId && typeof cVFC === 'function') cVFC.call(video, vfcId);
+    };
+  }, [upscaleMode, coverFit]);
+
+  useEffect(() => {
+    return () => {
+      upscalerRef.current?.destroy();
+      upscalerRef.current = null;
+    };
+  }, []);
+
+  const cycleUpscaleMode = () => {
+    const order: UpscaleMode[] = ['off', 'balanced', 'anime'];
+    const next = order[(order.indexOf(upscaleMode) + 1) % order.length];
+    setUpscaleMode(next);
+    const backendLabel =
+      upscaleBackend === 'webgl2'
+        ? 'WebGL2'
+        : upscaleBackend === 'webgl1'
+          ? 'WebGL1'
+          : 'Filter';
+    setToast(
+      next === 'off'
+        ? 'GPU Upscale: Off'
+        : next === 'balanced'
+          ? `GPU Upscale: HD+ (${backendLabel})`
+          : `GPU Upscale: Anime4K Sharp (${backendLabel})`
+    );
+  };
+
   const isOnlineMedia = Boolean(
     media.id > 0 &&
-      media.stream_url &&
-      (media.stream_url.startsWith('tg://') ||
-        media.stream_url.startsWith('terabox://') ||
-        media.stream_url.startsWith('terabox-own://') ||
-        /^https?:\/\//i.test(media.stream_url))
+    media.stream_url &&
+    (media.stream_url.startsWith('tg://') ||
+      media.stream_url.startsWith('terabox://') ||
+      media.stream_url.startsWith('terabox-own://') ||
+      /^https?:\/\//i.test(media.stream_url))
   );
 
   const handleDownloadOffline = async () => {
@@ -707,9 +863,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const displayTitle =
     media.media_type === 'episode'
       ? `${media.series_title || ''} • S${String(media.season_number ?? 1).padStart(
-          2,
-          '0'
-        )}E${String(media.episode_number ?? 1).padStart(2, '0')} — ${media.title}`
+        2,
+        '0'
+      )}E${String(media.episode_number ?? 1).padStart(2, '0')} — ${media.title}`
       : media.title;
 
   const remainingSec = duration > 30 ? Math.max(0, Math.ceil(duration - currentTime)) : 999;
@@ -735,10 +891,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onChange={handleLoadSubFile}
       />
 
+      <svg width="0" height="0" style={{ position: 'absolute', pointerEvents: 'none' }} aria-hidden="true">
+        <defs>
+          <filter id="lb-sharpen-balanced">
+            <feConvolveMatrix
+              order="3"
+              preserveAlpha="true"
+              kernelMatrix="0 -0.35 0 -0.35 2.4 -0.35 0 -0.35 0"
+            />
+          </filter>
+          <filter id="lb-sharpen-anime">
+            <feConvolveMatrix
+              order="3"
+              preserveAlpha="true"
+              kernelMatrix="0 -0.6 0 -0.6 3.4 -0.6 0 -0.6 0"
+            />
+          </filter>
+        </defs>
+      </svg>
+
       <video
         ref={videoRef}
         className="player-video"
-        style={{ objectFit: coverFit ? 'cover' : 'contain' }}
+        style={{
+          objectFit: coverFit ? 'cover' : 'contain',
+          opacity: upscaleMode !== 'off' && upscaleBackend !== 'filter' ? 0 : 1,
+          filter:
+            upscaleMode !== 'off' && upscaleBackend === 'filter'
+              ? getCssFilterForMode(upscaleMode)
+              : 'none',
+        }}
         crossOrigin="anonymous"
         muted={isMuted}
         onClick={togglePlay}
@@ -800,6 +982,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             />
           ))}
       </video>
+
+      <canvas
+        ref={upscaleCanvasRef}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          pointerEvents: 'none',
+          display: upscaleMode !== 'off' && upscaleBackend !== 'filter' ? 'block' : 'none',
+        }}
+      />
 
       {cueLines.length > 0 && (
         <div className={`player-subtitles ${showUi || !isPlaying ? 'controls-up' : ''}`}>
@@ -884,7 +1078,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <div className="player-buffering">
           <div className="player-spinner" />
           <div className="player-buffering-text">
-            {transcoded ? 'Preparing stream...' : 'Buffering...'}
+            {transcoded ? 'Preparing stream...' : 'Loading...'}
           </div>
         </div>
       )}
@@ -938,8 +1132,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 {downloadPct === 100
                   ? 'Downloaded'
                   : downloadPct !== null
-                  ? `${downloadPct}%`
-                  : 'Download'}
+                    ? `${downloadPct}%`
+                    : 'Download'}
               </span>
             </button>
           )}
@@ -1369,6 +1563,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
               )}
             </div>
+
+            <button
+              className="player-btn"
+              onClick={cycleUpscaleMode}
+              title={`GPU AI Upscale: ${upscaleMode === 'off'
+                  ? 'Off'
+                  : upscaleMode === 'balanced'
+                    ? 'Balanced (CAS)'
+                    : 'Anime4K Sharp'
+                }`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                color: upscaleMode === 'off' ? '#ffffff' : '#38bdf8',
+              }}
+            >
+              <Sparkles size={17} />
+              {upscaleMode !== 'off' && (
+                <span style={{ fontSize: 11, fontWeight: 700 }}>
+                  {upscaleMode === 'anime' ? '4K+' : 'HD+'}
+                </span>
+              )}
+            </button>
 
             {document.pictureInPictureEnabled && (
               <button className="player-btn" onClick={togglePiP} title="Picture-in-Picture">

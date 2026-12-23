@@ -1133,8 +1133,23 @@ export function bulkUpdateCategory(
         execute('DELETE FROM my_list WHERE item_type = ? AND item_id = ?', ['series', entry.id]);
         execute('DELETE FROM series WHERE id = ?', [entry.id]);
       } else {
-        execute('UPDATE series SET category = ? WHERE id = ?', [targetCategory, entry.id]);
-        execute('UPDATE media_items SET category = ? WHERE series_id = ?', [targetCategory, entry.id]);
+        // Avoid UNIQUE(clean_title, category) failure if a series with the same clean_title already exists in targetCategory
+        const existingTarget = queryOne<SeriesItem>(
+          'SELECT * FROM series WHERE clean_title = ? AND category = ? AND id != ?',
+          [s.clean_title, targetCategory, entry.id]
+        );
+        if (existingTarget) {
+          execute('UPDATE media_items SET series_id = ?, category = ? WHERE series_id = ?', [
+            existingTarget.id,
+            targetCategory,
+            entry.id,
+          ]);
+          execute('DELETE FROM my_list WHERE item_type = ? AND item_id = ?', ['series', entry.id]);
+          execute('DELETE FROM series WHERE id = ?', [entry.id]);
+        } else {
+          execute('UPDATE series SET category = ? WHERE id = ?', [targetCategory, entry.id]);
+          execute('UPDATE media_items SET category = ? WHERE series_id = ?', [targetCategory, entry.id]);
+        }
       }
       updated += 1;
     } else {

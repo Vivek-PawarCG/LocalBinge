@@ -38,8 +38,151 @@ import {
   searchOnlineSubtitles,
 } from './metadata';
 import { getTelegramMediaDescriptor, iterTelegramBytes } from './telegram';
-import { resolveTeraBoxStream } from './terabox';
+import { resolveTeraBoxStream, TeraBoxResolvedItem } from './terabox';
+import {
+  computeChunkRange,
+  parseHttpRange,
+  parseTotalSizeFromContentRange,
+  TB_CHUNK_SIZE,
+  TeraBoxCdnUrlCache,
+  TeraBoxChunkCache,
+} from './teraboxCache';
 import { SubtitleTrack } from './types';
+
+const tbChunkCache = new TeraBoxChunkCache();
+const tbUrlCache = new TeraBoxCdnUrlCache();
+const tbPreloadControllers = new Map<string, AbortController>();
+const tbInflightChunks = new Map<string, Promise<Buffer | null>>();
+
+function abortTbPreloads(tbUri: string): void {
+  const prev = tbPreloadControllers.get(tbUri);
+  if (prev) {
+    prev.abort();
+    tbPreloadControllers.delete(tbUri);
+  }
+}
+
+async function writeWithBackpressure(res: http.ServerResponse, chunk: Buffer): Promise<void> {
+  if (res.destroyed || res.writableEnded) return;
+  if (!res.write(chunk)) {
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        res.removeListener('drain', done);
+        res.removeListener('close', done);
+        resolve();
+      };
+      res.once('drain', done);
+      res.once('close', done);
+    });
+  }
+}
+
+async function followTeraBoxRedirects(
+  startUrl: string,
+  resolved: TeraBoxResolvedItem,
+  rangeHeader?: string,
+  signal?: AbortSignal
+): Promise<{ finalUrl: string; response: Response } | null> {
+  let targetUrl = startUrl;
+  for (let hop = 0; hop < 6; hop += 1) {
+    const headers: Record<string, string> = {
+      'User-Agent': resolved.userAgent,
+      Referer: resolved.referer,
+    };
+    if (resolved.cookieHeader && hop === 0) headers.Cookie = resolved.cookieHeader;
+    if (rangeHeader) headers.Range = rangeHeader;
+    const r = await fetch(targetUrl, { headers, redirect: 'manual', signal });
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      if (!loc) break;
+      targetUrl = new URL(loc, targetUrl).toString();
+      continue;
+    }
+    return { finalUrl: targetUrl, response: r };
+  }
+  return null;
+}
+
+async function fetchTbChunk(
+  tbUri: string,
+  cdnUrl: string,
+  resolved: TeraBoxResolvedItem,
+  chunkIndex: number,
+  totalSize: number,
+  signal?: AbortSignal
+): Promise<Buffer | null> {
+  const cached = tbChunkCache.get(tbUri, chunkIndex);
+  if (cached) return cached;
+
+  const inflightKey = `${tbUri}::${chunkIndex}`;
+  const existing = tbInflightChunks.get(inflightKey);
+  if (existing) return existing;
+
+  const byteRange = computeChunkRange(chunkIndex, totalSize, TB_CHUNK_SIZE);
+  if (!byteRange) return null;
+
+  const work = (async (): Promise<Buffer | null> => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) return null;
+      try {
+        const headers: Record<string, string> = {
+          'User-Agent': resolved.userAgent,
+          Referer: resolved.referer,
+          Range: `bytes=${byteRange.start}-${byteRange.end}`,
+        };
+        const r = await fetch(cdnUrl, { headers, signal });
+        if (r.status === 403 || r.status === 410) {
+          tbUrlCache.delete(tbUri);
+          return null;
+        }
+        if (!r.ok && r.status !== 206) {
+          if (attempt === 0 && (r.status === 429 || r.status >= 500)) continue;
+          return null;
+        }
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 0) {
+          tbChunkCache.set(tbUri, chunkIndex, buf);
+        }
+        return buf;
+      } catch {
+        if (signal?.aborted) return null;
+      }
+    }
+    return null;
+  })().finally(() => {
+    tbInflightChunks.delete(inflightKey);
+  });
+
+  tbInflightChunks.set(inflightKey, work);
+  return work;
+}
+
+function scheduleTbPreloadAhead(
+  tbUri: string,
+  cdnUrl: string,
+  resolved: TeraBoxResolvedItem,
+  fromChunk: number,
+  totalSize: number,
+  aheadCount = 3
+): void {
+  abortTbPreloads(tbUri);
+  const controller = new AbortController();
+  tbPreloadControllers.set(tbUri, controller);
+  const { signal } = controller;
+
+  void (async () => {
+    for (let offset = 0; offset < aheadCount; offset += 1) {
+      if (signal.aborted) break;
+      const idx = fromChunk + offset;
+      if (!computeChunkRange(idx, totalSize, TB_CHUNK_SIZE)) break;
+      if (tbChunkCache.get(tbUri, idx)) continue;
+      await fetchTbChunk(tbUri, cdnUrl, resolved, idx, totalSize, signal);
+    }
+    if (tbPreloadControllers.get(tbUri) === controller) {
+      tbPreloadControllers.delete(tbUri);
+    }
+  })();
+}
 
 export function getLanIps(): string[] {
   const nets = os.networkInterfaces();
@@ -516,6 +659,7 @@ export function startMediaServer(options?: {
             '-probesize',
             '5000000',
             ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+            '-start_at_zero',
             '-i',
             media.file_path,
             ...(burnSubIndex !== null && !Number.isNaN(burnSubIndex)
@@ -549,7 +693,11 @@ export function startMediaServer(options?: {
               : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', targetHeight ? '24' : '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
             '-c:a',
             canCopyAudio ? 'copy' : 'aac',
-            ...(canCopyAudio ? [] : ['-ac', '2', '-b:a', '192k']),
+            ...(canCopyAudio ? [] : ['-af', 'aresample=async=1:first_pts=0', '-ac', '2', '-b:a', '192k']),
+            '-avoid_negative_ts',
+            'make_zero',
+            '-max_interleave_delta',
+            '0',
             '-movflags',
             'frag_keyframe+empty_moov+default_base_moof',
             '-f',
@@ -565,13 +713,13 @@ export function startMediaServer(options?: {
           const ff = spawn(getFfmpegPath(), ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
           ff.stdout.pipe(res);
 
-          req.on('close', () => {
-            ff.kill('SIGKILL');
+          res.on('close', () => {
+            if (!res.writableEnded) ff.kill('SIGKILL');
           });
           return;
         }
 
-        // 3.4. Stream TeraBox share file with Range + Redirect + M3U8 rewrite + Cookie/Referer headers
+        // 3.4. Stream TeraBox share file with final URL cache, AbortController, chunk cache & preloading
         if (pathname === '/terabox-stream' || pathname === '/terabox-proxy') {
           const tbUri = urlObj.searchParams.get('uri') || '';
           const resolved = await resolveTeraBoxStream(tbUri);
@@ -581,35 +729,89 @@ export function startMediaServer(options?: {
             return;
           }
 
-          let targetUrl =
+          if (req.method === 'HEAD' && pathname === '/terabox-stream') {
+            res.writeHead(200, {
+              'X-LocalBinge-HLS': resolved.isHls ? '1' : '0',
+              'Content-Type': resolved.isHls ? 'application/vnd.apple.mpegurl' : 'video/mp4',
+              'Accept-Ranges': 'bytes',
+            });
+            res.end();
+            return;
+          }
+
+          const reqAbort = new AbortController();
+          res.on('close', () => {
+            if (!res.writableEnded) reqAbort.abort();
+          });
+
+          // Direct reliable streaming with final post-redirect CDN URL cache, Cookie header, and backpressure
+          const rangeHeader =
+            req.headers.range && pathname === '/terabox-stream' && !resolved.isHls
+              ? String(req.headers.range)
+              : undefined;
+          const startUrl =
             pathname === '/terabox-proxy'
               ? urlObj.searchParams.get('url') || resolved.dlink
               : resolved.dlink;
-          let upstream: Response | null = null;
-          for (let hop = 0; hop < 6; hop += 1) {
-            const headers: Record<string, string> = {
-              'User-Agent': resolved.userAgent,
-              Referer: resolved.referer,
-            };
-            if (resolved.cookieHeader && hop === 0) headers.Cookie = resolved.cookieHeader;
-            if (req.headers.range && pathname === '/terabox-stream' && !resolved.isHls) {
-              headers.Range = String(req.headers.range);
-            }
 
-            const r = await fetch(targetUrl, { headers, redirect: 'manual' });
-            if (r.status >= 300 && r.status < 400) {
-              const loc = r.headers.get('location');
-              if (!loc) break;
-              targetUrl = new URL(loc, targetUrl).toString();
-              continue;
+          let targetUrl = startUrl;
+          let upstream: Response | null = null;
+
+          if (pathname === '/terabox-stream' && !resolved.isHls) {
+            const cached = tbUrlCache.get(tbUri);
+            if (cached) {
+              try {
+                const headers: Record<string, string> = {
+                  'User-Agent': resolved.userAgent,
+                  Referer: resolved.referer,
+                };
+                if (resolved.cookieHeader) headers.Cookie = resolved.cookieHeader;
+                if (rangeHeader) headers.Range = rangeHeader;
+                const r = await fetch(cached.url, { headers, signal: reqAbort.signal });
+                if (r.ok || r.status === 206) {
+                  targetUrl = cached.url;
+                  upstream = r;
+                } else {
+                  tbUrlCache.delete(tbUri);
+                  r.body?.cancel().catch(() => {});
+                }
+              } catch {
+                tbUrlCache.delete(tbUri);
+              }
             }
-            upstream = r;
-            break;
+          }
+
+          if (!upstream) {
+            const followed = await followTeraBoxRedirects(
+              startUrl,
+              resolved,
+              rangeHeader,
+              reqAbort.signal
+            );
+            targetUrl = followed?.finalUrl || startUrl;
+            upstream = followed?.response || null;
+            if (
+              pathname === '/terabox-stream' &&
+              !resolved.isHls &&
+              upstream &&
+              (upstream.ok || upstream.status === 206)
+            ) {
+              const ct = (upstream.headers.get('content-type') || 'video/mp4').toLowerCase();
+              if (!ct.includes('mpegurl') && !targetUrl.includes('.m3u8')) {
+                const totalSize =
+                  parseTotalSizeFromContentRange(upstream.headers.get('content-range')) ||
+                  resolved.sizeBytes ||
+                  0;
+                tbUrlCache.set(tbUri, targetUrl, ct, totalSize);
+              }
+            }
           }
 
           if (!upstream || !upstream.ok || !upstream.body) {
-            res.writeHead(upstream?.status || 502);
-            res.end('Failed to fetch TeraBox upstream');
+            if (!res.headersSent) {
+              res.writeHead(upstream?.status || 502);
+              res.end('Failed to fetch TeraBox upstream');
+            }
             return;
           }
 
@@ -647,7 +849,6 @@ export function startMediaServer(options?: {
               res.end(rewritten);
               return;
             }
-            // If upstream returned JSON error instead of M3U8, fail cleanly
             res.writeHead(502);
             res.end(playlistText.slice(0, 500));
             return;
@@ -664,19 +865,19 @@ export function startMediaServer(options?: {
           res.writeHead(upstream.status, outHeaders);
 
           const reader = upstream.body.getReader();
-          req.on('close', () => {
-            reader.cancel().catch(() => {});
+          res.on('close', () => {
+            if (!res.writableEnded) reader.cancel().catch(() => {});
           });
           try {
-            while (true) {
+            while (!reqAbort.signal.aborted && !res.destroyed) {
               const { done, value } = await reader.read();
               if (done) break;
-              if (value && !res.destroyed) {
-                res.write(Buffer.from(value));
+              if (value && value.length > 0) {
+                await writeWithBackpressure(res, Buffer.from(value));
               }
             }
           } finally {
-            if (!res.destroyed) res.end();
+            if (!res.destroyed && !res.writableEnded) res.end();
           }
           return;
         }
@@ -709,6 +910,7 @@ export function startMediaServer(options?: {
               '-probesize',
               '5000000',
               ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+              '-start_at_zero',
               '-i',
               rawUrl,
               ...(targetHeight ? ['-vf', `scale=-2:${targetHeight}`] : []),
@@ -719,10 +921,16 @@ export function startMediaServer(options?: {
                 : []),
               '-c:a',
               'aac',
+              '-af',
+              'aresample=async=1:first_pts=0',
               '-ac',
               '2',
               '-b:a',
               '192k',
+              '-avoid_negative_ts',
+              'make_zero',
+              '-max_interleave_delta',
+              '0',
               '-movflags',
               'frag_keyframe+empty_moov+default_base_moof',
               '-f',
@@ -732,7 +940,9 @@ export function startMediaServer(options?: {
             res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-cache' });
             const ff = spawn(getFfmpegPath(), ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
             ff.stdout.pipe(res);
-            req.on('close', () => ff.kill('SIGKILL'));
+            res.on('close', () => {
+              if (!res.writableEnded) ff.kill('SIGKILL');
+            });
             return;
           }
 
@@ -826,6 +1036,7 @@ export function startMediaServer(options?: {
               '-probesize',
               '5000000',
               ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+              '-start_at_zero',
               '-i',
               targetUrl,
               ...(targetHeight ? ['-vf', `scale=-2:${targetHeight}`] : []),
@@ -836,7 +1047,11 @@ export function startMediaServer(options?: {
                 : ['-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', targetHeight ? '24' : '23', '-pix_fmt', 'yuv420p', '-threads', '0']),
               '-c:a',
               canCopyAudio ? 'copy' : 'aac',
-              ...(canCopyAudio ? [] : ['-ac', '2', '-b:a', '192k']),
+              ...(canCopyAudio ? [] : ['-af', 'aresample=async=1:first_pts=0', '-ac', '2', '-b:a', '192k']),
+              '-avoid_negative_ts',
+              'make_zero',
+              '-max_interleave_delta',
+              '0',
               '-movflags',
               'frag_keyframe+empty_moov+default_base_moof',
               '-f',
@@ -852,8 +1067,8 @@ export function startMediaServer(options?: {
             const ff = spawn(getFfmpegPath(), ffmpegArgs, { stdio: ['ignore', 'pipe', 'ignore'] });
             ff.stdout.pipe(res);
 
-            req.on('close', () => {
-              ff.kill('SIGKILL');
+            res.on('close', () => {
+              if (!res.writableEnded) ff.kill('SIGKILL');
             });
             return;
           }

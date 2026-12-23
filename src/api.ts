@@ -239,12 +239,13 @@ export const api = {
 
   searchFixMatch: async (
     query: string,
-    kind: 'movie' | 'series' | 'anime'
+    kind: 'movie' | 'series' | 'anime',
+    provider: 'all' | 'cinemeta' | 'imdb' | 'anilist' | 'tvmaze' | 'itunes' = 'all'
   ): Promise<MetadataCandidate[]> => {
-    if (window.bingeflix) return window.bingeflix.searchFixMatch(query, kind);
+    if (window.bingeflix) return window.bingeflix.searchFixMatch(query, kind, provider);
     return apiFetch<MetadataCandidate[]>('/api/fix-match/search', {
       method: 'POST',
-      body: JSON.stringify({ query, kind }),
+      body: JSON.stringify({ query, kind, provider }),
     });
   },
 

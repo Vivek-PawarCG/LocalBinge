@@ -522,8 +522,12 @@ app.whenReady().then(async () => {
 
   ipcMain.handle(
     'search-fix-match',
-    (_event, query: string, kind: 'movie' | 'series' | 'anime') =>
-      searchMetadataCandidates(query, kind)
+    (
+      _event,
+      query: string,
+      kind: 'movie' | 'series' | 'anime',
+      provider?: 'all' | 'cinemeta' | 'imdb' | 'anilist' | 'tvmaze' | 'itunes'
+    ) => searchMetadataCandidates(query, kind, provider || 'all')
   );
 
   ipcMain.handle(

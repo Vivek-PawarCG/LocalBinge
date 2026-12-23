@@ -254,7 +254,8 @@ declare global {
       saveSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
       searchFixMatch: (
         query: string,
-        kind: 'movie' | 'series' | 'anime'
+        kind: 'movie' | 'series' | 'anime',
+        provider?: 'all' | 'cinemeta' | 'imdb' | 'anilist' | 'tvmaze' | 'itunes'
       ) => Promise<MetadataCandidate[]>;
       applyFixMatch: (
         targetType: 'media' | 'series',

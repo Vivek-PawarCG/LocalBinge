@@ -31,6 +31,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   const [searching, setSearching] = useState(false);
   const [searchedOnce, setSearchedOnce] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [provider, setProvider] = useState<'all' | 'cinemeta' | 'imdb' | 'anilist' | 'tvmaze' | 'itunes'>('all');
   const [customMode, setCustomMode] = useState(false);
 
   const [customTitle, setCustomTitle] = useState(initialTitle);
@@ -38,13 +39,12 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   const [customPoster, setCustomPoster] = useState(initialPoster || '');
   const [customLogo, setCustomLogo] = useState(initialLogo || '');
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runSearch = async (targetProvider = provider) => {
     if (!query.trim()) return;
     setSearching(true);
     setSearchError('');
     try {
-      const list = await api.searchFixMatch(query.trim(), kind);
+      const list = await api.searchFixMatch(query.trim(), kind, targetProvider);
       setResults(list);
       setSearchedOnce(true);
     } catch (err: unknown) {
@@ -53,6 +53,11 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSearch(provider);
   };
 
   const applyCandidate = async (c: MetadataCandidate) => {
@@ -114,7 +119,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
 
         {!customMode ? (
           <>
-            <form onSubmit={handleSearch} style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+            <form onSubmit={handleSearch} style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
               <input
                 className="form-input"
                 autoFocus
@@ -128,13 +133,41 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
               </button>
             </form>
 
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'cinemeta', label: 'Cinemeta' },
+                  { id: 'imdb', label: 'IMDb' },
+                  { id: 'anilist', label: 'AniList' },
+                  { id: 'tvmaze', label: 'TVMaze' },
+                  { id: 'itunes', label: 'iTunes' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`icon-btn ${provider === tab.id ? 'primary' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setProvider(tab.id);
+                    if (query.trim()) {
+                      void runSearch(tab.id);
+                    }
+                  }}
+                >
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </div>
+
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 380, overflowY: 'auto' }}>
               {searchError && (
                 <div style={{ color: '#f87171', fontSize: 13, padding: '8px 4px' }}>{searchError}</div>
               )}
               {!searching && searchedOnce && !searchError && results.length === 0 && (
                 <div style={{ color: '#9ca3af', fontSize: 13, padding: '12px 4px' }}>
-                  No matches found. Try a shorter title or use Custom Artwork URLs.
+                  No matches from <strong>{provider.toUpperCase()}</strong>. Try switching provider tabs above or use Custom Artwork URLs.
                 </div>
               )}
               {results.map((c) => (

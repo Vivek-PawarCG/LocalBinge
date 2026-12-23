@@ -62,8 +62,12 @@ export function cleanName(raw: string): string {
   return raw
     // Strip leading Telegram channel handles/tags like "@MC_4U - - ", "@MC 4U -", "@ChannelName | ", "Join @Channel - "
     .replace(/^\s*(?:join\s+)?@[^-–—:|]{1,45}[-–—:|]+\s*/gi, ' ')
-    // Strip any remaining @handle tokens anywhere
-    .replace(/@\S+/g, ' ')
+    // Strip known underscore-joined Telegram channel prefixes (e.g. "@Movie_Time_GURU_Peddi_2026_...")
+    .replace(/^\s*@?(?:Movie[_\s]?Time[_\s]?GURU|MC[_\s]?4U|HDHub4u|FilmyZilla|Vegamovies|MoviesMod|KatMovieHD)[_\s-]+/gi, ' ')
+    // Strip space-delimited @handle tokens (only when separated by whitespace so underscore-joined names aren't wiped)
+    .replace(/(?:^|\s)@[A-Za-z0-9_.]{1,32}(?=\s|$)/g, ' ')
+    // Strip hashtag tags like #HEVC, #HDCAM, #Hindi
+    .replace(/#[A-Za-z0-9_]+/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ') // Remove [SubsPlease], [1080p], etc.
     .replace(/\[[^\]]*$/g, ' ') // Remove unclosed trailing [DDP, [TVDL, [Hind...
     .replace(/\((?:19|20)\d{2}\)/g, ' ')

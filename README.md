@@ -52,11 +52,11 @@
   <tr>
     <td width="33%" valign="top">
       <b>Private, Per-Profile Libraries</b><br>
-      Separate <i>Who's watching?</i> profiles with optional 4-digit PINs and Kids Mode. Every profile has its own isolated folders, Telegram channels, watch history, Continue Watching, and My List.
+      Separate <i>Who's watching?</i> profiles with editable 4-digit PINs and Kids Mode. Every profile has its own isolated folders, Telegram channels, TeraBox cloud session, watch history, Continue Watching, and My List.
     </td>
     <td width="33%" valign="top">
       <b>Instant Streaming &amp; Offline Downloads</b><br>
-      Stream local MKV/MP4 files, Telegram channels via MTProto HTTP Range proxy, TeraBox shares, Google Drive links, and <code>.m3u8</code> HLS, or save episodes and movies offline with Pause &amp; Stop.
+      Stream local MKV/MP4 files, Telegram channels via MTProto HTTP Range proxy, your personal TeraBox My Cloud drive, Google Drive links, and <code>.m3u8</code> HLS, or save episodes and movies offline with Pause &amp; Stop.
     </td>
     <td width="33%" valign="top">
       <b>Rich Posters &amp; Smart Matching</b><br>
@@ -92,10 +92,10 @@
 
 ## What It Does
 
-- **Library &amp; Auto-Grouping.** Scans local folders (`Movies`, `Series`, `Anime`), reads codecs/audio/subtitles with `ffprobe`, groups `S01E01` / `S01 E01` / `Ep 01` episodes into series seasons, and watches folders for new downloads.
+- **Library &amp; Auto-Grouping.** Scans local folders (`Movies`, `Series`, `Anime`), reads codecs/audio/subtitles with `ffprobe`, groups `S01E01` / `S01 E01` / `Ep 01` episodes into series seasons, and supports **Select Multiple** bulk Move/Delete plus 1-click category switching (`Movies`, `Series`, `Anime`, `Stream URLs`).
 - **Telegram Channels.** Connect your own Telegram account, pick from your joined channels, scan in 100-item batches (keeping 720p/1080p cleanly without season-pack bloat), or search channels on-demand.
-- **TeraBox, Google Drive &amp; Stream URLs.** Paste TeraBox share/folder links (resolved natively via Electron with zero third-party APIs), Google Drive links, or direct MP4/HLS `.m3u8` URLs.
-- **Binge-Ready Player.** Live FFmpeg transmuxing/transcoding for MKV/HEVC/AC3, audio track switching, `.srt`/`.ass`/`.vtt`/PGS subtitles, online subtitle search + `±0.5s` sync, **Skip Intro / Credits**, **Picture-in-Picture**, and **Up Next** countdown.
+- **My Cloud (TeraBox) &amp; Stream URLs.** Sign in to your personal TeraBox account (in-app login or `ndus` cookie) to browse folders in a File Explorer Grid/List view with 20-item pagination, unlock full-length playback, lock access behind a persistent 4-digit **My Cloud PIN** (masking cloud cards across Home, My List, Continue Watching, and Stream URLs), or paste TeraBox, Google Drive, and `.m3u8` links.
+- **Binge-Ready Player + GPU AI Upscaling.** Live FFmpeg transmuxing/transcoding for MKV/HEVC/AC3, audio track switching, `.srt`/`.ass`/`.vtt`/PGS subtitles, online subtitle search + `±0.5s` sync, **Skip Intro / Credits**, **Picture-in-Picture**, **Up Next** countdown, and real-time WebGL2 **GPU AI Upscaling** (`Balanced CAS` &amp; `Anime4K Sharp`) for crisp playback on lower-resolution streams.
 - **Offline Downloads.** Download any Telegram video, TeraBox file, or stream URL to a configurable folder with a dedicated **Settings → Downloads** manager (live `%`, **Pause / Resume / Stop**).
 - **Phone, Tablet &amp; Smart TV.** Built-in LAN server (port `48921`) with QR code, responsive PWA web UI, and a companion **Android APK** (`mobile/`).
 
@@ -107,8 +107,8 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <img alt="Who's watching profile selector" src="docs/readme/profiles.png" width="100%"><br>
-      <sub><b>Profile Gate:</b> Separate libraries, watch history, and PINs per user</sub>
+      <img alt="Who's watching profile selector" src="docs/readme/profiles.jpg" width="100%"><br>
+      <sub><b>Profile Gate:</b> Separate libraries, watch history, and PINs</sub>
     </td>
     <td width="50%" align="center">
       <img alt="Add Profile modal with color swatches, PIN, and Kids filter" src="docs/readme/add-profile.png" width="100%"><br>
@@ -146,11 +146,18 @@ LocalBinge connects directly to Telegram using your own MTProto API credentials 
 
 ---
 
-## How to Stream TeraBox, Google Drive &amp; Stream URLs
+## How to Connect My Cloud (TeraBox) &amp; Stream URLs
 
-1. Click the **Link (`Stream URLs`)** icon in the top-right header.
+### Personal TeraBox Drive (My Cloud Tab)
+1. Open the **My Cloud** tab from the top navigation bar.
+2. Click **Connect TeraBox Account** to sign in inside LocalBinge's isolated profile browser, or click **Paste ndus Cookie** to paste your `ndus` cookie from browser DevTools.
+3. Browse your folders in **Grid** or **List** File Explorer view (with 20-item pagination), play full-length videos directly, add individual titles, or click **Import This Folder**.
+4. **Lock Your Cloud:** Click **Set Cloud PIN** inside **My Cloud** to protect your drive with a persistent 4-digit PIN. When locked, your TeraBox account is hidden from search and any cloud media in **Continue Watching**, **My List**, **Stream URLs**, and **Recently Watched** is blurred and masked. Each user profile also has its own isolated TeraBox session.
+
+### Share Links &amp; Stream URLs
+1. Open the **Profile Avatar (▾)** menu in the top-right and click **Add Stream / Drive / TeraBox**.
 2. Paste any supported link:
-   - **TeraBox**: `terabox.com/s/...`, `1024terabox.com/s/...`, `1024tera.com/s/...`, `teraboxapp.com/s/...` *(resolved natively by Electron's built-in resolver; supports single videos and multi-file folders, with automatic Range streaming &amp; offline downloads)*.
+   - **TeraBox**: `terabox.com/s/...`, `1024terabox.com/s/...`, `1024tera.com/s/...`, `teraboxapp.com/s/...` *(resolved natively by Electron; supports single videos and multi-file folders, with automatic Range streaming &amp; offline downloads)*.
    - **Google Drive**: Public share links (`drive.google.com/file/d/...`).
    - **Direct Video / HLS**: Any `.mp4`, `.mkv`, or `.m3u8` URL.
 3. Choose the category (`Movies`, `Series`, `Anime`) and click **Add Stream**.
@@ -231,11 +238,11 @@ npx expo run:android
 | `electron/db.ts` | Local SQLite (`sql.js`) database, per-profile tables &amp; migrations |
 | `electron/scanner.ts` | Folder scanner, `cleanName()`, `parseMediaPath()`, FFprobe/FFmpeg thumbnails |
 | `electron/telegram.ts` | GramJS MTProto client, 100-batch scanning, photo/thumbnail fallback, byte streaming |
-| `electron/terabox.ts` | Built-in Electron TeraBox share/folder resolver &amp; token cache |
+| `electron/terabox.ts` | Built-in Electron TeraBox share/folder resolver, per-profile sessions, and My Cloud browsing |
 | `electron/server.ts` | Local HTTP Range server, FFmpeg live transmuxer, `/tg-stream`, `/terabox-stream`, LAN UI |
 | `electron/metadata.ts` | IMDb Suggestion, Cinemeta, AniList, TVMaze, TMDB, and OpenSubtitles integration |
 | `electron/downloader.ts` | Offline download manager with Pause, Resume, Stop &amp; live `%` progress |
-| `src/` | React + TypeScript renderer (`HeroBanner`, `MovieModal`, `SeriesModal`, `VideoPlayer`, `SettingsModal`, `FixMatchModal`) |
+| `src/` | React + TypeScript renderer (`HeroBanner`, `MyCloudView`, `MovieModal`, `SeriesModal`, `VideoPlayer`, `gpuUpscaler`, `SettingsModal`, `FixMatchModal`) |
 | `mobile/` | Standalone Expo React Native Android app (`App.tsx`, SQLite, GramJS, `LocalStreamProxy`) |
 
 </details>

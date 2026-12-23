@@ -44,8 +44,11 @@ contextBridge.exposeInMainWorld('bingeflix', {
   bulkDeleteItems: (items: Array<{ type: 'media' | 'series'; id: number }>) =>
     ipcRenderer.invoke('bulk-delete-items', items),
   saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke('save-settings', partial),
-  searchFixMatch: (query: string, kind: 'movie' | 'series' | 'anime') =>
-    ipcRenderer.invoke('search-fix-match', query, kind),
+  searchFixMatch: (
+    query: string,
+    kind: 'movie' | 'series' | 'anime',
+    provider?: 'all' | 'cinemeta' | 'imdb' | 'anilist' | 'tvmaze' | 'itunes'
+  ) => ipcRenderer.invoke('search-fix-match', query, kind, provider || 'all'),
   applyFixMatch: (targetType: 'media' | 'series', targetId: number, meta: Record<string, unknown>) =>
     ipcRenderer.invoke('apply-fix-match', targetType, targetId, meta),
   searchOnlineSubtitles: (query: string, season?: number | null, episode?: number | null) =>

@@ -66,6 +66,10 @@ export const App: React.FC = () => {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [sortBy, setSortBy] = useState<
+    'added_desc' | 'added_asc' | 'year_desc' | 'year_asc' | 'title_asc' | 'title_desc'
+  >('added_desc');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [selectMode, setSelectMode] = useState<boolean>(false);
   const [selectedItems, setSelectedItems] = useState<Array<{ type: 'media' | 'series'; id: number }>>([]);
   const [bulkCategoryTarget, setBulkCategoryTarget] = useState<MediaCategory>('anime');
@@ -408,6 +412,66 @@ export const App: React.FC = () => {
     [library.series]
   );
 
+  const availableYears = useMemo(() => {
+    const years = new Set<number>();
+    let hasUnknown = false;
+    const collect = (arr: Array<{ year: number | null }>) => {
+      for (const item of arr) {
+        if (item.year && item.year > 1900) years.add(item.year);
+        else hasUnknown = true;
+      }
+    };
+    if (activeTab === 'series') collect(tvSeries);
+    else if (activeTab === 'anime') {
+      collect(animeSeries);
+      collect(animeMovies);
+    } else if (activeTab === 'movies') {
+      collect(filteredMovies);
+    }
+    return {
+      list: Array.from(years).sort((a, b) => b - a),
+      hasUnknown,
+    };
+  }, [activeTab, tvSeries, animeSeries, animeMovies, filteredMovies]);
+
+  const filterAndSort = useCallback(
+    <T extends { title: string; year: number | null; added_at?: string; updated_at?: string }>(
+      items: T[]
+    ): T[] => {
+      const filtered =
+        yearFilter === 'all'
+          ? items
+          : yearFilter === 'unknown'
+          ? items.filter((i) => !i.year)
+          : items.filter((i) => String(i.year) === yearFilter);
+
+      const getDateMs = (i: T) => {
+        const raw = i.added_at || i.updated_at || '';
+        const ms = raw ? Date.parse(raw) : 0;
+        return Number.isFinite(ms) ? ms : 0;
+      };
+
+      return [...filtered].sort((a, b) => {
+        if (sortBy === 'added_desc') return getDateMs(b) - getDateMs(a);
+        if (sortBy === 'added_asc') return getDateMs(a) - getDateMs(b);
+        if (sortBy === 'year_desc') return (b.year ?? -1) - (a.year ?? -1) || a.title.localeCompare(b.title);
+        if (sortBy === 'year_asc') {
+          const ya = a.year ?? 99999;
+          const yb = b.year ?? 99999;
+          return ya - yb || a.title.localeCompare(b.title);
+        }
+        if (sortBy === 'title_desc') return b.title.localeCompare(a.title);
+        return a.title.localeCompare(b.title);
+      });
+    },
+    [sortBy, yearFilter]
+  );
+
+  const sortedTvSeries = useMemo(() => filterAndSort(tvSeries), [filterAndSort, tvSeries]);
+  const sortedAnimeSeries = useMemo(() => filterAndSort(animeSeries), [filterAndSort, animeSeries]);
+  const sortedAnimeMovies = useMemo(() => filterAndSort(animeMovies), [filterAndSort, animeMovies]);
+  const sortedMovies = useMemo(() => filterAndSort(filteredMovies), [filterAndSort, filteredMovies]);
+
   const filteredStreams = useMemo(
     () =>
       library.streams.filter(
@@ -699,6 +763,7 @@ export const App: React.FC = () => {
     setSelectedGenre(null);
     setSelectMode(false);
     setSelectedItems([]);
+    setYearFilter('all');
     setActiveTab(tab);
   };
 
@@ -1290,17 +1355,17 @@ export const App: React.FC = () => {
                     onClick={() => {
                       const allOnTab: Array<{ type: 'media' | 'series'; id: number }> = [];
                       if (activeTab === 'series') {
-                        tvSeries.slice(0, gridVisibleCount).forEach((s) => allOnTab.push({ type: 'series', id: s.id }));
+                        sortedTvSeries.slice(0, gridVisibleCount).forEach((s) => allOnTab.push({ type: 'series', id: s.id }));
                       } else if (activeTab === 'anime') {
-                        animeSeries.slice(0, gridVisibleCount).forEach((s) => allOnTab.push({ type: 'series', id: s.id }));
-                        animeMovies
-                          .slice(0, Math.max(0, gridVisibleCount - animeSeries.length))
+                        sortedAnimeSeries.slice(0, gridVisibleCount).forEach((s) => allOnTab.push({ type: 'series', id: s.id }));
+                        sortedAnimeMovies
+                          .slice(0, Math.max(0, gridVisibleCount - sortedAnimeSeries.length))
                           .forEach((m) => {
                             const vids = m.versions?.length ? m.versions.map((v) => v.id) : [m.id];
                             vids.forEach((vid) => allOnTab.push({ type: 'media', id: vid }));
                           });
                       } else if (activeTab === 'movies') {
-                        filteredMovies.slice(0, gridVisibleCount).forEach((m) => {
+                        sortedMovies.slice(0, gridVisibleCount).forEach((m) => {
                           const vids = m.versions?.length ? m.versions.map((v) => v.id) : [m.id];
                           vids.forEach((vid) => allOnTab.push({ type: 'media', id: vid }));
                         });
@@ -1327,6 +1392,69 @@ export const App: React.FC = () => {
                 </>
               )}
             </div>
+
+            {!selectMode && (activeTab === 'movies' || activeTab === 'series' || activeTab === 'anime') && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <select
+                  className="form-select"
+                  style={{ width: 'auto', padding: '6px 10px', fontSize: 13 }}
+                  value={yearFilter}
+                  onChange={(e) => {
+                    setYearFilter(e.target.value);
+                    setGridVisibleCount(36);
+                  }}
+                  title="Filter by Release Year"
+                >
+                  <option value="all">All Years</option>
+                  {availableYears.list.map((y) => (
+                    <option key={y} value={String(y)}>
+                      {y}
+                    </option>
+                  ))}
+                  {availableYears.hasUnknown && <option value="unknown">Unknown Year</option>}
+                </select>
+
+                <select
+                  className="form-select"
+                  style={{ width: 'auto', padding: '6px 10px', fontSize: 13 }}
+                  value={sortBy}
+                  onChange={(e) => {
+                    setSortBy(
+                      e.target.value as
+                        | 'added_desc'
+                        | 'added_asc'
+                        | 'year_desc'
+                        | 'year_asc'
+                        | 'title_asc'
+                        | 'title_desc'
+                    );
+                    setGridVisibleCount(36);
+                  }}
+                  title="Sort Library"
+                >
+                  <option value="added_desc">Fetched: Newest First</option>
+                  <option value="added_asc">Fetched: Oldest First</option>
+                  <option value="year_desc">Release Year: Newest</option>
+                  <option value="year_asc">Release Year: Oldest</option>
+                  <option value="title_asc">Title: A → Z</option>
+                  <option value="title_desc">Title: Z → A</option>
+                </select>
+
+                {(yearFilter !== 'all' || sortBy !== 'added_desc') && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ padding: '6px 10px', fontSize: 12 }}
+                    onClick={() => {
+                      setYearFilter('all');
+                      setSortBy('added_desc');
+                    }}
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            )}
 
             {selectMode && selectedItems.length > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1366,7 +1494,7 @@ export const App: React.FC = () => {
 
           <div className="media-grid" style={{ paddingTop: 20 }}>
             {activeTab === 'series' &&
-              tvSeries.slice(0, gridVisibleCount).map((s) => (
+              sortedTvSeries.slice(0, gridVisibleCount).map((s) => (
                 <MediaCard
                   key={s.id}
                   series={s}
@@ -1396,7 +1524,7 @@ export const App: React.FC = () => {
               ))}
             {activeTab === 'anime' && (
               <>
-                {animeSeries.slice(0, gridVisibleCount).map((s) => (
+                {sortedAnimeSeries.slice(0, gridVisibleCount).map((s) => (
                   <MediaCard
                     key={s.id}
                     series={s}
@@ -1424,8 +1552,8 @@ export const App: React.FC = () => {
                     onDelete={() => handleDeleteSeries(s.id, s.title)}
                   />
                 ))}
-                {animeMovies
-                  .slice(0, Math.max(0, gridVisibleCount - animeSeries.length))
+                {sortedAnimeMovies
+                  .slice(0, Math.max(0, gridVisibleCount - sortedAnimeSeries.length))
                   .map((m) => (
                     <MediaCard
                       key={`anime-m-${m.id}`}
@@ -1458,7 +1586,7 @@ export const App: React.FC = () => {
               </>
             )}
             {activeTab === 'movies' &&
-              filteredMovies.slice(0, gridVisibleCount).map((m) => (
+              sortedMovies.slice(0, gridVisibleCount).map((m) => (
                 <MediaCard
                   key={m.id}
                   media={m}
@@ -1597,6 +1725,9 @@ export const App: React.FC = () => {
             missingMovies={missingMovies}
             missingSeries={missingSeries}
             onClose={() => setShowMissingPosters(false)}
+            onLibraryChanged={() =>
+              activeProfile ? loadLibrary(activeProfile.id) : Promise.resolve()
+            }
             onFixMovie={(m) => {
               setFixMatchTarget({
                 targetType: 'media',
