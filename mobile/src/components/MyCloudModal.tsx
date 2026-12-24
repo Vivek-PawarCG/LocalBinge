@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
+import { getSetting, setSetting } from '../storage';
 import { MobileMediaItem } from '../types';
 import {
   buildOwnTeraBoxUri,
@@ -165,6 +166,17 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
         setLoadingStatus(false);
         return;
       }
+      const savedWv = (await getSetting(`terabox_wv_p${profileId}`)) === '1';
+      if (savedWv) {
+        setWebViewConnected(true);
+        setStatus((prev) => (prev.connected ? prev : { connected: true }));
+        setLoadingStatus(false);
+        // WebView checkSession/list will populate entries automatically once loaded
+        if (loginWebViewRef.current) {
+          triggerWebViewList('/');
+        }
+        return;
+      }
       const st = await getTeraBoxStatus(profileId);
       setStatus(st);
       if (st.connected) {
@@ -209,6 +221,8 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
         style: 'destructive',
         onPress: async () => {
           await clearNdus(profileId);
+          await setSetting(`terabox_wv_p${profileId}`, '');
+          setWebViewConnected(false);
           setStatus({ connected: false });
           setEntries([]);
           setCurrentDir('/');
@@ -300,13 +314,38 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
             .then(function(r) { return r.json(); })
             .then(function(j) {
               var dlink = j && j.errno === 0 && j.info && j.info[0] ? j.info[0].dlink : null;
-              window.ReactNativeWebView.postMessage(JSON.stringify({
-                type: 'play_result',
-                dlink: dlink,
-                origin: window.location.origin,
-                ua: navigator.userAgent,
-                errno: j ? j.errno : -1
-              }));
+              if (!dlink) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({
+                  type: 'play_result',
+                  dlink: null,
+                  origin: window.location.origin,
+                  ua: navigator.userAgent,
+                  cookie: document.cookie || '',
+                  errno: j ? j.errno : -1
+                }));
+                return;
+              }
+              fetch(dlink, { method: 'HEAD', credentials: 'include', redirect: 'follow' })
+                .then(function(hr) {
+                  window.ReactNativeWebView.postMessage(JSON.stringify({
+                    type: 'play_result',
+                    dlink: hr && hr.url ? hr.url : dlink,
+                    origin: window.location.origin,
+                    ua: navigator.userAgent,
+                    cookie: document.cookie || '',
+                    errno: 0
+                  }));
+                })
+                .catch(function() {
+                  window.ReactNativeWebView.postMessage(JSON.stringify({
+                    type: 'play_result',
+                    dlink: dlink,
+                    origin: window.location.origin,
+                    ua: navigator.userAgent,
+                    cookie: document.cookie || '',
+                    errno: 0
+                  }));
+                });
             })
             .catch(function(err) {
               window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'list_error', error: String(err) }));
@@ -800,6 +839,7 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                   const data = JSON.parse(ev.nativeEvent.data);
                   if (data.type === 'logged_in') {
                     setWebViewConnected(true);
+                    void setSetting(`terabox_wv_p${profileId}`, '1');
                     setStatus({
                       connected: true,
                       quotaUsed: data.quota?.used,
@@ -844,6 +884,14 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                         media_type: 'stream',
                         category: 'stream',
                         stream_url: data.dlink,
+                        stream_headers: {
+                          'User-Agent':
+                            data.ua ||
+                            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                          Referer: `${data.origin || 'https://www.1024terabox.com'}/main`,
+                          ...(data.cookie ? { Cookie: data.cookie } : {}),
+                        },
+                        is_hls: String(data.dlink).toLowerCase().includes('.m3u8'),
                         poster_url: entry.thumbnailUrl,
                         backdrop_url: entry.thumbnailUrl,
                         duration: 0,

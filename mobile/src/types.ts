@@ -8,6 +8,8 @@ export interface MobileMediaItem {
   media_type: 'movie' | 'episode' | 'stream';
   category: 'movie' | 'series' | 'anime' | 'stream';
   stream_url: string;
+  stream_headers?: Record<string, string>;
+  is_hls?: boolean;
   offline_uri?: string | null;
   poster_url?: string | null;
   backdrop_url?: string | null;

@@ -108,14 +108,27 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
   const isTbShare =
     media.stream_url.startsWith('terabox://') || isTeraBoxShareUrl(media.stream_url);
   const needsTbResolve = !media.offline_uri && (isTbOwn || isTbShare);
+
+  const buildDirectSource = (): VideoSource => {
+    if (media.offline_uri) return media.offline_uri;
+    if (media.stream_headers || media.is_hls) {
+      return {
+        uri: media.stream_url,
+        headers: media.stream_headers,
+        contentType: media.is_hls ? 'hls' : 'auto',
+      };
+    }
+    return media.stream_url;
+  };
+
   const [resolvedSource, setResolvedSource] = useState<VideoSource | null>(
-    needsTbResolve ? null : media.offline_uri || media.stream_url
+    needsTbResolve ? null : buildDirectSource()
   );
   const [resolveErr, setResolveErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (!needsTbResolve) {
-      setResolvedSource(media.offline_uri || media.stream_url);
+      setResolvedSource(buildDirectSource());
       setResolveErr(null);
       return;
     }
