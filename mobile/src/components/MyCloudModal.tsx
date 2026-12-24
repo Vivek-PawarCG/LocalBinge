@@ -116,6 +116,22 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
     `);
   }, []);
 
+  const triggerWebViewSearch = useCallback((query: string) => {
+    loginWebViewRef.current?.injectJavaScript(`
+      (function() {
+        fetch('/api/search?key=${encodeURIComponent(query)}&recursion=1&order=name&desc=0&num=60&page=1&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
+          .then(function(r) { return r.json(); })
+          .then(function(j) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'search_result', data: j }));
+          })
+          .catch(function(err) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'list_error', error: String(err) }));
+          });
+      })();
+      true;
+    `);
+  }, []);
+
   const loadFolder = useCallback(
     async (dir: string) => {
       setLoadingDir(true);
@@ -211,6 +227,10 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
     setError('');
     setIsSearching(true);
     setPage(1);
+    if (webViewConnected && loginWebViewRef.current) {
+      triggerWebViewSearch(q);
+      return;
+    }
     try {
       const list = await searchTeraBoxFiles(profileId, q);
       setEntries(list);
@@ -267,7 +287,35 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
     }
   };
 
+  const pendingPlayEntryRef = useRef<MobileTbEntry | null>(null);
+
   const handlePlay = (entry: MobileTbEntry) => {
+    if (webViewConnected && loginWebViewRef.current) {
+      pendingPlayEntryRef.current = entry;
+      setLoadingDir(true);
+      loginWebViewRef.current.injectJavaScript(`
+        (function() {
+          var target = encodeURIComponent(JSON.stringify([${JSON.stringify(entry.path)}]));
+          fetch('/api/filemetas?blocks=0&dlink=1&target=' + target + '&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
+            .then(function(r) { return r.json(); })
+            .then(function(j) {
+              var dlink = j && j.errno === 0 && j.info && j.info[0] ? j.info[0].dlink : null;
+              window.ReactNativeWebView.postMessage(JSON.stringify({
+                type: 'play_result',
+                dlink: dlink,
+                origin: window.location.origin,
+                ua: navigator.userAgent,
+                errno: j ? j.errno : -1
+              }));
+            })
+            .catch(function(err) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'list_error', error: String(err) }));
+            });
+        })();
+        true;
+      `);
+      return;
+    }
     const uri = buildOwnTeraBoxUri(entry.fsId, entry.path);
     const synthetic: MobileMediaItem = {
       id: -Math.abs(entry.fsId.split('').reduce((a, c) => a + c.charCodeAt(0), 1000)),
@@ -650,49 +698,55 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
           </>
         )}
 
-        <Modal
-          visible={showLoginWebView}
-          animationType="slide"
-          onRequestClose={() => setShowLoginWebView(false)}
+        {/* Persistent WebView Bridge: full-screen overlay when signing in, hidden 1x1 alive when browsing */}
+        <View
+          style={
+            showLoginWebView
+              ? StyleSheet.absoluteFill
+              : { position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden', top: -100, left: -100 }
+          }
+          pointerEvents={showLoginWebView ? 'auto' : 'none'}
         >
           <View style={styles.container}>
-            <View style={styles.header}>
-              <TouchableOpacity
-                onPress={() => setShowLoginWebView(false)}
-                style={styles.iconBtn}
-              >
-                <Ionicons name="close" size={22} color="#fff" />
-              </TouchableOpacity>
-              <Text style={[styles.headerTitle, { flex: 1 }]}>Sign in to TeraBox</Text>
-              <TouchableOpacity
-                style={styles.smallPrimaryBtn}
-                onPress={() => {
-                  loginWebViewRef.current?.injectJavaScript(`
-                    (function() {
-                      fetch('/api/quota?checkexpire=1&checkfree=1', { credentials: 'include' })
-                        .then(function(r) { return r.json(); })
-                        .then(function(q) {
-                          if (q && q.errno === 0) {
-                            fetch('/api/list?dir=%2F&order=name&desc=0&num=100&page=1&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
-                              .then(function(r2) { return r2.json(); })
-                              .then(function(l) {
-                                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'logged_in', quota: q, list: l }));
-                              });
-                          } else {
-                            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'not_logged_in', errno: q ? q.errno : -1 }));
-                          }
-                        })
-                        .catch(function(e) {
-                          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'not_logged_in', error: String(e) }));
-                        });
-                    })();
-                    true;
-                  `);
-                }}
-              >
-                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Done — Open</Text>
-              </TouchableOpacity>
-            </View>
+            {showLoginWebView && (
+              <View style={styles.header}>
+                <TouchableOpacity
+                  onPress={() => setShowLoginWebView(false)}
+                  style={styles.iconBtn}
+                >
+                  <Ionicons name="close" size={22} color="#fff" />
+                </TouchableOpacity>
+                <Text style={[styles.headerTitle, { flex: 1 }]}>Sign in to TeraBox</Text>
+                <TouchableOpacity
+                  style={styles.smallPrimaryBtn}
+                  onPress={() => {
+                    loginWebViewRef.current?.injectJavaScript(`
+                      (function() {
+                        fetch('/api/quota?checkexpire=1&checkfree=1', { credentials: 'include' })
+                          .then(function(r) { return r.json(); })
+                          .then(function(q) {
+                            if (q && q.errno === 0) {
+                              fetch('/api/list?dir=%2F&order=name&desc=0&num=100&page=1&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
+                                .then(function(r2) { return r2.json(); })
+                                .then(function(l) {
+                                  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'logged_in', quota: q, list: l }));
+                                });
+                            } else {
+                              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'not_logged_in', errno: q ? q.errno : -1 }));
+                            }
+                          })
+                          .catch(function(e) {
+                            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'not_logged_in', error: String(e) }));
+                          });
+                      })();
+                      true;
+                    `);
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Done — Open</Text>
+                </TouchableOpacity>
+              </View>
+            )}
             <WebView
               ref={loginWebViewRef}
               source={{ uri: 'https://www.1024terabox.com/main' }}
@@ -770,6 +824,35 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                       );
                     }
                     setLoadingDir(false);
+                  } else if (data.type === 'search_result') {
+                    if (data.data?.errno === 0 && Array.isArray(data.data?.list)) {
+                      setEntries(mapRawEntries(data.data.list.filter((i: Record<string, unknown>) => i.isdir !== 1)));
+                      setError('');
+                    } else {
+                      setEntries([]);
+                    }
+                    setLoadingDir(false);
+                  } else if (data.type === 'play_result') {
+                    setLoadingDir(false);
+                    const entry = pendingPlayEntryRef.current;
+                    pendingPlayEntryRef.current = null;
+                    if (entry && data.dlink) {
+                      onPlayMedia({
+                        id: -Math.abs(entry.fsId.split('').reduce((a, c) => a + c.charCodeAt(0), 1000)),
+                        profile_id: profileId,
+                        title: cleanTbTitle(entry.name),
+                        media_type: 'stream',
+                        category: 'stream',
+                        stream_url: data.dlink,
+                        poster_url: entry.thumbnailUrl,
+                        backdrop_url: entry.thumbnailUrl,
+                        duration: 0,
+                        position: 0,
+                        in_my_list: 0,
+                      });
+                    } else {
+                      setError(`Could not get TeraBox stream link (errno ${data.errno ?? '?'}).`);
+                    }
                   } else if (data.type === 'list_error') {
                     setError(data.error || 'Failed to read TeraBox folder.');
                     setLoadingDir(false);
@@ -787,7 +870,7 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
               }}
             />
           </View>
-        </Modal>
+        </View>
       </View>
     </Modal>
   );
