@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Ionicons } from '@expo/vector-icons';
 import { getSetting, setSetting } from '../storage';
 import { MobileMediaItem } from '../types';
@@ -19,6 +20,7 @@ import {
   buildOwnTeraBoxUri,
   cleanTbTitle,
   clearNdus,
+  extractTeraBoxShortUrl,
   formatBytes,
   getSavedCloudPin,
   getTeraBoxStatus,
@@ -76,6 +78,7 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [page, setPage] = useState(1);
 
   const mapRawEntries = (list: Array<Record<string, unknown>>): MobileTbEntry[] => {
@@ -255,6 +258,47 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
     }
   };
 
+  const pendingQuickSaveRef = useRef(false);
+
+  const writeM3u8AndPlay = useCallback(
+    async (
+      m3u8Text: string,
+      origin: string,
+      ua: string,
+      meta: { id: number; title: string; poster: string | null }
+    ) => {
+      const lines = m3u8Text.split('\n').map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) return line;
+        if (/^https?:\/\//i.test(trimmed)) return trimmed;
+        return `${origin}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+      });
+      const outPath = `${FileSystem.cacheDirectory}tb_stream_${Date.now()}.m3u8`;
+      await FileSystem.writeAsStringAsync(outPath, lines.join('\n'));
+      onPlayMedia({
+        id: meta.id,
+        profile_id: profileId,
+        title: meta.title,
+        media_type: 'stream',
+        category: 'stream',
+        stream_url: outPath,
+        is_hls: true,
+        stream_headers: {
+          'User-Agent':
+            ua ||
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Referer: `${origin}/main`,
+        },
+        poster_url: meta.poster,
+        backdrop_url: meta.poster,
+        duration: 0,
+        position: 0,
+        in_my_list: 0,
+      });
+    },
+    [onPlayMedia, profileId]
+  );
+
   const handleQuickStream = async (saveToLib = false) => {
     const raw = quickLink.trim();
     if (!raw) return;
@@ -262,6 +306,66 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
       setQuickError('Paste a valid TeraBox / 1024TeraBox / TeraShare link.');
       return;
     }
+    const shorturl = extractTeraBoxShortUrl(raw);
+    if (webViewConnected && loginWebViewRef.current && shorturl) {
+      pendingQuickSaveRef.current = saveToLib;
+      setResolvingLink(true);
+      setQuickError('');
+      loginWebViewRef.current.injectJavaScript(`
+        (function() {
+          fetch('/api/shorturlinfo?app_id=250528&web=1&channel=dubox&clienttype=0&shorturl=${encodeURIComponent(
+            shorturl
+          )}&root=1', { credentials: 'include' })
+            .then(function(r) { return r.json(); })
+            .then(function(info) {
+              if (!info || info.errno !== 0 || !info.list || !info.list.length) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'quick_error', error: 'Could not read share link (errno ' + (info ? info.errno : '?') + ').' }));
+                return;
+              }
+              var vid = info.list.find(function(x) { return x.isdir !== 1 && /\\.(mp4|mkv|avi|mov|webm|m4v|ts|flv)$/i.test(x.server_filename || ''); }) || info.list.find(function(x) { return x.isdir !== 1; });
+              if (!vid) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'quick_error', error: 'No video file found in this TeraBox link.' }));
+                return;
+              }
+              var streamApi = '/share/streaming?app_id=250528&web=1&channel=dubox&clienttype=0&uk=' + encodeURIComponent(String(info.uk || '')) + '&shareid=' + encodeURIComponent(String(info.shareid || '')) + '&type=M3U8_AUTO_480&fid=' + encodeURIComponent(String(vid.fs_id || ''));
+              fetch(streamApi, { credentials: 'include' })
+                .then(function(sr) { return sr.text(); })
+                .then(function(txt) {
+                  window.ReactNativeWebView.postMessage(JSON.stringify({
+                    type: 'quick_result',
+                    rawUrl: ${JSON.stringify(raw)},
+                    fileName: vid.server_filename || 'video.mp4',
+                    size: vid.size || 0,
+                    thumb: (vid.thumbs && (vid.thumbs.url3 || vid.thumbs.url1)) || null,
+                    m3u8: txt && txt.trim().indexOf('#EXTM3U') === 0 ? txt : null,
+                    dlink: vid.dlink || null,
+                    origin: window.location.origin,
+                    ua: navigator.userAgent
+                  }));
+                })
+                .catch(function() {
+                  window.ReactNativeWebView.postMessage(JSON.stringify({
+                    type: 'quick_result',
+                    rawUrl: ${JSON.stringify(raw)},
+                    fileName: vid.server_filename || 'video.mp4',
+                    size: vid.size || 0,
+                    thumb: (vid.thumbs && (vid.thumbs.url3 || vid.thumbs.url1)) || null,
+                    m3u8: null,
+                    dlink: vid.dlink || null,
+                    origin: window.location.origin,
+                    ua: navigator.userAgent
+                  }));
+                });
+            })
+            .catch(function(err) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'quick_error', error: String(err) }));
+            });
+        })();
+        true;
+      `);
+      return;
+    }
+
     setResolvingLink(true);
     setQuickError('');
     try {
@@ -309,42 +413,38 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
       setLoadingDir(true);
       loginWebViewRef.current.injectJavaScript(`
         (function() {
-          var target = encodeURIComponent(JSON.stringify([${JSON.stringify(entry.path)}]));
-          fetch('/api/filemetas?blocks=0&dlink=1&target=' + target + '&web=1&clienttype=0&app_id=250528', { credentials: 'include' })
-            .then(function(r) { return r.json(); })
-            .then(function(j) {
-              var dlink = j && j.errno === 0 && j.info && j.info[0] ? j.info[0].dlink : null;
-              if (!dlink) {
+          var p = encodeURIComponent(${JSON.stringify(entry.path)});
+          var url720 = '/api/streaming?path=' + p + '&type=M3U8_AUTO_720&app_id=250528&web=1&clienttype=0';
+          var url480 = '/api/streaming?path=' + p + '&type=M3U8_AUTO_480&app_id=250528&web=1&clienttype=0';
+          fetch(url720, { credentials: 'include' })
+            .then(function(r) { return r.text(); })
+            .then(function(txt) {
+              if (txt && txt.trim().indexOf('#EXTM3U') === 0) {
                 window.ReactNativeWebView.postMessage(JSON.stringify({
-                  type: 'play_result',
-                  dlink: null,
+                  type: 'play_hls_result',
+                  m3u8: txt,
                   origin: window.location.origin,
-                  ua: navigator.userAgent,
-                  cookie: document.cookie || '',
-                  errno: j ? j.errno : -1
+                  ua: navigator.userAgent
                 }));
                 return;
               }
-              fetch(dlink, { method: 'HEAD', credentials: 'include', redirect: 'follow' })
-                .then(function(hr) {
-                  window.ReactNativeWebView.postMessage(JSON.stringify({
-                    type: 'play_result',
-                    dlink: hr && hr.url ? hr.url : dlink,
-                    origin: window.location.origin,
-                    ua: navigator.userAgent,
-                    cookie: document.cookie || '',
-                    errno: 0
-                  }));
-                })
-                .catch(function() {
-                  window.ReactNativeWebView.postMessage(JSON.stringify({
-                    type: 'play_result',
-                    dlink: dlink,
-                    origin: window.location.origin,
-                    ua: navigator.userAgent,
-                    cookie: document.cookie || '',
-                    errno: 0
-                  }));
+              return fetch(url480, { credentials: 'include' })
+                .then(function(r2) { return r2.text(); })
+                .then(function(txt2) {
+                  if (txt2 && txt2.trim().indexOf('#EXTM3U') === 0) {
+                    window.ReactNativeWebView.postMessage(JSON.stringify({
+                      type: 'play_hls_result',
+                      m3u8: txt2,
+                      origin: window.location.origin,
+                      ua: navigator.userAgent
+                    }));
+                  } else {
+                    window.ReactNativeWebView.postMessage(JSON.stringify({
+                      type: 'play_result',
+                      dlink: null,
+                      errno: -1
+                    }));
+                  }
                 });
             })
             .catch(function(err) {
@@ -626,6 +726,16 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                     >
                       <Ionicons name="refresh" size={16} color="#fff" />
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.smallBtn}
+                      onPress={() => setViewMode((m) => (m === 'list' ? 'grid' : 'list'))}
+                    >
+                      <Ionicons
+                        name={viewMode === 'list' ? 'grid-outline' : 'list-outline'}
+                        size={16}
+                        color="#fff"
+                      />
+                    </TouchableOpacity>
                   </View>
                   <View style={[styles.row, { marginTop: 8 }]}>
                     <TextInput
@@ -651,6 +761,9 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                   </View>
                 ) : (
                   <FlatList
+                    key={viewMode}
+                    numColumns={viewMode === 'grid' ? 2 : 1}
+                    columnWrapperStyle={viewMode === 'grid' ? { gap: 10 } : undefined}
                     data={pagedEntries}
                     keyExtractor={(item) => item.fsId || item.path}
                     contentContainerStyle={{ padding: 12, gap: 10 }}
@@ -660,7 +773,54 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                       </View>
                     }
                     renderItem={({ item }) =>
-                      item.isDir ? (
+                      viewMode === 'grid' ? (
+                        item.isDir ? (
+                          <TouchableOpacity
+                            style={styles.gridFolderCard}
+                            onPress={() => void loadFolder(item.path)}
+                          >
+                            <Ionicons name="folder" size={38} color="#f59e0b" />
+                            <Text style={[styles.folderName, { textAlign: 'center' }]} numberOfLines={2}>
+                              {item.name}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <View style={styles.gridFileCard}>
+                            <TouchableOpacity
+                              style={styles.gridThumbWrap}
+                              onPress={() => handlePlay(item)}
+                            >
+                              {item.thumbnailUrl ? (
+                                <Image
+                                  source={{ uri: item.thumbnailUrl }}
+                                  style={styles.gridThumb}
+                                  resizeMode="cover"
+                                />
+                              ) : (
+                                <Ionicons name="videocam" size={30} color="#555" />
+                              )}
+                            </TouchableOpacity>
+                            <Text style={styles.fileTitle} numberOfLines={2}>
+                              {cleanTbTitle(item.name)}
+                            </Text>
+                            <Text style={styles.fileMeta}>{formatBytes(item.size)}</Text>
+                            <View style={styles.gridActionRow}>
+                              <TouchableOpacity
+                                style={[styles.playPill, { flex: 1, borderRadius: 8 }]}
+                                onPress={() => handlePlay(item)}
+                              >
+                                <Ionicons name="play" size={14} color="#fff" />
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[styles.addPill, { borderRadius: 8 }]}
+                                onPress={() => void onAddMedia(item)}
+                              >
+                                <Ionicons name="add" size={18} color="#fff" />
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        )
+                      ) : item.isDir ? (
                         <TouchableOpacity
                           style={styles.folderRow}
                           onPress={() => void loadFolder(item.path)}
@@ -872,6 +1032,76 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                       setEntries([]);
                     }
                     setLoadingDir(false);
+                  } else if (data.type === 'play_hls_result') {
+                    setLoadingDir(false);
+                    const entry = pendingPlayEntryRef.current;
+                    pendingPlayEntryRef.current = null;
+                    if (entry && data.m3u8) {
+                      void writeM3u8AndPlay(data.m3u8, data.origin || 'https://www.1024terabox.com', data.ua || '', {
+                        id: -Math.abs(entry.fsId.split('').reduce((a, c) => a + c.charCodeAt(0), 1000)),
+                        title: cleanTbTitle(entry.name),
+                        poster: entry.thumbnailUrl,
+                      }).catch((err) => {
+                        setError(err instanceof Error ? err.message : 'Failed to start HLS stream.');
+                      });
+                    } else {
+                      setError('Could not get TeraBox HLS stream. Try re-connecting TeraBox.');
+                    }
+                  } else if (data.type === 'quick_result') {
+                    setResolvingLink(false);
+                    const saveToLib = pendingQuickSaveRef.current;
+                    pendingQuickSaveRef.current = false;
+                    const rawUrl = String(data.rawUrl || quickLink.trim());
+                    const fileName = String(data.fileName || 'TeraBox Video');
+                    const title = cleanTbTitle(fileName);
+                    const thumb = data.thumb || null;
+                    if (saveToLib) {
+                      void onAddMedia({
+                        fsId: rawUrl,
+                        path: rawUrl,
+                        name: fileName,
+                        isDir: false,
+                        size: Number(data.size || 0),
+                        thumbnailUrl: thumb,
+                      });
+                    }
+                    const id = -Math.abs(rawUrl.split('').reduce((a, c) => a + c.charCodeAt(0), 2000));
+                    if (data.m3u8) {
+                      void writeM3u8AndPlay(data.m3u8, data.origin || 'https://www.1024terabox.com', data.ua || '', {
+                        id,
+                        title,
+                        poster: thumb,
+                      }).catch((err) => {
+                        setQuickError(err instanceof Error ? err.message : 'Failed to play TeraBox stream.');
+                      });
+                    } else if (data.dlink) {
+                      onPlayMedia({
+                        id,
+                        profile_id: profileId,
+                        title,
+                        media_type: 'stream',
+                        category: 'stream',
+                        stream_url: data.dlink,
+                        stream_headers: {
+                          'User-Agent':
+                            data.ua ||
+                            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                          Referer: `${data.origin || 'https://www.1024terabox.com'}/main`,
+                        },
+                        is_hls: String(data.dlink).toLowerCase().includes('.m3u8'),
+                        poster_url: thumb,
+                        backdrop_url: thumb,
+                        duration: 0,
+                        position: 0,
+                        in_my_list: 0,
+                      });
+                    } else {
+                      setQuickError('Could not resolve a playable stream from this TeraBox link.');
+                    }
+                  } else if (data.type === 'quick_error') {
+                    setResolvingLink(false);
+                    pendingQuickSaveRef.current = false;
+                    setQuickError(data.error || 'Could not resolve this TeraBox link.');
                   } else if (data.type === 'play_result') {
                     setLoadingDir(false);
                     const entry = pendingPlayEntryRef.current;
@@ -1135,4 +1365,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   quickHosts: { color: '#9ca3af', fontSize: 11, textAlign: 'center' },
+  gridFolderCard: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 20,
+    paddingHorizontal: 10,
+    backgroundColor: '#161616',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  gridFileCard: {
+    flex: 1,
+    padding: 8,
+    gap: 6,
+    backgroundColor: '#161616',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  gridThumbWrap: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: '#222',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridThumb: { width: '100%', height: '100%' },
+  gridActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 2,
+  },
 });
