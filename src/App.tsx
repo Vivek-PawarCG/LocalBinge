@@ -1084,7 +1084,10 @@ export const App: React.FC = () => {
             onPlaySeries={handlePlaySeries}
             onOpenMovie={handleOpenMovie}
             onPlayMedia={(item) => handlePlayMedia(item)}
-            onBulkMove={handleBulkMove}
+            onBulkMove={async (items, targetCategory) => {
+              await api.bulkUpdateCategory(items, targetCategory);
+              if (activeProfile) await loadLibrary(activeProfile.id);
+            }}
             onBulkDelete={(items) => {
               setSelectedItems(items);
               setConfirmModal({
@@ -1880,7 +1883,7 @@ export const App: React.FC = () => {
                 targetType: 'series',
                 targetId: s.id,
                 initialTitle: s.title,
-                kind: s.category,
+                kind: s.category === 'anime' ? 'anime' : 'series',
                 initialBackdrop: s.backdrop_url,
                 initialPoster: s.poster_url,
                 initialLogo: s.logo_url,

@@ -19,7 +19,7 @@
 body {
   background-color: var(--bg-primary);
   color: var(--text-primary);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   overflow-x: hidden;
   user-select: none;
 }
@@ -1310,20 +1310,23 @@ select {
 }
 
 .profile-manage-btn {
-  background: transparent;
-  border: 1px solid #808080;
-  color: #808080;
-  padding: 9px 26px;
-  font-size: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-radius: 6px;
+  color: #e5e5e5;
+  padding: 10px 26px;
+  font-size: 13.5px;
+  font-weight: 600;
   letter-spacing: 1.5px;
   text-transform: uppercase;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
 .profile-manage-btn:hover {
   color: white;
   border-color: white;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .navbar-avatar {
@@ -1876,5 +1879,21 @@ select {
     flex-shrink: 0;
     padding: 8px 12px;
     font-size: 12.5px;
+  }
+}
+
+.profile-gate-logo {
+  font-family: 'Bebas Neue', 'Plus Jakarta Sans', sans-serif;
+  letter-spacing: 1.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

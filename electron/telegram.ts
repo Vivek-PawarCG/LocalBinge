@@ -22,6 +22,7 @@ import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
 import { isScanStopped, waitIfPaused } from './scanControl';
 import { cleanName, parseMediaPath } from './scanner';
 import { getMediaServerPort } from './server';
+import { isTeraBoxUrl, resolveTeraBoxShare } from './terabox';
 import { FolderCategory, MediaCategory, MediaItem, MediaType, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
@@ -1013,6 +1014,98 @@ export interface TelegramBrowseEntry {
   date: number;
   streamUrl: string;
   thumbnailUrl: string | null;
+  sourceType?: 'telegram' | 'terabox';
+  teraboxUrl?: string | null;
+}
+
+function extractTeraBoxUrlsFromMessage(msg: Api.Message): string[] {
+  const urls = new Set<string>();
+  const text = msg.message || '';
+  const urlMatches = text.match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
+  for (const u of urlMatches) {
+    if (isTeraBoxUrl(u)) urls.add(u);
+  }
+  if (Array.isArray(msg.entities)) {
+    for (const ent of msg.entities) {
+      if (ent instanceof Api.MessageEntityTextUrl && ent.url && isTeraBoxUrl(ent.url)) {
+        urls.add(ent.url);
+      }
+    }
+  }
+  const markup = msg.replyMarkup;
+  if (markup instanceof Api.ReplyInlineMarkup && Array.isArray(markup.rows)) {
+    for (const row of markup.rows) {
+      for (const btn of row.buttons) {
+        if (btn instanceof Api.KeyboardButtonUrl && btn.url && isTeraBoxUrl(btn.url)) {
+          urls.add(btn.url);
+        }
+      }
+    }
+  }
+  return Array.from(urls);
+}
+
+function extractTeraBoxPostInfo(
+  msg: Api.Message,
+  channelTitle: string,
+  category: FolderCategory
+) {
+  const urls = extractTeraBoxUrlsFromMessage(msg);
+  if (urls.length === 0) return null;
+
+  const caption = msg.message || '';
+  const lines = caption
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^https?:\/\//i.test(l));
+  const titleLine =
+    caption.match(/^(?:Title|TV Series|Series|Movie|Name)\s*:\s*(.+)$/im)?.[1] ||
+    lines[0] ||
+    `TeraBox_${msg.id}`;
+  const fakePath = path.join(channelTitle, `${titleLine}.mp4`);
+  const parsed = parseMediaPath(fakePath, channelTitle, category);
+  const quality = detectQualityBucket(caption, null);
+
+  return {
+    msgId: msg.id,
+    teraboxUrl: urls[0],
+    fileName: `${cleanName(titleLine) || `TeraBox ${msg.id}`}.mp4`,
+    parsed,
+    quality,
+    date: msg.date || 0,
+    hasPhoto: msg.media instanceof Api.MessageMediaPhoto,
+  };
+}
+
+async function downloadTelegramPhotoThumb(
+  client: TelegramClient,
+  msg: Api.Message,
+  tgUri: string
+): Promise<{ filePath: string; url: string } | null> {
+  if (!(msg.media instanceof Api.MessageMediaPhoto)) return null;
+  const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+  fs.mkdirSync(thumbsDir, { recursive: true });
+  const hash = crypto.createHash('md5').update(tgUri).digest('hex');
+  const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
+
+  if (!fs.existsSync(tgThumbPath)) {
+    try {
+      const buf = await client.downloadMedia(msg, {});
+      if (Buffer.isBuffer(buf) && buf.length > 200) {
+        fs.writeFileSync(tgThumbPath, buf);
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const port = getMediaServerPort();
+  return {
+    filePath: tgThumbPath,
+    url: `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(tgThumbPath)}`,
+  };
 }
 
 async function downloadTelegramDocThumb(
@@ -1198,7 +1291,45 @@ export async function browseTelegramChannel(
         date: info.date,
         streamUrl: tgUri,
         thumbnailUrl: cachedThumbUrl,
+        sourceType: 'telegram',
       });
+    } else {
+      const tbInfo = extractTeraBoxPostInfo(msg, channelTitle, category);
+      if (tbInfo) {
+        const tgUri = `tg://${normalized}/${tbInfo.msgId}`;
+        const hash = crypto.createHash('md5').update(tgUri).digest('hex');
+        const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
+        const cachedThumbUrl = fs.existsSync(tgThumbPath)
+          ? `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(tgThumbPath)}`
+          : null;
+        const displayTitle =
+          tbInfo.parsed.mediaType === 'episode'
+            ? tbInfo.parsed.cleanSeriesTitle || tbInfo.parsed.seriesTitle || tbInfo.parsed.episodeTitle
+            : tbInfo.parsed.episodeTitle;
+
+        items.push({
+          msgId: tbInfo.msgId,
+          fileName: tbInfo.fileName,
+          title: displayTitle,
+          mediaType: 'stream',
+          category: tbInfo.parsed.category === 'anime' ? 'anime' : 'stream',
+          seasonNumber: tbInfo.parsed.seasonNumber,
+          episodeNumber: tbInfo.parsed.episodeNumber,
+          year: tbInfo.parsed.year,
+          quality: tbInfo.quality,
+          duration: 0,
+          size: 0,
+          width: null,
+          height: null,
+          videoCodec: 'h264',
+          audioCodec: 'aac',
+          date: tbInfo.date,
+          streamUrl: tbInfo.teraboxUrl,
+          thumbnailUrl: cachedThumbUrl,
+          sourceType: 'terabox',
+          teraboxUrl: tbInfo.teraboxUrl,
+        });
+      }
     }
 
     if (items.length >= limit || rawCount >= maxRawScan) {
@@ -1235,18 +1366,24 @@ export async function fetchTelegramThumbs(
   const jobs = msgs.filter(
     (m): m is Api.Message =>
       Boolean(m) &&
-      m.media instanceof Api.MessageMediaDocument &&
-      m.media.document instanceof Api.Document &&
-      Boolean(m.media.document.thumbs?.length)
+      (m.media instanceof Api.MessageMediaPhoto ||
+        (m.media instanceof Api.MessageMediaDocument &&
+          m.media.document instanceof Api.Document &&
+          Boolean(m.media.document.thumbs?.length)))
   );
 
   for (let i = 0; i < jobs.length; i += 6) {
     const chunk = jobs.slice(i, i + 6);
     await Promise.all(
       chunk.map(async (msg) => {
+        const tgUri = `tg://${normalized}/${msg.id}`;
+        if (msg.media instanceof Api.MessageMediaPhoto) {
+          const res = await downloadTelegramPhotoThumb(client, msg, tgUri);
+          if (res) result[msg.id] = res.url;
+          return;
+        }
         const media = msg.media as Api.MessageMediaDocument;
         const doc = media.document as Api.Document;
-        const tgUri = `tg://${normalized}/${msg.id}`;
         const res = await downloadTelegramDocThumb(client, media, doc, tgUri);
         if (res) {
           result[msg.id] = res.url;
@@ -1292,7 +1429,49 @@ export async function importTelegramMessages(
   for (const msg of msgs) {
     if (!msg) continue;
     const info = extractTelegramVideoInfo(msg, channelTitle, category);
-    if (!info) continue;
+    if (!info) {
+      const tbInfo = extractTeraBoxPostInfo(msg, channelTitle, category);
+      if (!tbInfo) continue;
+      try {
+        const tbItems = await resolveTeraBoxShare(tbInfo.teraboxUrl);
+        const tgUri = `tg://${normalized}/${tbInfo.msgId}`;
+        const photoThumb = msg.media instanceof Api.MessageMediaPhoto
+          ? await downloadTelegramPhotoThumb(client, msg, tgUri)
+          : null;
+        for (const tb of tbItems) {
+          const displayTitle =
+            tbItems.length === 1 && tbInfo.parsed.episodeTitle
+              ? tbInfo.parsed.episodeTitle
+              : tb.fileName.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || 'TeraBox Video';
+          upsertMediaItem({
+            profile_id: profileId,
+            series_id: null,
+            folder_id: null,
+            title: displayTitle,
+            file_path: tb.tbUri,
+            stream_url: tb.tbUri,
+            media_type: 'stream',
+            category: tbInfo.parsed.category === 'anime' ? 'anime' : 'stream',
+            season_number: null,
+            episode_number: null,
+            duration: 0,
+            video_codec: 'h264',
+            audio_codec: 'aac',
+            width: null,
+            height: null,
+            thumbnail_path: photoThumb?.filePath || null,
+            poster_url: tb.thumbnailUrl || photoThumb?.url || null,
+            backdrop_url: tb.thumbnailUrl || photoThumb?.url || null,
+            year: tbInfo.parsed.year,
+            subtitles_json: '[]',
+          });
+          added += 1;
+        }
+      } catch {
+        // ignore unresolvable TeraBox share
+      }
+      continue;
+    }
 
     let seriesId: number | null = null;
     if (info.parsed.mediaType === 'episode' && info.parsed.seriesTitle && info.parsed.cleanSeriesTitle) {
@@ -1367,6 +1546,22 @@ export async function importTelegramMessages(
   }
 
   return { added, title: channelTitle };
+}
+
+export async function resolveTelegramTeraBoxUrl(rawUrl: string): Promise<{
+  tbUri: string;
+  fileName: string;
+  thumbnailUrl: string | null;
+} | null> {
+  if (!isTeraBoxUrl(rawUrl)) return null;
+  const items = await resolveTeraBoxShare(rawUrl);
+  if (!items || items.length === 0) return null;
+  const first = items[0];
+  return {
+    tbUri: first.tbUri,
+    fileName: first.fileName,
+    thumbnailUrl: first.thumbnailUrl,
+  };
 }
 
 const msgCache = new Map<string, { data: TelegramMediaDescriptor; ts: number }>();

@@ -121,6 +121,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
   const [importing, setImporting] = useState(false);
   const [fetchingIds, setFetchingIds] = useState<Set<number>>(new Set());
   const [fetchedIds, setFetchedIds] = useState<Set<number>>(new Set());
+  const [streamingMsgId, setStreamingMsgId] = useState<number | null>(null);
   const [scanningFull, setScanningFull] = useState(false);
   const [banner, setBanner] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
 
@@ -321,14 +322,44 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
     }
   };
 
-  const handlePlayEntry = (entry: TelegramBrowseEntry) => {
+  const handlePlayEntry = async (entry: TelegramBrowseEntry) => {
     const pseudoId = -Math.abs(entry.msgId + 10000);
+    let streamUrl = entry.streamUrl;
+    let filePath = `${selectedChannel?.title || 'Telegram'}/${entry.fileName}`;
+    let poster = entry.thumbnailUrl;
+
+    if (entry.sourceType === 'terabox' && entry.teraboxUrl) {
+      setStreamingMsgId(entry.msgId);
+      setBanner(null);
+      try {
+        const resolved = await api.tgResolveTeraBox(entry.teraboxUrl);
+        if (!resolved) {
+          setBanner({
+            type: 'error',
+            text: 'Could not resolve TeraBox link. Try connecting TeraBox in My Cloud for full access.',
+          });
+          return;
+        }
+        streamUrl = resolved.tbUri;
+        filePath = resolved.tbUri;
+        if (!poster && resolved.thumbnailUrl) poster = resolved.thumbnailUrl;
+      } catch (err: unknown) {
+        setBanner({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Failed to resolve TeraBox stream',
+        });
+        return;
+      } finally {
+        setStreamingMsgId(null);
+      }
+    }
+
     onPlayMedia({
       id: pseudoId,
       series_id: null,
-      file_path: `${selectedChannel?.title || 'Telegram'}/${entry.fileName}`,
-      stream_url: entry.streamUrl,
-      file_name: entry.fileName,
+      folder_id: null,
+      file_path: filePath,
+      stream_url: streamUrl,
       title: entry.title,
       media_type: entry.mediaType,
       category: entry.category,
@@ -340,16 +371,15 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
       width: entry.width,
       height: entry.height,
       thumbnail_path: null,
-      poster_url: entry.thumbnailUrl,
-      backdrop_url: entry.thumbnailUrl,
+      poster_url: poster,
+      backdrop_url: poster,
       overview: null,
-      year: entry.year,
-      rating: null,
       genres: null,
+      year: entry.year,
       subtitles_json: '[]',
+      added_at: new Date().toISOString(),
       position: 0,
       completed: 0,
-      in_my_list: 0,
     });
   };
 
@@ -786,14 +816,19 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
         {/* In-channel Search & Selection Bar */}
         <div
           style={{
+            position: 'sticky',
+            top: 72,
+            zIndex: 40,
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
             gap: 10,
             padding: 12,
             borderRadius: 12,
-            background: '#16161d',
-            border: '1px solid rgba(255,255,255,0.08)',
+            background: 'rgba(22, 22, 29, 0.94)',
+            backdropFilter: 'blur(12px)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
             marginBottom: 16,
           }}
         >
@@ -996,11 +1031,18 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                             fontWeight: 700,
                             padding: '2px 7px',
                             borderRadius: 6,
-                            background: item.mediaType === 'episode' ? 'rgba(139,92,246,0.88)' : 'rgba(42,171,238,0.88)',
+                            background:
+                              item.sourceType === 'terabox'
+                                ? 'rgba(139,92,246,0.92)'
+                                : item.mediaType === 'episode'
+                                ? 'rgba(139,92,246,0.88)'
+                                : 'rgba(42,171,238,0.88)',
                             color: '#fff',
                           }}
                         >
-                          {item.mediaType === 'episode'
+                          {item.sourceType === 'terabox'
+                            ? 'TERABOX'
+                            : item.mediaType === 'episode'
                             ? `S${String(item.seasonNumber ?? 1).padStart(2, '0')} E${String(item.episodeNumber ?? 1).padStart(2, '0')}`
                             : item.category.toUpperCase()}
                         </span>
@@ -1028,10 +1070,11 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
 
                       <button
                         type="button"
+                        aria-label={checked ? `Deselect ${item.title}` : `Select ${item.title}`}
                         onClick={() => toggleSelect(item.msgId)}
                         style={{
-                          width: 22,
-                          height: 22,
+                          width: 30,
+                          height: 30,
                           borderRadius: 6,
                           border: `1px solid ${checked ? '#2AABEE' : 'rgba(255,255,255,0.25)'}`,
                           background: checked ? '#2AABEE' : 'transparent',
@@ -1087,11 +1130,27 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                       <button
                         type="button"
                         className="btn-primary"
-                        style={{ flex: 1, padding: '8px 10px', fontSize: 12.5, justifyContent: 'center' }}
-                        onClick={() => handlePlayEntry(item)}
+                        disabled={streamingMsgId === item.msgId}
+                        style={{
+                          flex: 1,
+                          padding: '8px 10px',
+                          fontSize: 12.5,
+                          justifyContent: 'center',
+                          ...(item.sourceType === 'terabox' ? { background: '#7c3aed' } : {}),
+                        }}
+                        onClick={() => void handlePlayEntry(item)}
                       >
-                        <Play size={13} fill="currentColor" />
-                        <span>Stream</span>
+                        {streamingMsgId === item.msgId ? (
+                          <>
+                            <Loader2 size={13} className="spin" />
+                            <span>Resolving...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play size={13} fill="currentColor" />
+                            <span>{item.sourceType === 'terabox' ? 'Stream TeraBox' : 'Stream'}</span>
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -1149,11 +1208,12 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                 >
                   <button
                     type="button"
+                    aria-label={checked ? `Deselect ${item.title}` : `Select ${item.title}`}
                     onClick={() => toggleSelect(item.msgId)}
                     style={{
-                      width: 20,
-                      height: 20,
-                      borderRadius: 5,
+                      width: 30,
+                      height: 30,
+                      borderRadius: 6,
                       border: `1px solid ${checked ? '#2AABEE' : 'rgba(255,255,255,0.25)'}`,
                       background: checked ? '#2AABEE' : 'transparent',
                       color: '#000',
@@ -1213,11 +1273,25 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                   <button
                     type="button"
                     className="btn-primary"
-                    style={{ padding: '7px 14px', fontSize: 12.5 }}
-                    onClick={() => handlePlayEntry(item)}
+                    disabled={streamingMsgId === item.msgId}
+                    style={{
+                      padding: '7px 14px',
+                      fontSize: 12.5,
+                      ...(item.sourceType === 'terabox' ? { background: '#7c3aed' } : {}),
+                    }}
+                    onClick={() => void handlePlayEntry(item)}
                   >
-                    <Play size={13} fill="currentColor" />
-                    <span>Stream</span>
+                    {streamingMsgId === item.msgId ? (
+                      <>
+                        <Loader2 size={13} className="spin" />
+                        <span>Resolving...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play size={13} fill="currentColor" />
+                        <span>{item.sourceType === 'terabox' ? 'Stream TeraBox' : 'Stream'}</span>
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1317,7 +1391,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
           <div>
             <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Telegram Channels</h1>
             <div style={{ fontSize: 12.5, color: '#9ca3af' }}>
-              Signed in as <strong style={{ color: '#e5e7eb' }}>{status.user}</strong> • Click any channel to browse &amp; fetch selectively
+              Signed in as <strong style={{ color: '#e5e7eb' }}>{status.user}</strong>
             </div>
           </div>
         </div>
@@ -1341,7 +1415,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
             onClick={onLock}
           >
             <Lock size={15} />
-            <span>Lock</span>
+            {/* <span>Lock</span> */}
           </button>
           <button
             type="button"
@@ -1350,7 +1424,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
             disabled={loadingDialogs}
           >
             <RefreshCw size={15} className={loadingDialogs ? 'spin' : ''} />
-            <span>Refresh</span>
+            {/* <span>Refresh</span> */}
           </button>
           <button
             type="button"
@@ -1361,7 +1435,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
             }}
           >
             <LogOut size={15} />
-            <span>Sign Out</span>
+            {/* <span>Sign Out</span> */}
           </button>
         </div>
       </div>

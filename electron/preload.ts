@@ -88,6 +88,8 @@ contextBridge.exposeInMainWorld('bingeflix', {
   ) => ipcRenderer.invoke('tg-browse-channel', channel, options),
   tgFetchThumbs: (channel: string, msgIds: number[]) =>
     ipcRenderer.invoke('tg-fetch-thumbs', channel, msgIds),
+  tgResolveTeraBox: (rawUrl: string) =>
+    ipcRenderer.invoke('tg-resolve-terabox', rawUrl),
   tgImportMessages: (channel: string, msgIds: number[], category?: FolderCategory) =>
     ipcRenderer.invoke('tg-import-messages', channel, msgIds, category),
   tbStatus: () => ipcRenderer.invoke('tb-status'),

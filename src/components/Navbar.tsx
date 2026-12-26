@@ -265,12 +265,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             onClick={() => handleTabClick('mylist')}
             title="My List"
+            aria-label="My List"
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              width: 34,
-              height: 34,
+              width: 40,
+              height: 40,
               borderRadius: 8,
               border: activeTab === 'mylist' ? '1px solid rgba(229,9,20,0.65)' : '1px solid transparent',
               background: activeTab === 'mylist' ? 'rgba(229,9,20,0.16)' : 'transparent',

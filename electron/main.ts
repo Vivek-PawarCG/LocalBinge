@@ -89,6 +89,7 @@ import {
   importTelegramMessages,
   listJoinedTelegramDialogs,
   logoutTelegram,
+  resolveTelegramTeraBoxUrl,
   scanAllTelegramChannels,
   scanTelegramChannel,
   searchAndFetchTelegramChannels,
@@ -793,6 +794,9 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle('tg-fetch-thumbs', (_event, channel: string, msgIds: number[]) =>
     fetchTelegramThumbs(channel, msgIds)
+  );
+  ipcMain.handle('tg-resolve-terabox', (_event, rawUrl: string) =>
+    resolveTelegramTeraBoxUrl(rawUrl)
   );
   ipcMain.handle(
     'tg-import-messages',

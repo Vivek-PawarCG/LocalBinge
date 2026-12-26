@@ -136,6 +136,11 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
       <h1 className="profile-gate-title">
         {managing ? 'Manage Profiles' : "Who's watching?"}
       </h1>
+      {!managing && (
+        <p style={{ margin: '-12px 0 24px', color: '#a1a1aa', fontSize: 13.5, textAlign: 'center', maxWidth: 420 }}>
+          Your local library, Telegram channels, and My Cloud — all in one place.
+        </p>
+      )}
 
       <div className="profile-grid">
         {profiles.map((p) => (

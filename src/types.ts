@@ -207,6 +207,8 @@ export interface TelegramBrowseEntry {
   date: number;
   streamUrl: string;
   thumbnailUrl: string | null;
+  sourceType?: 'telegram' | 'terabox';
+  teraboxUrl?: string | null;
 }
 
 export interface TelegramBrowseResult {
@@ -340,6 +342,11 @@ declare global {
         options?: { query?: string; offsetId?: number; limit?: number; category?: FolderCategory }
       ) => Promise<TelegramBrowseResult>;
       tgFetchThumbs: (channel: string, msgIds: number[]) => Promise<Record<number, string>>;
+      tgResolveTeraBox: (rawUrl: string) => Promise<{
+        tbUri: string;
+        fileName: string;
+        thumbnailUrl: string | null;
+      } | null>;
       tgImportMessages: (
         channel: string,
         msgIds: number[],

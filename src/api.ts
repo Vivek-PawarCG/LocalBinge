@@ -368,6 +368,10 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.tgFetchThumbs(channel, msgIds);
     return {};
   },
+  tgResolveTeraBox: async (rawUrl: string) => {
+    if (window.bingeflix) return window.bingeflix.tgResolveTeraBox(rawUrl);
+    return null;
+  },
   tgImportMessages: async (
     channel: string,
     msgIds: number[],
