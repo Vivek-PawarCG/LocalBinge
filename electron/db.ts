@@ -808,6 +808,7 @@ export function getContinueWatching(profileId = 1, limit = 20): MediaItem[] {
     JOIN media_items m ON m.id = wh.media_id
     LEFT JOIN series s ON s.id = m.series_id
     WHERE wh.profile_id = ? AND wh.position > 5 AND wh.completed = 0
+      AND m.category != 'private' AND (s.category IS NULL OR s.category != 'private')
     ORDER BY wh.last_watched_at DESC
     LIMIT ?
     `,
@@ -915,19 +916,19 @@ export function getWatchStats(profileId = 1): WatchStats {
     `SELECT m.media_type, COUNT(*) as cnt
      FROM watch_history wh
      JOIN media_items m ON m.id = wh.media_id
-     WHERE wh.profile_id = ? AND wh.completed = 1
+     WHERE wh.profile_id = ? AND wh.completed = 1 AND m.category != 'private'
      GROUP BY m.media_type`,
     [profileId]
   );
   const moviesCompleted = counts.find((c) => c.media_type === 'movie')?.cnt ?? 0;
   const episodesCompleted = counts.find((c) => c.media_type === 'episode')?.cnt ?? 0;
 
-  const allSeries = getAllSeries(profileId);
+  const allSeries = getAllSeries(profileId).filter((s) => s.category !== 'private');
   const seriesCompleted = allSeries.filter(
     (s) => (s.episode_count ?? 0) > 0 && (s.watched_count ?? 0) >= (s.episode_count ?? 0)
   ).length;
 
-  const recentHistory = queryAll<MediaItem>(
+  const rawRecentHistory = queryAll<MediaItem>(
     `
     SELECT m.*,
       wh.position,
@@ -942,11 +943,24 @@ export function getWatchStats(profileId = 1): WatchStats {
     JOIN media_items m ON m.id = wh.media_id
     LEFT JOIN series s ON s.id = m.series_id
     WHERE wh.profile_id = ? AND wh.position > 5
+      AND m.category != 'private' AND (s.category IS NULL OR s.category != 'private')
     ORDER BY wh.last_watched_at DESC
-    LIMIT 18
+    LIMIT 100
     `,
     [profileId]
   );
+
+  // Show only the most recently watched episode per series so one binge doesn't flood Recently Watched
+  const seenSeries = new Set<number>();
+  const recentHistory: MediaItem[] = [];
+  for (const item of rawRecentHistory) {
+    if (item.series_id != null) {
+      if (seenSeries.has(item.series_id)) continue;
+      seenSeries.add(item.series_id);
+    }
+    recentHistory.push(item);
+    if (recentHistory.length >= 18) break;
+  }
 
   const genreCounts = new Map<string, number>();
   for (const item of recentHistory as Array<MediaItem & { series_genres?: string | null }>) {
@@ -1065,24 +1079,28 @@ export function markMediaDownloaded(mediaId: number, localPath: string): void {
   saveDatabase();
 }
 
+function parsePinMap(raw?: string): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>;
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+  return {};
+}
+
 export function getSettings(): AppSettings {
   const rows = queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
   const map = new Map(rows.map((r) => [r.key, r.value]));
   const rawSeriesQ = map.get('tgSeriesQuality');
   const tgSeriesQuality: '720' | '1080' | 'any' =
     rawSeriesQ === '1080' || rawSeriesQ === 'any' ? rawSeriesQ : '720';
-  let myCloudPins: Record<string, string> = {};
-  const rawPins = map.get('myCloudPins');
-  if (rawPins) {
-    try {
-      const parsed = JSON.parse(rawPins);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        myCloudPins = parsed as Record<string, string>;
-      }
-    } catch {
-      myCloudPins = {};
-    }
-  }
+  const myCloudPins = parsePinMap(map.get('myCloudPins'));
+  const privatePins = parsePinMap(map.get('privatePins'));
+  const telegramPins = parsePinMap(map.get('telegramPins'));
   return {
     tmdbApiKey: map.get('tmdbApiKey') ?? '',
     onlineMetadata: map.get('onlineMetadata') !== 'false',
@@ -1097,6 +1115,8 @@ export function getSettings(): AppSettings {
     traktAccessToken: map.get('traktAccessToken') ?? '',
     downloadDir: map.get('downloadDir') ?? '',
     myCloudPins,
+    privatePins,
+    telegramPins,
   };
 }
 
@@ -1149,6 +1169,9 @@ export function bulkUpdateCategory(
         } else {
           execute('UPDATE series SET category = ? WHERE id = ?', [targetCategory, entry.id]);
           execute('UPDATE media_items SET category = ? WHERE series_id = ?', [targetCategory, entry.id]);
+          if (targetCategory === 'private') {
+            execute('DELETE FROM my_list WHERE item_type = ? AND item_id = ?', ['series', entry.id]);
+          }
         }
       }
       updated += 1;
@@ -1181,6 +1204,12 @@ export function bulkUpdateCategory(
           'UPDATE media_items SET series_id = NULL, media_type = ?, category = ? WHERE id = ?',
           ['stream', 'stream', entry.id]
         );
+      } else if (targetCategory === 'private') {
+        execute(
+          'UPDATE media_items SET series_id = NULL, category = ? WHERE id = ?',
+          ['private', entry.id]
+        );
+        execute('DELETE FROM my_list WHERE item_type = ? AND item_id = ?', ['media', entry.id]);
       } else {
         execute(
           'UPDATE media_items SET series_id = NULL, media_type = ?, category = ? WHERE id = ?',

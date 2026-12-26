@@ -169,6 +169,7 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                   <option value="series">Category: Series</option>
                   <option value="anime">Category: Anime</option>
                   <option value="movie">Category: Movie</option>
+                  <option value="private">Category: Private</option>
                 </select>
               )}
             </div>

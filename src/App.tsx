@@ -26,6 +26,8 @@ const SeriesModal = lazy(() => import('./components/SeriesModal').then((m) => ({
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
 const MyCloudView = lazy(() => import('./components/MyCloudView').then((m) => ({ default: m.MyCloudView })));
+const PrivateView = lazy(() => import('./components/PrivateView').then((m) => ({ default: m.PrivateView })));
+const TelegramView = lazy(() => import('./components/TelegramView').then((m) => ({ default: m.TelegramView })));
 const StreamUrlModal = lazy(() => import('./components/StreamUrlModal').then((m) => ({ default: m.StreamUrlModal })));
 const TelegramModal = lazy(() => import('./components/TelegramModal').then((m) => ({ default: m.TelegramModal })));
 const VideoPlayer = lazy(() => import('./components/VideoPlayer').then((m) => ({ default: m.VideoPlayer })));
@@ -46,6 +48,8 @@ export const App: React.FC = () => {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
   const [myCloudUnlocked, setMyCloudUnlocked] = useState<boolean>(false);
+  const [privateUnlocked, setPrivateUnlocked] = useState<boolean>(false);
+  const [telegramUnlocked, setTelegramUnlocked] = useState<boolean>(false);
   const [tbSessionCache, setTbSessionCache] = useState<MyCloudSessionCache | null>(null);
 
   const [library, setLibrary] = useState<LibraryData>({
@@ -153,6 +157,15 @@ export const App: React.FC = () => {
       window.removeEventListener('scroll', onScroll);
     };
   }, [activeProfile, loadLibrary]);
+
+  useEffect(() => {
+    if (activeTab !== 'private') {
+      setPrivateUnlocked(false);
+    }
+    if (activeTab !== 'telegram') {
+      setTelegramUnlocked(false);
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (activeProfile) {
@@ -368,6 +381,7 @@ export const App: React.FC = () => {
 
   const visibleSeries = useMemo(() => {
     return library.series.filter((s) => {
+      if (s.category === 'private') return false;
       if (isKids && s.category !== 'anime' && !/animation|family|comedy/i.test(s.genres || '')) {
         return false;
       }
@@ -386,7 +400,7 @@ export const App: React.FC = () => {
 
   const filteredMovies = useMemo(() => {
     const raw = library.movies.filter((m) => {
-      if (m.category === 'anime') return false;
+      if (m.category === 'anime' || m.category === 'private') return false;
       if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
       return !q || matchesMoodOrPlot(q, m);
     });
@@ -395,6 +409,7 @@ export const App: React.FC = () => {
 
   const animeMovies = useMemo(() => {
     const raw = library.movies.filter((m) => {
+      if (m.category === 'private') return false;
       if (m.category !== 'anime' && !/\banime\b|\banimation\b/i.test(m.genres || '')) return false;
       if (isKids && !/animation|family|comedy|adventure/i.test(m.genres || '')) return false;
       return !q || matchesMoodOrPlot(q, m);
@@ -402,13 +417,28 @@ export const App: React.FC = () => {
     return groupMoviesByTitle(raw);
   }, [library.movies, isKids, q]);
 
+  const privateSeries = useMemo(
+    () => library.series.filter((s) => s.category === 'private'),
+    [library.series]
+  );
+
+  const privateMovies = useMemo(
+    () => groupMoviesByTitle(library.movies.filter((m) => m.category === 'private')),
+    [library.movies]
+  );
+
+  const privateStreams = useMemo(
+    () => library.streams.filter((st) => st.category === 'private'),
+    [library.streams]
+  );
+
   const missingMovies = useMemo(
-    () => groupMoviesByTitle(library.movies).filter((m) => !m.poster_url && !m.backdrop_url),
+    () => groupMoviesByTitle(library.movies.filter((m) => m.category !== 'private')).filter((m) => !m.poster_url && !m.backdrop_url),
     [library.movies]
   );
 
   const missingSeries = useMemo(
-    () => library.series.filter((s) => !s.poster_url && !s.backdrop_url),
+    () => library.series.filter((s) => s.category !== 'private' && !s.poster_url && !s.backdrop_url),
     [library.series]
   );
 
@@ -476,25 +506,28 @@ export const App: React.FC = () => {
     () =>
       library.streams.filter(
         (s) =>
-          !q ||
-          s.title.toLowerCase().includes(q) ||
-          (s.genres || '').toLowerCase().includes(q)
+          s.category !== 'private' &&
+          (!q ||
+            s.title.toLowerCase().includes(q) ||
+            (s.genres || '').toLowerCase().includes(q))
       ),
     [library.streams, q]
   );
 
   const searchExploreTags = useMemo(() => {
     const tags = new Set<string>();
-    library.series.forEach((s) => {
-      tags.add(s.title);
-      (s.genres || '')
-        .split(',')
-        .map((g) => g.trim())
-        .filter(Boolean)
-        .forEach((g) => tags.add(g));
-    });
-    library.movies.forEach((m) => tags.add(m.title));
-    library.streams.forEach((st) => tags.add(st.title));
+    library.series
+      .filter((s) => s.category !== 'private')
+      .forEach((s) => {
+        tags.add(s.title);
+        (s.genres || '')
+          .split(',')
+          .map((g) => g.trim())
+          .filter(Boolean)
+          .forEach((g) => tags.add(g));
+      });
+    library.movies.filter((m) => m.category !== 'private').forEach((m) => tags.add(m.title));
+    library.streams.filter((st) => st.category !== 'private').forEach((st) => tags.add(st.title));
     return Array.from(tags).slice(0, 10);
   }, [library.series, library.movies, library.streams]);
 
@@ -502,9 +535,10 @@ export const App: React.FC = () => {
     () =>
       library.continueWatching.filter(
         (c) =>
-          !q ||
-          c.title.toLowerCase().includes(q) ||
-          (c.series_title || '').toLowerCase().includes(q)
+          c.category !== 'private' &&
+          (!q ||
+            c.title.toLowerCase().includes(q) ||
+            (c.series_title || '').toLowerCase().includes(q))
       ),
     [library.continueWatching, q]
   );
@@ -826,6 +860,8 @@ export const App: React.FC = () => {
         activeProfile={activeProfile}
         onSwitchProfile={() => {
           setMyCloudUnlocked(false);
+          setPrivateUnlocked(false);
+          setTelegramUnlocked(false);
           setTbSessionCache(null);
           setActiveProfile(null);
         }}
@@ -1017,6 +1053,72 @@ export const App: React.FC = () => {
                 settings: { ...prev.settings, myCloudPins: nextPins },
               }));
               setMyCloudUnlocked(true);
+            }}
+            onPlayMedia={(item) => handlePlayMedia(item)}
+            onLibraryChanged={() => loadLibrary(activeProfile.id)}
+          />
+        </Suspense>
+      ) : activeTab === 'private' ? (
+        <Suspense fallback={null}>
+          <PrivateView
+            profileName={activeProfile.name}
+            privatePin={library.settings.privatePins?.[String(activeProfile.id)] || ''}
+            isUnlocked={privateUnlocked}
+            serverPort={serverPort}
+            privateSeries={privateSeries}
+            privateMovies={privateMovies}
+            privateStreams={privateStreams}
+            onUnlock={() => setPrivateUnlocked(true)}
+            onLock={() => setPrivateUnlocked(false)}
+            onSavePin={async (nextPin) => {
+              const nextPins = { ...(library.settings.privatePins || {}) };
+              nextPins[String(activeProfile.id)] = nextPin;
+              await api.saveSettings({ ...library.settings, privatePins: nextPins });
+              setLibrary((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, privatePins: nextPins },
+              }));
+              setPrivateUnlocked(true);
+            }}
+            onOpenSeries={handleOpenSeries}
+            onPlaySeries={handlePlaySeries}
+            onOpenMovie={handleOpenMovie}
+            onPlayMedia={(item) => handlePlayMedia(item)}
+            onBulkMove={handleBulkMove}
+            onBulkDelete={(items) => {
+              setSelectedItems(items);
+              setConfirmModal({
+                title: `Delete ${items.length} ${items.length === 1 ? 'item' : 'items'}?`,
+                message: 'This will remove the selected items from your LocalBinge library (original files on disk are never deleted).',
+                onConfirm: async () => {
+                  await api.bulkDeleteItems(items);
+                  setSelectedItems([]);
+                  await loadLibrary(activeProfile.id);
+                },
+              });
+            }}
+            onDeleteMedia={handleDeleteMedia}
+            onDeleteSeries={handleDeleteSeries}
+          />
+        </Suspense>
+      ) : activeTab === 'telegram' ? (
+        <Suspense fallback={null}>
+          <TelegramView
+            profileId={activeProfile.id}
+            profileName={activeProfile.name}
+            telegramPin={library.settings.telegramPins?.[String(activeProfile.id)] || ''}
+            isUnlocked={telegramUnlocked}
+            onUnlock={() => setTelegramUnlocked(true)}
+            onLock={() => setTelegramUnlocked(false)}
+            onSavePin={async (nextPin) => {
+              const nextPins = { ...(library.settings.telegramPins || {}) };
+              nextPins[String(activeProfile.id)] = nextPin;
+              await api.saveSettings({ ...library.settings, telegramPins: nextPins });
+              setLibrary((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, telegramPins: nextPins },
+              }));
+              setTelegramUnlocked(true);
             }}
             onPlayMedia={(item) => handlePlayMedia(item)}
             onLibraryChanged={() => loadLibrary(activeProfile.id)}
@@ -1471,6 +1573,7 @@ export const App: React.FC = () => {
                   <option value="series">Move to Series</option>
                   <option value="movie">Move to Movies</option>
                   <option value="stream">Move to Stream URLs</option>
+                  <option value="private">Move to Private</option>
                 </select>
                 <button
                   type="button"

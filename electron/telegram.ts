@@ -22,7 +22,7 @@ import { enrichLibraryMetadata, fetchMovieMetadata } from './metadata';
 import { isScanStopped, waitIfPaused } from './scanControl';
 import { cleanName, parseMediaPath } from './scanner';
 import { getMediaServerPort } from './server';
-import { FolderCategory, MediaItem, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
+import { FolderCategory, MediaCategory, MediaItem, MediaType, ScanProgress, SeriesItem, TelegramDialogItem, TelegramStatus } from './types';
 
 // big-integer is a dependency of telegram; load dynamically to avoid needing @types/big-integer
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -992,6 +992,381 @@ export interface TelegramMediaDescriptor {
   totalSize: number;
   mimeType: string;
   fileName: string;
+}
+
+export interface TelegramBrowseEntry {
+  msgId: number;
+  fileName: string;
+  title: string;
+  mediaType: MediaType;
+  category: MediaCategory;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  year: number | null;
+  quality: number;
+  duration: number;
+  size: number;
+  width: number | null;
+  height: number | null;
+  videoCodec: string;
+  audioCodec: string;
+  date: number;
+  streamUrl: string;
+  thumbnailUrl: string | null;
+}
+
+async function downloadTelegramDocThumb(
+  client: TelegramClient,
+  media: Api.MessageMediaDocument,
+  doc: Api.Document,
+  tgUri: string
+): Promise<{ filePath: string; url: string } | null> {
+  if (!doc.thumbs || doc.thumbs.length === 0) return null;
+  const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+  fs.mkdirSync(thumbsDir, { recursive: true });
+  const hash = crypto.createHash('md5').update(tgUri).digest('hex');
+  const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
+
+  if (!fs.existsSync(tgThumbPath)) {
+    const downloadable = doc.thumbs.filter(
+      (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
+    );
+    const bestThumb = downloadable[downloadable.length - 1] || doc.thumbs[doc.thumbs.length - 1];
+    if (!bestThumb) return null;
+    try {
+      const buf = await client.downloadMedia(media, { thumb: bestThumb });
+      if (Buffer.isBuffer(buf) && buf.length > 200) {
+        fs.writeFileSync(tgThumbPath, buf);
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const port = getMediaServerPort();
+  return {
+    filePath: tgThumbPath,
+    url: `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(tgThumbPath)}`,
+  };
+}
+
+export interface TelegramBrowseResult {
+  channel: string;
+  title: string;
+  items: TelegramBrowseEntry[];
+  nextOffsetId: number | null;
+  hasMore: boolean;
+}
+
+function extractTelegramVideoInfo(
+  msg: Api.Message,
+  channelTitle: string,
+  category: FolderCategory
+) {
+  if (!(msg.media instanceof Api.MessageMediaDocument)) return null;
+  const doc = msg.media.document;
+  if (!(doc instanceof Api.Document)) return null;
+
+  const mime = (doc.mimeType || '').toLowerCase();
+  let fileName = '';
+  let duration = 0;
+  let width: number | null = null;
+  let height: number | null = null;
+
+  for (const attr of doc.attributes) {
+    if (attr instanceof Api.DocumentAttributeFilename) {
+      fileName = attr.fileName;
+    } else if (attr instanceof Api.DocumentAttributeVideo) {
+      duration = attr.duration || 0;
+      width = attr.w || null;
+      height = attr.h || null;
+    }
+  }
+
+  if (!fileName) {
+    const captionFirst = (msg.message || '').split('\n')[0].trim();
+    fileName = captionFirst ? `${captionFirst}.mp4` : `tg_${msg.id}.mp4`;
+  }
+
+  const ext = path.extname(fileName).toLowerCase();
+  const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
+  if (!isVideo) return null;
+
+  const fakePath = path.join(channelTitle, fileName);
+  const parsed = parseMediaPath(fakePath, channelTitle, category);
+  const quality = detectQualityBucket(fileName, height);
+  if (!height && quality > 0) height = quality;
+
+  const videoCodec = /x265|hevc|h\.?265/i.test(fileName) ? 'hevc' : 'h264';
+  const audioCodec = /ddp|eac3|dd\+/i.test(fileName)
+    ? 'eac3'
+    : /\bac3\b|\bdts\b/i.test(fileName)
+      ? 'ac3'
+      : 'aac';
+
+  return {
+    msgId: msg.id,
+    media: msg.media,
+    doc,
+    fileName,
+    parsed,
+    quality,
+    duration,
+    size: Number(doc.size || 0),
+    width,
+    height,
+    videoCodec,
+    audioCodec,
+    date: msg.date || 0,
+  };
+}
+
+export async function browseTelegramChannel(
+  channelInput: string,
+  options: {
+    query?: string;
+    offsetId?: number;
+    limit?: number;
+    category?: FolderCategory;
+  } = {}
+): Promise<TelegramBrowseResult> {
+  const normalized = normalizeChannelName(channelInput);
+  const client = await getClient();
+  const authorized = await client.isUserAuthorized();
+  if (!authorized) {
+    throw new Error('Telegram account is not signed in');
+  }
+
+  const entity = await resolveTelegramEntity(client, normalized);
+  const channelTitle =
+    normalized === 'me'
+      ? 'Saved Messages'
+      : (entity as { title?: string; username?: string }).title ||
+        (entity as { username?: string }).username ||
+        normalized;
+
+  const limit = Math.min(Math.max(options.limit ?? 12, 6), 100);
+  const category = options.category ?? 'auto';
+  const search = options.query?.trim() || undefined;
+  const maxRawScan = limit * 5;
+  const thumbsDir = path.join(app.getPath('userData'), 'thumbnails');
+  const port = getMediaServerPort();
+
+  const items: TelegramBrowseEntry[] = [];
+  let rawCount = 0;
+  let lastSeenId: number | null = null;
+  let exhausted = true;
+
+  for await (const msg of client.iterMessages(entity, {
+    offsetId: options.offsetId && options.offsetId > 0 ? options.offsetId : undefined,
+    search,
+  })) {
+    rawCount += 1;
+    lastSeenId = msg.id;
+
+    const info = extractTelegramVideoInfo(msg, channelTitle, category);
+    if (info) {
+      const displayTitle =
+        info.parsed.mediaType === 'episode'
+          ? info.parsed.cleanSeriesTitle || info.parsed.seriesTitle || info.parsed.episodeTitle
+          : info.parsed.episodeTitle;
+      const tgUri = `tg://${normalized}/${info.msgId}`;
+      const hash = crypto.createHash('md5').update(tgUri).digest('hex');
+      const tgThumbPath = path.join(thumbsDir, `${hash}_tg.jpg`);
+      const cachedThumbUrl = fs.existsSync(tgThumbPath)
+        ? `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(tgThumbPath)}`
+        : null;
+
+      items.push({
+        msgId: info.msgId,
+        fileName: info.fileName,
+        title: displayTitle,
+        mediaType: info.parsed.mediaType,
+        category: info.parsed.category,
+        seasonNumber: info.parsed.seasonNumber,
+        episodeNumber: info.parsed.episodeNumber,
+        year: info.parsed.year,
+        quality: info.quality,
+        duration: info.duration,
+        size: info.size,
+        width: info.width,
+        height: info.height,
+        videoCodec: info.videoCodec,
+        audioCodec: info.audioCodec,
+        date: info.date,
+        streamUrl: tgUri,
+        thumbnailUrl: cachedThumbUrl,
+      });
+    }
+
+    if (items.length >= limit || rawCount >= maxRawScan) {
+      exhausted = false;
+      break;
+    }
+  }
+
+  return {
+    channel: normalized,
+    title: channelTitle,
+    items,
+    nextOffsetId: !exhausted && lastSeenId ? lastSeenId : null,
+    hasMore: !exhausted && lastSeenId !== null,
+  };
+}
+
+export async function fetchTelegramThumbs(
+  channelInput: string,
+  msgIds: number[]
+): Promise<Record<number, string>> {
+  const uniqueIds = Array.from(new Set(msgIds.filter((id) => Number.isFinite(id) && id > 0)));
+  if (uniqueIds.length === 0) return {};
+
+  const normalized = normalizeChannelName(channelInput);
+  const client = await getClient();
+  const authorized = await client.isUserAuthorized();
+  if (!authorized) return {};
+
+  const entity = await resolveTelegramEntity(client, normalized);
+  const msgs = await client.getMessages(entity, { ids: uniqueIds });
+  const result: Record<number, string> = {};
+
+  const jobs = msgs.filter(
+    (m): m is Api.Message =>
+      Boolean(m) &&
+      m.media instanceof Api.MessageMediaDocument &&
+      m.media.document instanceof Api.Document &&
+      Boolean(m.media.document.thumbs?.length)
+  );
+
+  for (let i = 0; i < jobs.length; i += 6) {
+    const chunk = jobs.slice(i, i + 6);
+    await Promise.all(
+      chunk.map(async (msg) => {
+        const media = msg.media as Api.MessageMediaDocument;
+        const doc = media.document as Api.Document;
+        const tgUri = `tg://${normalized}/${msg.id}`;
+        const res = await downloadTelegramDocThumb(client, media, doc, tgUri);
+        if (res) {
+          result[msg.id] = res.url;
+        }
+      })
+    );
+  }
+
+  return result;
+}
+
+export async function importTelegramMessages(
+  channelInput: string,
+  msgIds: number[],
+  category: FolderCategory = 'auto',
+  profileId = 1
+): Promise<{ added: number; title: string }> {
+  const normalized = normalizeChannelName(channelInput);
+  const client = await getClient();
+  const authorized = await client.isUserAuthorized();
+  if (!authorized) {
+    throw new Error('Telegram account is not signed in');
+  }
+
+  const entity = await resolveTelegramEntity(client, normalized);
+  const channelTitle =
+    normalized === 'me'
+      ? 'Saved Messages'
+      : (entity as { title?: string; username?: string }).title ||
+        (entity as { username?: string }).username ||
+        normalized;
+
+  addTelegramChannel(normalized, channelTitle, category, profileId);
+
+  const uniqueIds = Array.from(new Set(msgIds.filter((id) => Number.isFinite(id) && id > 0)));
+  if (uniqueIds.length === 0) return { added: 0, title: channelTitle };
+
+  const msgs = await client.getMessages(entity, { ids: uniqueIds });
+  const seriesCache = new Map<string, number>();
+  const importedItems: Array<{ tgUri: string; media: Api.MessageMediaDocument; doc: Api.Document }> = [];
+  let added = 0;
+
+  for (const msg of msgs) {
+    if (!msg) continue;
+    const info = extractTelegramVideoInfo(msg, channelTitle, category);
+    if (!info) continue;
+
+    let seriesId: number | null = null;
+    if (info.parsed.mediaType === 'episode' && info.parsed.seriesTitle && info.parsed.cleanSeriesTitle) {
+      const sKey = `${info.parsed.category}::${info.parsed.seriesTitle.toLowerCase()}`;
+      seriesId = seriesCache.get(sKey) ?? null;
+      if (!seriesId) {
+        const series = upsertSeries({
+          title: info.parsed.seriesTitle,
+          cleanTitle: info.parsed.cleanSeriesTitle,
+          category: info.parsed.category === 'anime' ? 'anime' : 'series',
+          profileId,
+        });
+        seriesId = series.id;
+        seriesCache.set(sKey, seriesId);
+      }
+    }
+
+    const tgUri = `tg://${normalized}/${info.msgId}`;
+
+    upsertMediaItem({
+      profile_id: profileId,
+      series_id: seriesId,
+      folder_id: null,
+      title: info.parsed.episodeTitle,
+      file_path: tgUri,
+      stream_url: tgUri,
+      media_type: info.parsed.mediaType,
+      category: info.parsed.category,
+      season_number: info.parsed.seasonNumber,
+      episode_number: info.parsed.episodeNumber,
+      duration: info.duration,
+      video_codec: info.videoCodec,
+      audio_codec: info.audioCodec,
+      width: info.width,
+      height: info.height,
+      thumbnail_path: null,
+      year: info.parsed.year,
+      subtitles_json: '[]',
+    });
+    importedItems.push({ tgUri, media: info.media, doc: info.doc });
+    added += 1;
+  }
+
+  if (added > 0) {
+    await enrichLibraryMetadata(undefined, false, profileId);
+
+    // Fallback: persist Telegram doc.thumbs for any imported item still missing a poster
+    const allProfileItems = getAllProfileMedia(profileId);
+    const byStreamUrl = new Map(allProfileItems.map((m) => [m.stream_url || m.file_path, m]));
+    const seriesById = new Map(getAllSeries(profileId).map((s) => [s.id, s]));
+
+    for (const item of importedItems) {
+      const row = byStreamUrl.get(item.tgUri);
+      if (!row || row.poster_url || row.thumbnail_path) continue;
+      const thumb = await downloadTelegramDocThumb(client, item.media, item.doc, item.tgUri);
+      if (!thumb) continue;
+
+      updateMovieMetadata(row.id, { thumbnail_path: thumb.filePath });
+      if (row.series_id) {
+        const parentSeries = seriesById.get(row.series_id);
+        if (parentSeries && !parentSeries.poster_url && !parentSeries.backdrop_url) {
+          updateSeriesMetadata(row.series_id, {
+            poster_url: thumb.url,
+            backdrop_url: thumb.url,
+            metadata_source: 'telegram-thumb',
+          });
+          parentSeries.poster_url = thumb.url;
+          parentSeries.backdrop_url = thumb.url;
+        }
+      }
+    }
+  }
+
+  return { added, title: channelTitle };
 }
 
 const msgCache = new Map<string, { data: TelegramMediaDescriptor; ts: number }>();

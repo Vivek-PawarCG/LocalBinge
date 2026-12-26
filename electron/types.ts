@@ -1,5 +1,5 @@
 export type FolderCategory = 'auto' | 'movie' | 'series' | 'anime';
-export type MediaCategory = 'movie' | 'series' | 'anime' | 'stream';
+export type MediaCategory = 'movie' | 'series' | 'anime' | 'stream' | 'private';
 export type MediaType = 'movie' | 'episode' | 'stream';
 
 export interface LibraryFolder {
@@ -73,7 +73,7 @@ export interface SeriesItem {
   id: number;
   title: string;
   clean_title: string;
-  category: 'series' | 'anime';
+  category: 'series' | 'anime' | 'private';
   poster_url: string | null;
   backdrop_url: string | null;
   logo_url?: string | null;
@@ -140,6 +140,8 @@ export interface AppSettings {
   traktAccessToken?: string;
   downloadDir?: string;
   myCloudPins?: Record<string, string>;
+  privatePins?: Record<string, string>;
+  telegramPins?: Record<string, string>;
 }
 
 export interface ScanProgress {

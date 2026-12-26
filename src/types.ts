@@ -1,5 +1,5 @@
 export type FolderCategory = 'auto' | 'movie' | 'series' | 'anime';
-export type MediaCategory = 'movie' | 'series' | 'anime' | 'stream';
+export type MediaCategory = 'movie' | 'series' | 'anime' | 'stream' | 'private';
 export type MediaType = 'movie' | 'episode' | 'stream';
 
 export interface LibraryFolder {
@@ -73,7 +73,7 @@ export interface SeriesItem {
   id: number;
   title: string;
   clean_title: string;
-  category: 'series' | 'anime';
+  category: 'series' | 'anime' | 'private';
   poster_url: string | null;
   backdrop_url: string | null;
   logo_url?: string | null;
@@ -139,6 +139,8 @@ export interface AppSettings {
   traktAccessToken?: string;
   downloadDir?: string;
   myCloudPins?: Record<string, string>;
+  privatePins?: Record<string, string>;
+  telegramPins?: Record<string, string>;
 }
 
 export interface ScanProgress {
@@ -184,6 +186,35 @@ export interface TelegramDialogItem {
   id: string;
   title: string;
   username?: string;
+}
+
+export interface TelegramBrowseEntry {
+  msgId: number;
+  fileName: string;
+  title: string;
+  mediaType: MediaType;
+  category: MediaCategory;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  year: number | null;
+  quality: number;
+  duration: number;
+  size: number;
+  width: number | null;
+  height: number | null;
+  videoCodec: string;
+  audioCodec: string;
+  date: number;
+  streamUrl: string;
+  thumbnailUrl: string | null;
+}
+
+export interface TelegramBrowseResult {
+  channel: string;
+  title: string;
+  items: TelegramBrowseEntry[];
+  nextOffsetId: number | null;
+  hasMore: boolean;
 }
 
 export interface LibraryData {
@@ -304,6 +335,16 @@ declare global {
         ephemeralMovies?: MediaItem[];
         ephemeralSeries?: Array<{ series: SeriesItem; episodes: MediaItem[] }>;
       }>;
+      tgBrowseChannel: (
+        channel: string,
+        options?: { query?: string; offsetId?: number; limit?: number; category?: FolderCategory }
+      ) => Promise<TelegramBrowseResult>;
+      tgFetchThumbs: (channel: string, msgIds: number[]) => Promise<Record<number, string>>;
+      tgImportMessages: (
+        channel: string,
+        msgIds: number[],
+        category?: FolderCategory
+      ) => Promise<{ added: number; title: string }>;
       tbStatus: () => Promise<{
         connected: boolean;
         user?: string;

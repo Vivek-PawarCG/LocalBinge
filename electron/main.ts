@@ -82,8 +82,11 @@ import {
   TeraBoxEntry,
 } from './terabox';
 import {
+  browseTelegramChannel,
   commitEphemeralMedia,
+  fetchTelegramThumbs,
   getTelegramStatus,
+  importTelegramMessages,
   listJoinedTelegramDialogs,
   logoutTelegram,
   scanAllTelegramChannels,
@@ -779,6 +782,22 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('tg-search-channels', (_event, query: string) =>
     searchAndFetchTelegramChannels(query, activeProfileId)
+  );
+  ipcMain.handle(
+    'tg-browse-channel',
+    (
+      _event,
+      channel: string,
+      options?: { query?: string; offsetId?: number; limit?: number; category?: FolderCategory }
+    ) => browseTelegramChannel(channel, options)
+  );
+  ipcMain.handle('tg-fetch-thumbs', (_event, channel: string, msgIds: number[]) =>
+    fetchTelegramThumbs(channel, msgIds)
+  );
+  ipcMain.handle(
+    'tg-import-messages',
+    (_event, channel: string, msgIds: number[], category?: FolderCategory) =>
+      importTelegramMessages(channel, msgIds, category ?? 'auto', activeProfileId)
   );
   ipcMain.handle('commit-ephemeral-media', (_event, item: import('./types').MediaItem) =>
     commitEphemeralMedia(item, activeProfileId)

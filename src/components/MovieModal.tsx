@@ -227,6 +227,7 @@ export const MovieModal: React.FC<MovieModalProps> = ({
                   <option value="anime">Category: Anime</option>
                   <option value="series">Category: Series</option>
                   <option value="stream">Category: Stream</option>
+                  <option value="private">Category: Private</option>
                 </select>
               )}
             </div>

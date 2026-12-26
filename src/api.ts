@@ -11,6 +11,7 @@ import {
   SeriesItem,
   SubtitleTrack,
   TelegramChannel,
+  TelegramBrowseResult,
   TelegramDialogItem,
   TelegramStatus,
   UpdateStatus,
@@ -355,6 +356,25 @@ export const api = {
   }> => {
     if (window.bingeflix) return window.bingeflix.tgSearchChannels(query);
     return { added: 0, matched: 0 };
+  },
+  tgBrowseChannel: async (
+    channel: string,
+    options?: { query?: string; offsetId?: number; limit?: number; category?: FolderCategory }
+  ): Promise<TelegramBrowseResult> => {
+    if (window.bingeflix) return window.bingeflix.tgBrowseChannel(channel, options);
+    return { channel, title: channel, items: [], nextOffsetId: null, hasMore: false };
+  },
+  tgFetchThumbs: async (channel: string, msgIds: number[]): Promise<Record<number, string>> => {
+    if (window.bingeflix) return window.bingeflix.tgFetchThumbs(channel, msgIds);
+    return {};
+  },
+  tgImportMessages: async (
+    channel: string,
+    msgIds: number[],
+    category?: FolderCategory
+  ): Promise<{ added: number; title: string }> => {
+    if (window.bingeflix) return window.bingeflix.tgImportMessages(channel, msgIds, category);
+    return { added: 0, title: channel };
   },
   commitEphemeralMedia: async (item: import('./types').MediaItem) => {
     if (window.bingeflix) return window.bingeflix.commitEphemeralMedia(item);

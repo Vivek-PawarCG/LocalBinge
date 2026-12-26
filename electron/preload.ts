@@ -82,6 +82,14 @@ contextBridge.exposeInMainWorld('bingeflix', {
   tgRemoveChannel: (id: number, channel: string) =>
     ipcRenderer.invoke('tg-remove-channel', id, channel),
   tgSearchChannels: (query: string) => ipcRenderer.invoke('tg-search-channels', query),
+  tgBrowseChannel: (
+    channel: string,
+    options?: { query?: string; offsetId?: number; limit?: number; category?: FolderCategory }
+  ) => ipcRenderer.invoke('tg-browse-channel', channel, options),
+  tgFetchThumbs: (channel: string, msgIds: number[]) =>
+    ipcRenderer.invoke('tg-fetch-thumbs', channel, msgIds),
+  tgImportMessages: (channel: string, msgIds: number[], category?: FolderCategory) =>
+    ipcRenderer.invoke('tg-import-messages', channel, msgIds, category),
   tbStatus: () => ipcRenderer.invoke('tb-status'),
   tbLogin: () => ipcRenderer.invoke('tb-login'),
   tbSetCookie: (ndus: string) => ipcRenderer.invoke('tb-set-cookie', ndus),

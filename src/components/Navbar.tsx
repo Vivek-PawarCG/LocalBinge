@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   FolderPlus,
+  Heart,
   Link as LinkIcon,
+  Lock,
   Menu,
   Pause,
   Play,
@@ -17,7 +19,7 @@ import {
 import { isElectron } from '../api';
 import { Profile, ScanProgress } from '../types';
 
-export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'mylist' | 'streams' | 'cloud' | 'stats';
+export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'private' | 'mylist' | 'streams' | 'cloud' | 'telegram' | 'stats';
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -80,9 +82,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'series', label: 'Series' },
     { id: 'anime', label: 'Anime' },
     { id: 'movies', label: 'Movies' },
-    { id: 'mylist', label: 'My List' },
+    { id: 'private', label: 'Private' },
     { id: 'stats', label: 'My LocalBinge' },
     { id: 'streams', label: 'Stream URLs' },
+    ...(isElectron() ? [{ id: 'telegram' as NavTab, label: 'Telegram' }] : []),
     ...(isElectron() ? [{ id: 'cloud' as NavTab, label: 'My Cloud' }] : []),
   ];
 
@@ -257,6 +260,27 @@ export const Navbar: React.FC<NavbarProps> = ({
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => handleTabClick('mylist')}
+            title="My List"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              border: activeTab === 'mylist' ? '1px solid rgba(229,9,20,0.65)' : '1px solid transparent',
+              background: activeTab === 'mylist' ? 'rgba(229,9,20,0.16)' : 'transparent',
+              color: activeTab === 'mylist' ? '#ff4d58' : '#d4d4d8',
+              cursor: 'pointer',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <Heart size={18} fill={activeTab === 'mylist' ? '#ff4d58' : 'none'} />
+          </button>
 
           <div ref={profileMenuRef} style={{ position: 'relative' }}>
             <button
