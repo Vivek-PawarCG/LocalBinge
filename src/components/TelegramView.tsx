@@ -25,6 +25,7 @@ import {
 import { api } from '../api';
 import {
   FolderCategory,
+  MediaCategory,
   MediaItem,
   TelegramBrowseEntry,
   TelegramChannel,
@@ -122,6 +123,11 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
   const [fetchingIds, setFetchingIds] = useState<Set<number>>(new Set());
   const [fetchedIds, setFetchedIds] = useState<Set<number>>(new Set());
   const [streamingMsgId, setStreamingMsgId] = useState<number | null>(null);
+  const [fetchPrompt, setFetchPrompt] = useState<{
+    msgIds: number[];
+    label: string;
+    suggested: MediaCategory;
+  } | null>(null);
   const [scanningFull, setScanningFull] = useState(false);
   const [banner, setBanner] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
 
@@ -265,7 +271,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
     return () => observer.disconnect();
   }, [selectedChannel, loadingItems, loadingMore, hasMore, items.length, handleLoadMore]);
 
-  const handleImportIds = async (msgIds: number[]) => {
+  const handleImportIds = async (msgIds: number[], targetCategory?: FolderCategory | MediaCategory) => {
     if (!selectedChannel || msgIds.length === 0 || importing) return;
     setImporting(true);
     setFetchingIds((prev) => new Set([...prev, ...msgIds]));
@@ -274,7 +280,7 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
       const res = await api.tgImportMessages(
         selectedChannel.channel,
         msgIds,
-        selectedChannel.category
+        targetCategory ?? selectedChannel.category
       );
       setSelectedIds(new Set());
       setFetchedIds((prev) => new Set([...prev, ...msgIds]));
@@ -909,7 +915,15 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                     className="btn-primary"
                     disabled={importing}
                     style={{ padding: '8px 14px', fontSize: 12.5, background: '#2AABEE', color: '#000' }}
-                    onClick={() => void handleImportIds(Array.from(selectedIds))}
+                    onClick={() => {
+                      const ids = Array.from(selectedIds);
+                      const first = items.find((i) => i.msgId === ids[0]);
+                      setFetchPrompt({
+                        msgIds: ids,
+                        label: `${ids.length} selected ${ids.length === 1 ? 'item' : 'items'}`,
+                        suggested: first?.category || 'movie',
+                      });
+                    }}
                   >
                     {importing ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
                     <span>
@@ -1163,7 +1177,13 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                             ? { borderColor: 'rgba(34,197,94,0.45)', color: '#86efac', background: 'rgba(34,197,94,0.12)' }
                             : {}),
                         }}
-                        onClick={() => void handleImportIds([item.msgId])}
+                        onClick={() =>
+                          setFetchPrompt({
+                            msgIds: [item.msgId],
+                            label: item.title,
+                            suggested: item.category,
+                          })
+                        }
                         title="Fetch this video & poster to your library"
                       >
                         {fetchingIds.has(item.msgId) ? (
@@ -1304,7 +1324,13 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                         ? { borderColor: 'rgba(34,197,94,0.45)', color: '#86efac', background: 'rgba(34,197,94,0.12)' }
                         : {}),
                     }}
-                    onClick={() => void handleImportIds([item.msgId])}
+                    onClick={() =>
+                      setFetchPrompt({
+                        msgIds: [item.msgId],
+                        label: item.title,
+                        suggested: item.category,
+                      })
+                    }
                   >
                     {fetchingIds.has(item.msgId) ? (
                       <>
@@ -1354,6 +1380,101 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
               {loadingMore ? <Loader2 size={15} className="spin" /> : null}
               <span>{loadingMore ? 'Loading more...' : 'Load More Videos'}</span>
             </button>
+          </div>
+        )}
+
+        {fetchPrompt && (
+          <div
+            onClick={() => setFetchPrompt(null)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(0,0,0,0.72)',
+              backdropFilter: 'blur(6px)',
+              zIndex: 500,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 20,
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: 420,
+                background: '#16161d',
+                border: '1px solid rgba(255,255,255,0.12)',
+                borderRadius: 16,
+                padding: 22,
+                boxShadow: '0 24px 60px rgba(0,0,0,0.75)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800 }}>Where to add?</h3>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ padding: 6 }}
+                  onClick={() => setFetchPrompt(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <p
+                style={{
+                  margin: '0 0 16px',
+                  fontSize: 13,
+                  color: '#9ca3af',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+                title={fetchPrompt.label}
+              >
+                Choose a category for <strong style={{ color: '#fff' }}>{fetchPrompt.label}</strong>:
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                {(
+                  [
+                    { id: 'movie' as MediaCategory, label: 'Movies', icon: Film, accent: '#2AABEE' },
+                    { id: 'series' as MediaCategory, label: 'Series', icon: Tv, accent: '#8b5cf6' },
+                    { id: 'anime' as MediaCategory, label: 'Anime', icon: Film, accent: '#f59e0b' },
+                    { id: 'private' as MediaCategory, label: 'Private', icon: Lock, accent: '#e50914' },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const isSuggested = fetchPrompt.suggested === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        const target = fetchPrompt;
+                        setFetchPrompt(null);
+                        void handleImportIds(target.msgIds, opt.id);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '12px 14px',
+                        borderRadius: 10,
+                        background: isSuggested ? 'rgba(255,255,255,0.08)' : '#1e1e28',
+                        border: `1px solid ${isSuggested ? opt.accent : 'rgba(255,255,255,0.1)'}`,
+                        color: '#fff',
+                        fontSize: 14,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Icon size={17} color={opt.accent} />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
       </div>

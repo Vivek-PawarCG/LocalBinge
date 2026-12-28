@@ -286,7 +286,6 @@ export const MyCloudView: React.FC<MyCloudViewProps> = ({
     const uri = `terabox-own://${encodeURIComponent(entry.fsId)}?path=${encodeURIComponent(entry.path)}`;
     const synthetic: MediaItem = {
       id: -Math.abs(entry.fsId.split('').reduce((a, c) => a + c.charCodeAt(0), 1000)),
-      profile_id: 1,
       series_id: null,
       folder_id: null,
       title: cleanVideoTitle(entry.name),
@@ -648,8 +647,15 @@ export const MyCloudView: React.FC<MyCloudViewProps> = ({
             value={ndusInput}
             onChange={(e) => setNdusInput(e.target.value)}
           />
-          <button type="submit" className="icon-btn primary" disabled={loggingIn}>
-            Save Cookie
+          <button type="submit" className="icon-btn primary" disabled={loggingIn} style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {loggingIn ? (
+              <>
+                <Loader2 size={14} className="spin" />
+                <span>Verifying...</span>
+              </>
+            ) : (
+              <span>Save Cookie</span>
+            )}
           </button>
         </form>
       )}

@@ -1398,7 +1398,7 @@ export async function fetchTelegramThumbs(
 export async function importTelegramMessages(
   channelInput: string,
   msgIds: number[],
-  category: FolderCategory = 'auto',
+  category: FolderCategory | MediaCategory = 'auto',
   profileId = 1
 ): Promise<{ added: number; title: string }> {
   const normalized = normalizeChannelName(channelInput);
@@ -1416,7 +1416,9 @@ export async function importTelegramMessages(
         (entity as { username?: string }).username ||
         normalized;
 
-  addTelegramChannel(normalized, channelTitle, category, profileId);
+  const channelCategory: FolderCategory =
+    category === 'movie' || category === 'series' || category === 'anime' ? category : 'auto';
+  addTelegramChannel(normalized, channelTitle, channelCategory, profileId);
 
   const uniqueIds = Array.from(new Set(msgIds.filter((id) => Number.isFinite(id) && id > 0)));
   if (uniqueIds.length === 0) return { added: 0, title: channelTitle };
@@ -1428,9 +1430,9 @@ export async function importTelegramMessages(
 
   for (const msg of msgs) {
     if (!msg) continue;
-    const info = extractTelegramVideoInfo(msg, channelTitle, category);
+    const info = extractTelegramVideoInfo(msg, channelTitle, channelCategory);
     if (!info) {
-      const tbInfo = extractTeraBoxPostInfo(msg, channelTitle, category);
+      const tbInfo = extractTeraBoxPostInfo(msg, channelTitle, channelCategory);
       if (!tbInfo) continue;
       try {
         const tbItems = await resolveTeraBoxShare(tbInfo.teraboxUrl);
@@ -1438,22 +1440,56 @@ export async function importTelegramMessages(
         const photoThumb = msg.media instanceof Api.MessageMediaPhoto
           ? await downloadTelegramPhotoThumb(client, msg, tgUri)
           : null;
-        for (const tb of tbItems) {
+        for (let idx = 0; idx < tbItems.length; idx++) {
+          const tb = tbItems[idx];
           const displayTitle =
             tbItems.length === 1 && tbInfo.parsed.episodeTitle
               ? tbInfo.parsed.episodeTitle
               : tb.fileName.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || 'TeraBox Video';
+          const targetCat: MediaCategory =
+            category === 'private'
+              ? 'private'
+              : category === 'movie'
+              ? 'movie'
+              : category === 'series'
+              ? 'series'
+              : category === 'anime'
+              ? 'anime'
+              : tbInfo.parsed.category === 'anime'
+              ? 'anime'
+              : 'stream';
+          const targetType: MediaType =
+            category === 'movie' ? 'movie' : category === 'series' ? 'episode' : 'stream';
+
+          let tbSeriesId: number | null = null;
+          if (targetType === 'episode') {
+            const sTitle = tbInfo.parsed.seriesTitle || displayTitle;
+            const sClean = tbInfo.parsed.cleanSeriesTitle || sTitle.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+            const sKey = `${targetCat}::${sClean}`;
+            tbSeriesId = seriesCache.get(sKey) ?? null;
+            if (!tbSeriesId) {
+              const series = upsertSeries({
+                title: sTitle,
+                cleanTitle: sClean,
+                category: 'series',
+                profileId,
+              });
+              tbSeriesId = series.id;
+              seriesCache.set(sKey, tbSeriesId);
+            }
+          }
+
           upsertMediaItem({
             profile_id: profileId,
-            series_id: null,
+            series_id: tbSeriesId,
             folder_id: null,
             title: displayTitle,
             file_path: tb.tbUri,
             stream_url: tb.tbUri,
-            media_type: 'stream',
-            category: tbInfo.parsed.category === 'anime' ? 'anime' : 'stream',
-            season_number: null,
-            episode_number: null,
+            media_type: targetType,
+            category: targetCat,
+            season_number: targetType === 'episode' ? (tbInfo.parsed.seasonNumber ?? 1) : null,
+            episode_number: targetType === 'episode' ? (tbInfo.parsed.episodeNumber ?? idx + 1) : null,
             duration: 0,
             video_codec: 'h264',
             audio_codec: 'aac',
@@ -1473,15 +1509,26 @@ export async function importTelegramMessages(
       continue;
     }
 
+    const finalCategory: MediaCategory =
+      category === 'private'
+        ? 'private'
+        : category === 'movie' || category === 'series' || category === 'anime'
+        ? category
+        : info.parsed.category;
+    const finalMediaType: MediaType =
+      category === 'movie' ? 'movie' : info.parsed.mediaType;
+
     let seriesId: number | null = null;
-    if (info.parsed.mediaType === 'episode' && info.parsed.seriesTitle && info.parsed.cleanSeriesTitle) {
-      const sKey = `${info.parsed.category}::${info.parsed.seriesTitle.toLowerCase()}`;
+    if (finalMediaType === 'episode' && info.parsed.seriesTitle && info.parsed.cleanSeriesTitle) {
+      const seriesCat: 'series' | 'anime' | 'private' =
+        finalCategory === 'private' ? 'private' : finalCategory === 'anime' ? 'anime' : 'series';
+      const sKey = `${seriesCat}::${info.parsed.seriesTitle.toLowerCase()}`;
       seriesId = seriesCache.get(sKey) ?? null;
       if (!seriesId) {
         const series = upsertSeries({
           title: info.parsed.seriesTitle,
           cleanTitle: info.parsed.cleanSeriesTitle,
-          category: info.parsed.category === 'anime' ? 'anime' : 'series',
+          category: seriesCat,
           profileId,
         });
         seriesId = series.id;
@@ -1498,8 +1545,8 @@ export async function importTelegramMessages(
       title: info.parsed.episodeTitle,
       file_path: tgUri,
       stream_url: tgUri,
-      media_type: info.parsed.mediaType,
-      category: info.parsed.category,
+      media_type: finalMediaType,
+      category: finalCategory,
       season_number: info.parsed.seasonNumber,
       episode_number: info.parsed.episodeNumber,
       duration: info.duration,

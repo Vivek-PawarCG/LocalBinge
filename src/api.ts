@@ -375,7 +375,7 @@ export const api = {
   tgImportMessages: async (
     channel: string,
     msgIds: number[],
-    category?: FolderCategory
+    category?: FolderCategory | MediaCategory
   ): Promise<{ added: number; title: string }> => {
     if (window.bingeflix) return window.bingeflix.tgImportMessages(channel, msgIds, category);
     return { added: 0, title: channel };

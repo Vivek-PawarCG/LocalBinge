@@ -140,6 +140,11 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   locked={locked}
                   serverPort={serverPort}
                   onClick={() => (locked ? onUnlockCloud?.() : onPlayMedia(item))}
+                  onRemoveContinue={async () => {
+                    await api.removeFromContinueWatching(item.id, profile.id);
+                    const updated = await api.getWatchStats(profile.id);
+                    setStats(updated);
+                  }}
                 />
               );
             })}

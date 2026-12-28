@@ -361,7 +361,7 @@ export function removeFolder(folderId: number): void {
 export function upsertSeries(params: {
   title: string;
   cleanTitle: string;
-  category: 'series' | 'anime';
+  category: 'series' | 'anime' | 'private';
   profileId?: number;
 }): SeriesItem {
   const pid = params.profileId ?? 1;

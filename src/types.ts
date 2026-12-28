@@ -350,7 +350,7 @@ declare global {
       tgImportMessages: (
         channel: string,
         msgIds: number[],
-        category?: FolderCategory
+        category?: FolderCategory | MediaCategory
       ) => Promise<{ added: number; title: string }>;
       tbStatus: () => Promise<{
         connected: boolean;

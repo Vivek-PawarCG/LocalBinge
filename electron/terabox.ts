@@ -164,7 +164,7 @@ function isVideoFileName(name: string, category?: number): boolean {
   return VIDEO_EXTS.some((ext) => lower.endsWith(ext));
 }
 
-export async function getTeraBoxCookieHeader(targetUrl = 'https://www.terabox.com'): Promise<string> {
+export async function getTeraBoxCookieHeader(targetUrl = 'https://www.1024terabox.com'): Promise<string> {
   try {
     const ses = session.fromPartition(getTeraBoxPartition());
     const allCookies = await ses.cookies.get({});
@@ -187,7 +187,7 @@ export async function setTeraBoxNdusCookie(ndusValue: string): Promise<TeraBoxSt
   if (!clean) throw new Error('Please paste a valid ndus cookie value.');
   const ses = session.fromPartition(getTeraBoxPartition());
   const exp = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
-  for (const domain of ['.terabox.com', '.1024terabox.com', '.1024tera.com', '.teraboxapp.com']) {
+  for (const domain of ['.1024terabox.com', '.1024tera.com', '.teraboxapp.com']) {
     await ses.cookies.set({
       url: `https://www${domain}`,
       name: 'ndus',
@@ -302,7 +302,7 @@ export async function openTeraBoxLoginWindow(): Promise<TeraBoxStatus> {
       void finish();
     });
     win.webContents.setUserAgent(DEFAULT_UA);
-    void win.loadURL('https://www.terabox.com');
+    void win.loadURL('https://www.1024terabox.com');
   });
 }
 
@@ -379,8 +379,7 @@ export async function listTeraBoxFolder(dir = '/'): Promise<TeraBoxEntry[]> {
 
   if (!json || json.errno !== 0 || !Array.isArray(json.list)) {
     throw new Error(
-      `Could not read TeraBox folder (errno=${json?.errno ?? 'unknown'}${
-        json?.errmsg ? `: ${json.errmsg}` : ''
+      `Could not read TeraBox folder (errno=${json?.errno ?? 'unknown'}${json?.errmsg ? `: ${json.errmsg}` : ''
       } — try Disconnect and reconnect TeraBox).`
     );
   }
@@ -564,6 +563,17 @@ function buildStreamingM3u8Url(
   return `${origin}/share/streaming?${params.toString()}`;
 }
 
+function isShortPreviewM3u8(m3u8Text: string): boolean {
+  const matches = m3u8Text.match(/#EXTINF:([\d.]+)/g);
+  if (!matches || matches.length === 0) return false;
+  let total = 0;
+  for (const m of matches) {
+    const val = parseFloat(m.slice(8));
+    if (Number.isFinite(val)) total += val;
+  }
+  return total > 0 && total <= 45;
+}
+
 function normalizeItems(
   origin: string,
   surl: string,
@@ -613,22 +623,27 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
     try {
       return new URL(shareUrl).origin;
     } catch {
-      return 'https://www.terabox.com';
+      return 'https://www.1024terabox.com';
     }
   })();
 
   const persistedCookies = await getTeraBoxCookieHeader(shareUrl);
+  const normalizedOrigin = /terabox\.com$/i.test(parsedOrigin)
+    ? 'https://www.1024terabox.com'
+    : parsedOrigin;
   const origins = Array.from(
-    new Set([parsedOrigin, 'https://www.terabox.com', 'https://www.1024tera.com'])
+    new Set([normalizedOrigin, 'https://www.1024terabox.com', 'https://www.1024tera.com', 'https://www.terabox.com'])
   );
 
+  const hasAuthCookie = /\bndus=/i.test(persistedCookies);
   for (const origin of origins) {
+    const originShareUrl = `${origin}/s/${surl}`;
     try {
       const apiUrl = `${origin}/api/shorturlinfo?shorturl=${encodeURIComponent(surl)}&root=1`;
       const res = await fetch(apiUrl, {
         headers: {
           'User-Agent': DEFAULT_UA,
-          Referer: shareUrl,
+          Referer: originShareUrl,
           Accept: 'application/json, text/plain, */*',
           ...(persistedCookies ? { Cookie: persistedCookies } : {}),
         },
@@ -649,7 +664,7 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
               fileList[0].path
             )}&root=0&page=1&num=100`,
             {
-              headers: { 'User-Agent': DEFAULT_UA, Referer: shareUrl, Cookie: cookieHeader },
+              headers: { 'User-Agent': DEFAULT_UA, Referer: originShareUrl, Cookie: cookieHeader },
               signal: AbortSignal.timeout(8000),
             }
           );
@@ -674,7 +689,7 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
               `[${f.fs_id}]`
             )}&shareid=${encodeURIComponent(String(json.shareid))}&uk=${encodeURIComponent(String(json.uk))}`;
             const dlRes = await fetch(dlUrl, {
-              headers: { 'User-Agent': DEFAULT_UA, Referer: shareUrl, Cookie: cookieHeader },
+              headers: { 'User-Agent': DEFAULT_UA, Referer: originShareUrl, Cookie: cookieHeader },
               signal: AbortSignal.timeout(6000),
             });
             if (dlRes.ok) {
@@ -695,12 +710,17 @@ async function resolveViaDirectApi(surl: string, shareUrl: string): Promise<Tera
           if (!m3u8Url) continue;
           try {
             const sr = await fetch(m3u8Url, {
-              headers: { 'User-Agent': DEFAULT_UA, Referer: shareUrl, Cookie: cookieHeader },
+              headers: { 'User-Agent': DEFAULT_UA, Referer: originShareUrl, Cookie: cookieHeader },
               signal: AbortSignal.timeout(6000),
             });
             if (sr.ok) {
               const txt = await sr.text();
               if (txt.trimStart().startsWith('#EXTM3U')) {
+                // If logged in with ndus and /share/streaming only returned a <=45s guest preview,
+                // skip it so resolveViaHiddenBrowser can capture the full authenticated stream.
+                if (hasAuthCookie && isShortPreviewM3u8(txt)) {
+                  continue;
+                }
                 f.dlink = m3u8Url;
               }
             }
@@ -764,7 +784,7 @@ async function resolveViaHiddenBrowser(surl: string, shareUrl: string): Promise<
       try {
         return new URL(currentUrl).origin;
       } catch {
-        return 'https://www.terabox.com';
+        return 'https://www.1024terabox.com';
       }
     })();
 
@@ -834,7 +854,7 @@ export async function resolveTeraBoxShare(rawUrl: string): Promise<TeraBoxResolv
   if (!surl) {
     throw new Error('Could not extract TeraBox share ID from this URL.');
   }
-  const shareUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://www.terabox.com/s/${surl}`;
+  const shareUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://www.1024terabox.com/s/${surl}`;
 
   try {
     const fast = await resolveViaDirectApi(surl, shareUrl);
@@ -862,7 +882,7 @@ export async function resolveTeraBoxStream(tbUri: string): Promise<TeraBoxResolv
 
   const surl = extractTeraBoxShortUrl(tbUri);
   if (!surl) return null;
-  for (const host of ['https://www.terabox.com', 'https://terasharelink.com', 'https://www.1024terabox.com']) {
+  for (const host of ['https://www.1024terabox.com', 'https://terasharelink.com', 'https://www.terabox.com']) {
     try {
       const items = await resolveTeraBoxShare(`${host}/s/${surl}`);
       const found = items.find((i) => i.tbUri === tbUri) || items[0];

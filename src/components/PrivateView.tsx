@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckSquare,
   KeyRound,
   Lock,
+  Search,
   ShieldCheck,
   Trash2,
   X,
@@ -61,6 +62,53 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedItems, setSelectedItems] = useState<Array<{ type: 'media' | 'series'; id: number }>>([]);
   const [moveTarget, setMoveTarget] = useState<MediaCategory>('movie');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'movies' | 'series' | 'streams'>('all');
+  const [searchFilter, setSearchFilter] = useState('');
+  const [sortBy, setSortBy] = useState<'added_desc' | 'title_asc' | 'year_desc'>('added_desc');
+
+  const q = searchFilter.trim().toLowerCase();
+
+  const sortItems = <T extends { title: string; year: number | null; added_at?: string; updated_at?: string }>(
+    arr: T[]
+  ): T[] => {
+    return [...arr].sort((a, b) => {
+      if (sortBy === 'title_asc') return a.title.localeCompare(b.title);
+      if (sortBy === 'year_desc') return (b.year ?? -1) - (a.year ?? -1) || a.title.localeCompare(b.title);
+      const da = Date.parse(a.added_at || a.updated_at || '') || 0;
+      const db = Date.parse(b.added_at || b.updated_at || '') || 0;
+      return db - da;
+    });
+  };
+
+  const filteredSeries = useMemo(() => {
+    if (typeFilter !== 'all' && typeFilter !== 'series') return [];
+    const base = q
+      ? privateSeries.filter(
+          (s) => s.title.toLowerCase().includes(q) || (s.genres || '').toLowerCase().includes(q)
+        )
+      : privateSeries;
+    return sortItems(base);
+  }, [privateSeries, typeFilter, q, sortBy]);
+
+  const filteredMovies = useMemo(() => {
+    if (typeFilter !== 'all' && typeFilter !== 'movies') return [];
+    const base = q
+      ? privateMovies.filter(
+          (m) => m.title.toLowerCase().includes(q) || (m.genres || '').toLowerCase().includes(q)
+        )
+      : privateMovies;
+    return sortItems(base);
+  }, [privateMovies, typeFilter, q, sortBy]);
+
+  const filteredStreams = useMemo(() => {
+    if (typeFilter !== 'all' && typeFilter !== 'streams') return [];
+    const base = q
+      ? privateStreams.filter(
+          (st) => st.title.toLowerCase().includes(q) || (st.genres || '').toLowerCase().includes(q)
+        )
+      : privateStreams;
+    return sortItems(base);
+  }, [privateStreams, typeFilter, q, sortBy]);
 
   const isSelected = (type: 'media' | 'series', id: number) =>
     selectedItems.some((i) => i.type === type && i.id === id);
@@ -282,12 +330,12 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
                 className="icon-btn"
                 onClick={() => {
                   const all: Array<{ type: 'media' | 'series'; id: number }> = [];
-                  privateSeries.forEach((s) => all.push({ type: 'series', id: s.id }));
-                  privateMovies.forEach((m) => {
+                  filteredSeries.forEach((s) => all.push({ type: 'series', id: s.id }));
+                  filteredMovies.forEach((m) => {
                     const vids = m.versions?.length ? m.versions.map((v) => v.id) : [m.id];
                     vids.forEach((vid) => all.push({ type: 'media', id: vid }));
                   });
-                  privateStreams.forEach((st) => all.push({ type: 'media', id: st.id }));
+                  filteredStreams.forEach((st) => all.push({ type: 'media', id: st.id }));
                   setSelectedItems(all);
                 }}
               >
@@ -416,6 +464,85 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
         </form>
       )}
 
+      {totalCount > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginBottom: 18,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {(
+              [
+                { id: 'all', label: `All (${totalCount})` },
+                { id: 'movies', label: `Movies (${privateMovies.length})` },
+                { id: 'series', label: `Series (${privateSeries.length})` },
+                { id: 'streams', label: `Streams (${privateStreams.length})` },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                className={`icon-btn ${typeFilter === pill.id ? 'primary' : ''}`}
+                style={{ padding: '6px 12px', fontSize: 12.5 }}
+                onClick={() => setTypeFilter(pill.id)}
+              >
+                <span>{pill.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={14}
+                style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#9ca3af' }}
+              />
+              <input
+                className="form-input"
+                style={{ width: 210, padding: '6px 28px 6px 32px', fontSize: 13 }}
+                placeholder="Filter private..."
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+              />
+              {searchFilter && (
+                <button
+                  type="button"
+                  onClick={() => setSearchFilter('')}
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#9ca3af',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            <select
+              className="form-select"
+              style={{ width: 'auto', padding: '6px 10px', fontSize: 13 }}
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'added_desc' | 'title_asc' | 'year_desc')}
+            >
+              <option value="added_desc">Recently Added</option>
+              <option value="title_asc">Title (A–Z)</option>
+              <option value="year_desc">Release Year</option>
+            </select>
+          </div>
+        </div>
+      )}
+
       {totalCount === 0 ? (
         <div className="empty-state" style={{ marginTop: 40 }}>
           <Lock size={44} style={{ opacity: 0.45 }} />
@@ -424,9 +551,15 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
             Move any movie, series, anime, or stream into <strong>Private</strong> using Select Multiple or the item&apos;s category menu.
           </p>
         </div>
+      ) : filteredSeries.length + filteredMovies.length + filteredStreams.length === 0 ? (
+        <div className="empty-state" style={{ marginTop: 40 }}>
+          <Search size={36} style={{ opacity: 0.45 }} />
+          <h2>No Matching Private Items</h2>
+          <p>Try clearing the search or switching the category filter.</p>
+        </div>
       ) : (
         <div className="media-grid" style={{ padding: 0 }}>
-          {privateSeries.map((s) => (
+          {filteredSeries.map((s) => (
             <MediaCard
               key={`priv-s-${s.id}`}
               series={s}
@@ -439,7 +572,7 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
               onDelete={() => onDeleteSeries(s.id, s.title)}
             />
           ))}
-          {privateMovies.map((m) => (
+          {filteredMovies.map((m) => (
             <MediaCard
               key={`priv-m-${m.id}`}
               media={m}
@@ -451,7 +584,7 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
               onDelete={() => onDeleteMedia(m.id, m.title)}
             />
           ))}
-          {privateStreams.map((st) => (
+          {filteredStreams.map((st) => (
             <MediaCard
               key={`priv-st-${st.id}`}
               media={st}

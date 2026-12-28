@@ -697,9 +697,14 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
                       onPress={() => void handleSaveCookie()}
                       disabled={savingCookie}
                     >
-                      <Text style={styles.primaryBtnText}>
-                        {savingCookie ? 'Saving...' : 'Save Cookie'}
-                      </Text>
+                      {savingCookie ? (
+                        <>
+                          <ActivityIndicator size="small" color="#fff" />
+                          <Text style={styles.primaryBtnText}>Verifying &amp; Saving...</Text>
+                        </>
+                      ) : (
+                        <Text style={styles.primaryBtnText}>Save Cookie</Text>
+                      )}
                     </TouchableOpacity>
                   </View>
                 )}

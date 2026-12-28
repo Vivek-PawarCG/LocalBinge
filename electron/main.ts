@@ -800,7 +800,7 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle(
     'tg-import-messages',
-    (_event, channel: string, msgIds: number[], category?: FolderCategory) =>
+    (_event, channel: string, msgIds: number[], category?: FolderCategory | MediaCategory) =>
       importTelegramMessages(channel, msgIds, category ?? 'auto', activeProfileId)
   );
   ipcMain.handle('commit-ephemeral-media', (_event, item: import('./types').MediaItem) =>
