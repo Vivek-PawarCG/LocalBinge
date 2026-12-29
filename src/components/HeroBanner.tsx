@@ -142,18 +142,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     badge = 'Continue Watching';
     title = isEp ? c.series_title || c.title : c.title;
     logoUrl = (isEp ? c.series_logo : c.logo_url) || '';
-    const epTag =
-      isEp && c.season_number != null && c.episode_number != null
-        ? `S${String(c.season_number).padStart(2, '0')}E${String(c.episode_number).padStart(
-            2,
-            '0'
-          )} • ${c.title}`
-        : '';
-    const remaining =
-      c.duration > 0 && c.position
-        ? `${formatTime(Math.max(0, c.duration - c.position))} left`
-        : `At ${formatTime(c.position || 0)}`;
-    meta = [epTag, remaining].filter(Boolean).join('  •  ');
+    meta = [c.year, c.genres].filter(Boolean).join('  •  ');
     overview =
       c.overview ||
       (isEp
@@ -175,10 +164,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     title = s.title;
     logoUrl = s.logo_url || '';
     meta = [
+      s.rating ? `★ ${s.rating}` : null,
       s.year,
       s.genres,
-      s.rating ? `★ ${s.rating}` : null,
-      s.episode_count ? `${s.episode_count} Episodes` : null,
     ]
       .filter(Boolean)
       .join('  •  ');
@@ -193,7 +181,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     badge = 'Featured Movie';
     title = m.title;
     logoUrl = m.logo_url || '';
-    meta = [m.year, m.duration ? formatTime(m.duration) : null].filter(Boolean).join('  •  ');
+    meta = [m.year, m.genres].filter(Boolean).join('  •  ');
     overview = m.overview || 'Ready to stream from your local library.';
     if (m.backdrop_url) bgCandidates.push(m.backdrop_url);
     if (m.thumbnail_path && origin) {

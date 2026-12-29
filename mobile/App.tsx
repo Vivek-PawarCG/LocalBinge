@@ -35,6 +35,7 @@ import {
   saveMobileProgress,
   setSetting,
   toggleMobileMyList,
+  updateMobileCategory,
   upsertMobileMedia,
 } from './src/storage';
 import {
@@ -45,6 +46,7 @@ import {
 import { DetailModal } from './src/components/DetailModal';
 import { MyCloudModal } from './src/components/MyCloudModal';
 import { PlayerModal } from './src/components/PlayerModal';
+import { PrivateVaultModal } from './src/components/PrivateVaultModal';
 import { TelegramExplorerModal } from './src/components/TelegramExplorerModal';
 import { buildOwnTeraBoxUri, cleanTbTitle } from './src/terabox';
 import type { MobileTgDialog, MobileTgSearchHit, MobileTgStatus } from './src/telegram';
@@ -131,7 +133,11 @@ function MainApp() {
   const [latestReleaseUrl, setLatestReleaseUrl] = useState('');
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [showMyCloudModal, setShowMyCloudModal] = useState(false);
+  const [showPrivateModal, setShowPrivateModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'year_desc' | 'title_asc'>('newest');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedGroupKeys, setSelectedGroupKeys] = useState<string[]>([]);
   const [defaultQuality, setDefaultQuality] = useState<'Auto' | '1080p' | '720p' | '480p'>('Auto');
   const [tgStatus, setTgStatus] = useState<MobileTgStatus>({ connected: false, hasCredentials: false });
   const [tgApiId, setTgApiId] = useState('');
@@ -251,8 +257,14 @@ function MainApp() {
     }
   }, [ready, activeProfileId, reloadLibrary]);
 
+  const privateItems = useMemo(
+    () => library.filter((m) => m.category === 'private'),
+    [library]
+  );
+
   const groupedLibrary = useMemo(() => {
-    const grouped = groupMobileLibrary(library);
+    const publicItems = library.filter((m) => m.category !== 'private');
+    const grouped = groupMobileLibrary(publicItems);
     if (activeProfile?.isKids) {
       return grouped.filter(
         (g) =>
@@ -262,6 +274,131 @@ function MainApp() {
     }
     return grouped;
   }, [library, activeProfile]);
+
+  const sortGroups = useCallback(
+    (list: MobileGroupedItem[]): MobileGroupedItem[] => {
+      const copy = [...list];
+      if (sortOrder === 'oldest') {
+        return copy.sort((a, b) =>
+          String(a.primaryItem.added_at || '').localeCompare(String(b.primaryItem.added_at || ''))
+        );
+      }
+      if (sortOrder === 'year_desc') {
+        return copy.sort((a, b) => (b.year || 0) - (a.year || 0));
+      }
+      if (sortOrder === 'title_asc') {
+        return copy.sort((a, b) => a.title.localeCompare(b.title));
+      }
+      return copy.sort((a, b) =>
+        String(b.primaryItem.added_at || '').localeCompare(String(a.primaryItem.added_at || ''))
+      );
+    },
+    [sortOrder]
+  );
+
+  const cycleSortOrder = () => {
+    setSortOrder((prev) =>
+      prev === 'newest'
+        ? 'oldest'
+        : prev === 'oldest'
+          ? 'year_desc'
+          : prev === 'year_desc'
+            ? 'title_asc'
+            : 'newest'
+    );
+  };
+
+  const sortLabel =
+    sortOrder === 'newest'
+      ? 'Fetched: Newest'
+      : sortOrder === 'oldest'
+        ? 'Fetched: Oldest'
+        : sortOrder === 'year_desc'
+          ? 'Release Year'
+          : 'Title A–Z';
+
+  const toggleGroupSelection = (key: string) => {
+    setSelectedGroupKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const getSelectedItemIds = (): number[] => {
+    const keySet = new Set(selectedGroupKeys);
+    const ids: number[] = [];
+    for (const g of groupedLibrary) {
+      if (!keySet.has(g.key)) continue;
+      if (g.isSeries) ids.push(...g.episodes.map((e) => e.id));
+      else ids.push(...g.versions.map((v) => v.id));
+    }
+    return ids;
+  };
+
+  const handleBulkDeleteMobile = () => {
+    const ids = getSelectedItemIds();
+    if (ids.length === 0) return;
+    Alert.alert(
+      `Delete ${selectedGroupKeys.length} Title(s)`,
+      'Remove selected items from LocalBinge on this device?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteMobileMediaIds(ids);
+            setSelectedGroupKeys([]);
+            setSelectMode(false);
+            await reloadLibrary(activeProfileId);
+          },
+        },
+      ]
+    );
+  };
+
+  const handleBulkMoveMobile = () => {
+    const ids = getSelectedItemIds();
+    if (ids.length === 0) return;
+    Alert.alert('Move Selected To', 'Choose target category:', [
+      {
+        text: 'Movies',
+        onPress: async () => {
+          await updateMobileCategory(ids, 'movie');
+          setSelectedGroupKeys([]);
+          setSelectMode(false);
+          await reloadLibrary(activeProfileId);
+        },
+      },
+      {
+        text: 'Series',
+        onPress: async () => {
+          await updateMobileCategory(ids, 'series');
+          setSelectedGroupKeys([]);
+          setSelectMode(false);
+          await reloadLibrary(activeProfileId);
+        },
+      },
+      {
+        text: 'Anime',
+        onPress: async () => {
+          await updateMobileCategory(ids, 'anime');
+          setSelectedGroupKeys([]);
+          setSelectMode(false);
+          await reloadLibrary(activeProfileId);
+        },
+      },
+      {
+        text: 'Private Vault',
+        onPress: async () => {
+          await updateMobileCategory(ids, 'private');
+          setSelectedGroupKeys([]);
+          setSelectMode(false);
+          await reloadLibrary(activeProfileId);
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
 
   const detailGroup = useMemo(
     () => (detailKey ? groupedLibrary.find((g) => g.key === detailKey) || null : null),
@@ -981,6 +1118,9 @@ function MainApp() {
                   <Ionicons name="sync" size={21} color={tgBusy ? '#E50914' : '#46d369'} />
                 </TouchableOpacity>
               )}
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowPrivateModal(true)}>
+                <Ionicons name="lock-closed-outline" size={20} color="#e50914" />
+              </TouchableOpacity>
               <TouchableOpacity style={styles.topIconBtn} onPress={() => setShowMyCloudModal(true)}>
                 <Ionicons name="cloud-outline" size={21} color="#38bdf8" />
               </TouchableOpacity>
@@ -1143,45 +1283,112 @@ function MainApp() {
             <>
               {renderPosterRow('Continue Watching', continueWatching, true)}
               <View style={{ paddingHorizontal: 14, paddingTop: 4 }}>
-                <Text style={[styles.rowTitle, { marginBottom: 10 }]}>
-                  {homePill === 'movies'
-                    ? `All Movies (${filteredHome.length})`
-                    : homePill === 'series'
-                      ? `All Series (${filteredHome.length})`
-                      : homePill === 'anime'
-                        ? `All Anime (${filteredHome.length})`
-                        : `My List (${filteredHome.length})`}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, gap: 8 }}>
+                  <Text style={styles.rowTitle}>
+                    {homePill === 'movies'
+                      ? `All Movies (${filteredHome.length})`
+                      : homePill === 'series'
+                        ? `All Series (${filteredHome.length})`
+                        : homePill === 'anime'
+                          ? `All Anime (${filteredHome.length})`
+                          : `My List (${filteredHome.length})`}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    <TouchableOpacity
+                      style={[styles.moodChip, { paddingVertical: 5, paddingHorizontal: 10 }]}
+                      onPress={cycleSortOrder}
+                    >
+                      <Text style={{ color: '#e5e5e5', fontSize: 11.5, fontWeight: '600' }}>{sortLabel}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.moodChip,
+                        { paddingVertical: 5, paddingHorizontal: 10 },
+                        selectMode && { backgroundColor: '#e50914', borderColor: '#e50914' },
+                      ]}
+                      onPress={() => {
+                        setSelectMode((v) => !v);
+                        setSelectedGroupKeys([]);
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '700' }}>
+                        {selectMode ? 'Cancel' : 'Select'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {selectMode && selectedGroupKeys.length > 0 && (
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                    <TouchableOpacity
+                      style={[styles.panelPrimaryBtn, { flex: 1, paddingVertical: 8, backgroundColor: '#262626' }]}
+                      onPress={handleBulkMoveMobile}
+                    >
+                      <Text style={styles.panelPrimaryText}>Move ({selectedGroupKeys.length})</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.panelPrimaryBtn, { flex: 1, paddingVertical: 8 }]}
+                      onPress={handleBulkDeleteMobile}
+                    >
+                      <Text style={styles.panelPrimaryText}>Delete ({selectedGroupKeys.length})</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
                 {filteredHome.length === 0 ? (
                   <Text style={styles.emptySmall}>No items in this category yet.</Text>
                 ) : (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                    {filteredHome.map((item) => (
-                      <TouchableOpacity
-                        key={item.key}
-                        style={styles.gridPosterItem}
-                        onPress={() => setDetailKey(item.key)}
-                        onLongPress={() => handleDeleteGroup(item)}
-                      >
-                        {item.poster_url || item.backdrop_url ? (
-                          <Image
-                            source={{ uri: (item.poster_url || item.backdrop_url)! }}
-                            style={styles.gridPosterImg}
-                          />
-                        ) : (
-                          <View style={[styles.gridPosterImg, styles.posterFallback]}>
-                            <Text style={styles.posterFallbackText} numberOfLines={2}>
-                              {item.title}
-                            </Text>
-                          </View>
-                        )}
-                        {item.isSeries && (
-                          <View style={styles.epCountBadge}>
-                            <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
-                          </View>
-                        )}
-                      </TouchableOpacity>
-                    ))}
+                    {sortGroups(filteredHome).map((item) => {
+                      const isSel = selectedGroupKeys.includes(item.key);
+                      return (
+                        <TouchableOpacity
+                          key={item.key}
+                          style={[
+                            styles.gridPosterItem,
+                            isSel && { borderWidth: 2, borderColor: '#e50914' },
+                          ]}
+                          onPress={() =>
+                            selectMode ? toggleGroupSelection(item.key) : setDetailKey(item.key)
+                          }
+                          onLongPress={() => {
+                            if (!selectMode) {
+                              setSelectMode(true);
+                              setSelectedGroupKeys([item.key]);
+                            } else {
+                              toggleGroupSelection(item.key);
+                            }
+                          }}
+                        >
+                          {item.poster_url || item.backdrop_url ? (
+                            <Image
+                              source={{ uri: (item.poster_url || item.backdrop_url)! }}
+                              style={styles.gridPosterImg}
+                            />
+                          ) : (
+                            <View style={[styles.gridPosterImg, styles.posterFallback]}>
+                              <Text style={styles.posterFallbackText} numberOfLines={2}>
+                                {item.title}
+                              </Text>
+                            </View>
+                          )}
+                          {item.isSeries && (
+                            <View style={styles.epCountBadge}>
+                              <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
+                            </View>
+                          )}
+                          {selectMode && (
+                            <View style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 4 }}>
+                              <Ionicons
+                                name={isSel ? 'checkbox' : 'square-outline'}
+                                size={18}
+                                color={isSel ? '#e50914' : '#fff'}
+                              />
+                            </View>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
                 )}
               </View>
@@ -1262,19 +1469,71 @@ function MainApp() {
           ) : collectionsMode === 'all' ? (
             <FlatList
               key="all-grid-3"
-              data={groupedLibrary}
+              data={sortGroups(groupedLibrary)}
               numColumns={3}
               keyExtractor={(i) => i.key}
               contentContainerStyle={{ padding: 14, paddingBottom: 110, gap: 10 }}
               columnWrapperStyle={{ gap: 10 }}
+              ListHeaderComponent={
+                <View style={{ gap: 8, marginBottom: 4 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <TouchableOpacity
+                      style={[styles.moodChip, { paddingVertical: 5, paddingHorizontal: 10 }]}
+                      onPress={cycleSortOrder}
+                    >
+                      <Text style={{ color: '#e5e5e5', fontSize: 11.5, fontWeight: '600' }}>{sortLabel}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.moodChip,
+                        { paddingVertical: 5, paddingHorizontal: 10 },
+                        selectMode && { backgroundColor: '#e50914', borderColor: '#e50914' },
+                      ]}
+                      onPress={() => {
+                        setSelectMode((v) => !v);
+                        setSelectedGroupKeys([]);
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '700' }}>
+                        {selectMode ? 'Cancel' : 'Select'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  {selectMode && selectedGroupKeys.length > 0 && (
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        style={[styles.panelPrimaryBtn, { flex: 1, paddingVertical: 8, backgroundColor: '#262626' }]}
+                        onPress={handleBulkMoveMobile}
+                      >
+                        <Text style={styles.panelPrimaryText}>Move ({selectedGroupKeys.length})</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.panelPrimaryBtn, { flex: 1, paddingVertical: 8 }]}
+                        onPress={handleBulkDeleteMobile}
+                      >
+                        <Text style={styles.panelPrimaryText}>Delete ({selectedGroupKeys.length})</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              }
               ListEmptyComponent={
                 <Text style={styles.emptySmall}>No media yet. Connect Telegram or scan a phone folder.</Text>
               }
-              renderItem={({ item }) => (
+              renderItem={({ item }) => {
+                const isSel = selectedGroupKeys.includes(item.key);
+                return (
                 <TouchableOpacity
-                  style={styles.gridPosterItem}
-                  onPress={() => setDetailKey(item.key)}
-                  onLongPress={() => handleDeleteGroup(item)}
+                  style={[styles.gridPosterItem, isSel && { borderWidth: 2, borderColor: '#e50914' }]}
+                  onPress={() => (selectMode ? toggleGroupSelection(item.key) : setDetailKey(item.key))}
+                  onLongPress={() => {
+                    if (!selectMode) {
+                      setSelectMode(true);
+                      setSelectedGroupKeys([item.key]);
+                    } else {
+                      toggleGroupSelection(item.key);
+                    }
+                  }}
                 >
                   {item.poster_url || item.backdrop_url ? (
                     <Image
@@ -1288,13 +1547,23 @@ function MainApp() {
                       </Text>
                     </View>
                   )}
+                  {selectMode && (
+                    <View style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 4 }}>
+                      <Ionicons
+                        name={isSel ? 'checkbox' : 'square-outline'}
+                        size={18}
+                        color={isSel ? '#e50914' : '#fff'}
+                      />
+                    </View>
+                  )}
                   {item.isSeries && (
                     <View style={styles.epCountBadge}>
                       <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
                     </View>
                   )}
                 </TouchableOpacity>
-              )}
+                );
+              }}
             />
           ) : (
             <FlatList
@@ -2486,6 +2755,19 @@ function MainApp() {
             in_my_list: 0,
           });
         }}
+      />
+
+      <PrivateVaultModal
+        visible={showPrivateModal}
+        profileId={activeProfileId || '1'}
+        profileName={activeProfile?.name || 'Home'}
+        items={privateItems}
+        onClose={() => setShowPrivateModal(false)}
+        onPlayMedia={(item) => {
+          setShowPrivateModal(false);
+          handlePlayItem(item);
+        }}
+        onLibraryChanged={() => reloadLibrary(activeProfileId || '1')}
       />
 
       {/* Native ExoPlayer Modal */}

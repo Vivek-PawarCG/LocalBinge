@@ -8,6 +8,18 @@ export interface MobileProfile {
   isKids?: boolean;
 }
 
+export function stripSeriesSeasonSuffix(raw: string): string {
+  return raw
+    .replace(/\b(?:season|seasson)\s*0*\d{1,2}\b.*$/i, '')
+    .replace(/\bS0*\d{1,2}\b(?:\s*(?:combined|complete|pack|batch|ep|episodes?).*)?$/i, '')
+    .replace(/\((?:ep|eps|episodes?)[^)]*\)/gi, '')
+    .replace(/\b(?:ep|eps|episodes?)\s*\d+\s*[-–~to]+\s*\d+\b/gi, '')
+    .replace(/\b(?:combined|complete|pack|batch)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '')
+    .trim();
+}
+
 export function cleanMobileTitle(raw: string): string {
   return raw
     .replace(/\.[a-z0-9]{2,4}$/i, '')
@@ -38,6 +50,10 @@ export function parseMobileFilename(
   const sxeMatch = norm.match(/^(.*?)[.\s-]*S(\d{1,2})[\s._-]*E(\d{1,3})\b/i);
   const xMatch = !sxeMatch ? norm.match(/^(.*?)[.\s-]+(\d{1,2})x(\d{2,3})\b/i) : null;
   const epMatch = !sxeMatch && !xMatch ? norm.match(/^(.*?)[.\s-]+(?:Episode|Ep)\.?\s*(\d{1,3})\b/i) : null;
+  const seasonPackMatch =
+    !sxeMatch && !xMatch && !epMatch
+      ? norm.match(/^(.*?)[.\s-]+(?:season|seasson|s)\s*0*(\d{1,2})\b/i)
+      : null;
 
   let mediaType: 'movie' | 'episode' = 'movie';
   let seriesTitle: string | null = null;
@@ -47,22 +63,29 @@ export function parseMobileFilename(
 
   if (sxeMatch) {
     mediaType = 'episode';
-    seriesTitle = cleanMobileTitle(sxeMatch[1]) || title;
+    seriesTitle = stripSeriesSeasonSuffix(cleanMobileTitle(sxeMatch[1])) || cleanMobileTitle(sxeMatch[1]) || title;
     seasonNumber = parseInt(sxeMatch[2], 10);
     episodeNumber = parseInt(sxeMatch[3], 10);
     title = `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`;
   } else if (xMatch) {
     mediaType = 'episode';
-    seriesTitle = cleanMobileTitle(xMatch[1]) || title;
+    seriesTitle = stripSeriesSeasonSuffix(cleanMobileTitle(xMatch[1])) || cleanMobileTitle(xMatch[1]) || title;
     seasonNumber = parseInt(xMatch[2], 10);
     episodeNumber = parseInt(xMatch[3], 10);
     title = `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`;
   } else if (epMatch) {
     mediaType = 'episode';
-    seriesTitle = cleanMobileTitle(epMatch[1]) || title;
+    seriesTitle = stripSeriesSeasonSuffix(cleanMobileTitle(epMatch[1])) || cleanMobileTitle(epMatch[1]) || title;
     seasonNumber = 1;
     episodeNumber = parseInt(epMatch[2], 10);
     title = `${seriesTitle} S01E${String(episodeNumber).padStart(2, '0')}`;
+  } else if (seasonPackMatch) {
+    mediaType = 'episode';
+    seriesTitle = stripSeriesSeasonSuffix(cleanMobileTitle(seasonPackMatch[1])) || cleanMobileTitle(seasonPackMatch[1]) || title;
+    seasonNumber = parseInt(seasonPackMatch[2], 10);
+    const rangeMatch = norm.match(/\b(?:ep|eps|episodes?)\s*0*(\d{1,3})/i);
+    episodeNumber = rangeMatch ? parseInt(rangeMatch[1], 10) : 1;
+    title = `${seriesTitle} S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}`;
   }
 
   let category: 'movie' | 'series' | 'anime' =
@@ -117,22 +140,21 @@ export function groupMobileLibrary(items: MobileMediaItem[]): MobileGroupedItem[
       reparsed.mediaType === 'episode';
 
     if (isEp) {
-      const normalizedItem: MobileMediaItem =
-        item.media_type === 'episode' && item.series_title
-          ? item
-          : {
-              ...item,
-              media_type: 'episode',
-              series_title: item.series_title || reparsed.seriesTitle || cleanMobileTitle(item.title),
-              season_number: item.season_number ?? reparsed.seasonNumber ?? 1,
-              episode_number: item.episode_number ?? reparsed.episodeNumber ?? 1,
-            };
-      const sTitle = (
-        normalizedItem.series_title ||
-        cleanMobileTitle(normalizedItem.title) ||
-        normalizedItem.title
-      ).trim();
-      const key = `series:${sTitle.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+      const baseSeriesTitle =
+        stripSeriesSeasonSuffix(
+          item.series_title || reparsed.seriesTitle || cleanMobileTitle(item.title)
+        ) ||
+        item.series_title ||
+        reparsed.seriesTitle ||
+        cleanMobileTitle(item.title);
+      const normalizedItem: MobileMediaItem = {
+        ...item,
+        media_type: 'episode',
+        series_title: baseSeriesTitle,
+        season_number: item.season_number ?? reparsed.seasonNumber ?? 1,
+        episode_number: item.episode_number ?? reparsed.episodeNumber ?? 1,
+      };
+      const key = `series:${baseSeriesTitle.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
       const list = seriesGroups.get(key) || [];
       list.push(normalizedItem);
       seriesGroups.set(key, list);

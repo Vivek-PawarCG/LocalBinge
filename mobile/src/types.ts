@@ -6,7 +6,7 @@ export interface MobileMediaItem {
   profile_id?: string;
   title: string;
   media_type: 'movie' | 'episode' | 'stream';
-  category: 'movie' | 'series' | 'anime' | 'stream';
+  category: 'movie' | 'series' | 'anime' | 'stream' | 'private';
   stream_url: string;
   stream_headers?: Record<string, string>;
   is_hls?: boolean;

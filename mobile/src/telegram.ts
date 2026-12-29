@@ -84,7 +84,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.1.6',
+    appVersion: '0.3.0',
   });
   await client.connect();
   activeClient = client;
@@ -129,7 +129,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.1.6',
+    appVersion: '0.3.0',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -754,7 +754,12 @@ export async function browseMobileTelegramChannel(
       let thumbBase64: string | null = null;
       if (doc.thumbs && doc.thumbs.length > 0) {
         try {
-          const thumbBuf = await client.downloadMedia(msg.media, { thumb: doc.thumbs[0] });
+          const downloadable = doc.thumbs.filter(
+            (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
+          );
+          const bestThumb =
+            downloadable[downloadable.length - 1] || doc.thumbs[doc.thumbs.length - 1];
+          const thumbBuf = await client.downloadMedia(msg.media, { thumb: bestThumb });
           if (thumbBuf && Buffer.isBuffer(thumbBuf) && thumbBuf.length > 100) {
             thumbBase64 = `data:image/jpeg;base64,${thumbBuf.toString('base64')}`;
           }
@@ -857,22 +862,24 @@ export async function importMobileTelegramEntries(
       // keep thumb fallback
     }
 
-    await upsertMobileMedia({
-      profile_id: profileId,
-      title: entry.title,
-      media_type: isSeries ? 'episode' : 'movie',
-      category: resolvedCat,
-      stream_url: tgUri,
-      poster_url: posterUrl,
-      backdrop_url: backdropUrl,
-      overview,
-      genres,
-      year: entry.year,
-      duration: entry.duration,
-      series_title: isSeries ? entry.title : null,
-      season_number: isSeries ? entry.seasonNumber ?? 1 : null,
-      episode_number: isSeries ? entry.episodeNumber ?? 1 : null,
-    });
+    await upsertMobileMedia(
+      {
+        title: entry.title,
+        media_type: isSeries ? 'episode' : 'movie',
+        category: resolvedCat,
+        stream_url: tgUri,
+        poster_url: posterUrl,
+        backdrop_url: backdropUrl,
+        overview,
+        genres,
+        year: entry.year,
+        duration: entry.duration,
+        series_title: isSeries ? entry.title : null,
+        season_number: isSeries ? entry.seasonNumber ?? 1 : null,
+        episode_number: isSeries ? entry.episodeNumber ?? 1 : null,
+      },
+      profileId
+    );
     added += 1;
   }
   return added;

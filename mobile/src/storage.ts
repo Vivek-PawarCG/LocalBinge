@@ -274,6 +274,18 @@ export async function deleteMobileMedia(id: number): Promise<void> {
   await deleteMobileMediaIds([id]);
 }
 
+export async function updateMobileCategory(
+  ids: number[],
+  category: MobileMediaItem['category']
+): Promise<void> {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await getDb().runAsync(
+    `UPDATE media_items SET category = ? WHERE id IN (${placeholders})`,
+    [category, ...ids]
+  );
+}
+
 export async function clearAllMobileMedia(profileId = '1'): Promise<void> {
   const rows = await getDb().getAllAsync<{ offline_uri: string | null }>(
     'SELECT offline_uri FROM media_items WHERE profile_id = ?',

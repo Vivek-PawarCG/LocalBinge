@@ -17,7 +17,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileGroupedItem, MobileMediaItem } from '../types';
 import { detectMobileQuality } from '../utils';
-import { updateMobileGroupMetadata } from '../storage';
+import { updateMobileCategory, updateMobileGroupMetadata } from '../storage';
+import { MobileRichDetails, fetchRichMobileDetails } from '../cinemetaDetails';
 import { MobileMetadataCandidate, searchMobileMetadataCandidates } from '../resolvers';
 import {
   cancelMobileDownload,
@@ -59,6 +60,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [customPosterUrl, setCustomPosterUrl] = useState(group.poster_url || '');
   const [snapSec, setSnapSec] = useState('50');
   const [capturingSnap, setCapturingSnap] = useState(false);
+  const [richDetails, setRichDetails] = useState<MobileRichDetails | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRichDetails(null);
+    fetchRichMobileDetails(group.isSeries ? 'series' : 'movie', group.title, group.year)
+      .then((res) => {
+        if (!cancelled) setRichDetails(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [group.key, group.title, group.isSeries, group.year]);
 
   const seasons = useMemo(() => {
     if (!group.isSeries) return [];
@@ -130,15 +145,48 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
         <View style={styles.body}>
           <Text style={styles.title}>{group.title}</Text>
-          <Text style={styles.meta}>
-            {[
-              group.year,
-              group.genres,
-              group.isSeries ? `${group.episodes.length} Episodes` : isPrimaryOffline ? 'Offline Ready' : 'Stream',
-            ]
-              .filter(Boolean)
-              .join('  •  ')}
-          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 }}>
+            {richDetails?.rating && (
+              <Text style={{ color: '#e5e5e5', fontSize: 13, fontWeight: '700' }}>
+                <Text style={{ color: '#f5c518' }}>★ </Text>
+                {richDetails.rating}
+              </Text>
+            )}
+            {group.year ? <Text style={styles.meta}>{group.year}</Text> : null}
+            {richDetails?.certification ? (
+              <View style={{ borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)', borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 }}>
+                <Text style={{ color: '#e5e5e5', fontSize: 10.5, fontWeight: '700' }}>{richDetails.certification}</Text>
+              </View>
+            ) : null}
+            <Text style={styles.meta}>
+              {group.isSeries ? `${group.episodes.length} Episodes` : isPrimaryOffline ? 'Offline Ready' : 'Stream'}
+            </Text>
+          </View>
+
+          {/* Category Switcher */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 12 }}>
+            {(['movie', 'series', 'anime', 'private'] as const).map((cat) => {
+              const active = group.category === cat;
+              return (
+                <TouchableOpacity
+                  key={cat}
+                  style={[styles.qualityChip, active && styles.qualityChipActive]}
+                  onPress={async () => {
+                    const ids = group.isSeries
+                      ? group.episodes.map((e) => e.id)
+                      : group.versions.map((v) => v.id);
+                    await updateMobileCategory(ids, cat);
+                    await onMetadataUpdated?.();
+                    if (cat === 'private') onClose();
+                  }}
+                >
+                  <Text style={[styles.qualityText, active && { color: '#000' }]}>
+                    {cat === 'private' ? 'Move to Private' : cat.charAt(0).toUpperCase() + cat.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
 
           {/* Multi-Quality Selector for Movies */}
           {!group.isSeries && group.versions.length > 1 && (
@@ -242,7 +290,54 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
           {primaryActiveDl?.error && <Text style={styles.errText}>{primaryActiveDl.error}</Text>}
 
-          {group.overview ? <Text style={styles.overview}>{group.overview}</Text> : null}
+          {(group.overview || richDetails?.overview) ? (
+            <Text style={styles.overview}>{group.overview || richDetails?.overview}</Text>
+          ) : null}
+
+          {(group.genres || richDetails?.genres?.length || richDetails?.director) && (
+            <View style={{ marginTop: 10, gap: 4 }}>
+              {(group.genres || richDetails?.genres?.length) ? (
+                <Text style={{ color: '#9ca3af', fontSize: 12.5 }}>
+                  Genres: <Text style={{ color: '#e5e5e5' }}>{group.genres || richDetails?.genres?.join(', ')}</Text>
+                </Text>
+              ) : null}
+              {richDetails?.director ? (
+                <Text style={{ color: '#9ca3af', fontSize: 12.5 }}>
+                  Director / Creator: <Text style={{ color: '#e5e5e5' }}>{richDetails.director}</Text>
+                </Text>
+              ) : null}
+            </View>
+          )}
+
+          {richDetails && richDetails.cast.length > 0 && (
+            <View style={{ marginTop: 20 }}>
+              <Text style={styles.sectionTitle}>Cast</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingTop: 4 }}>
+                {richDetails.cast.map((c, idx) => (
+                  <View key={`${c.name}-${idx}`} style={{ width: 76, alignItems: 'center' }}>
+                    {c.photo ? (
+                      <Image
+                        source={{ uri: c.photo }}
+                        style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: '#222', marginBottom: 6 }}
+                      />
+                    ) : (
+                      <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: '#222', alignItems: 'center', justifyContent: 'center', marginBottom: 6 }}>
+                        <Text style={{ color: '#fff', fontWeight: '700', fontSize: 18 }}>{c.name[0]}</Text>
+                      </View>
+                    )}
+                    <Text style={{ color: '#e5e5e5', fontSize: 11, fontWeight: '600', textAlign: 'center' }} numberOfLines={2}>
+                      {c.name}
+                    </Text>
+                    {c.character ? (
+                      <Text style={{ color: '#888', fontSize: 10, textAlign: 'center' }} numberOfLines={1}>
+                        {c.character}
+                      </Text>
+                    ) : null}
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          )}
 
           {/* Episodes List for Series */}
           {group.isSeries && (
@@ -265,6 +360,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 {seasonEpisodes.map((ep) => {
                   const epDl = activeDownloads.find((d) => d.id === ep.id);
                   const epOffline = Boolean(ep.offline_uri);
+                  const epMeta = richDetails?.episodes.find(
+                    (re) =>
+                      re.season === (ep.season_number || 1) &&
+                      re.episode === (ep.episode_number || 1)
+                  );
                   return (
                     <TouchableOpacity
                       key={ep.id}
@@ -274,14 +374,26 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         onPlay(ep);
                       }}
                     >
-                      <View style={styles.epPlayIcon}>
-                        <Ionicons name="play" size={16} color="#fff" />
-                      </View>
+                      {epMeta?.thumbnail ? (
+                        <Image
+                          source={{ uri: epMeta.thumbnail }}
+                          style={{ width: 88, height: 52, borderRadius: 6, backgroundColor: '#1f1f1f' }}
+                        />
+                      ) : (
+                        <View style={styles.epPlayIcon}>
+                          <Ionicons name="play" size={16} color="#fff" />
+                        </View>
+                      )}
                       <View style={{ flex: 1 }}>
                         <Text style={styles.epTitle} numberOfLines={1}>
                           {ep.episode_number ? `E${String(ep.episode_number).padStart(2, '0')} • ` : ''}
-                          {ep.title}
+                          {epMeta?.name || ep.title}
                         </Text>
+                        {epMeta?.overview ? (
+                          <Text style={{ color: '#9ca3af', fontSize: 11.5, marginTop: 2 }} numberOfLines={2}>
+                            {epMeta.overview}
+                          </Text>
+                        ) : null}
                         <Text style={styles.epMeta}>
                           {epOffline
                             ? 'Downloaded Offline'

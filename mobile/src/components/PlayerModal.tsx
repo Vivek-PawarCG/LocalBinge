@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Modal, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useVideoPlayer, VideoSource, VideoView } from 'expo-video';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileMediaItem } from '../types';
+import { startMobileTelegramStream } from '../telegram';
 import { isTeraBoxShareUrl, resolveOwnTeraBoxStream, resolveTeraBoxShareUrl } from '../terabox';
 
 interface PlayerModalProps {
@@ -19,6 +20,19 @@ const PlayerBody: React.FC<{
   const [pos, setPos] = useState(media.position || 0);
   const [dur, setDur] = useState(media.duration || 0);
   const [playerErr, setPlayerErr] = useState<string | null>(null);
+  const [isLandscape, setIsLandscape] = useState(false);
+
+  const toggleLandscape = () => {
+    const next = !isLandscape;
+    setIsLandscape(next);
+    if (next) {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+    } else {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
+        .then(() => ScreenOrientation.unlockAsync())
+        .catch(() => {});
+    }
+  };
 
   const player = useVideoPlayer(source, (p) => {
     p.loop = false;
@@ -67,31 +81,31 @@ const PlayerBody: React.FC<{
 
   return (
     <View style={styles.container}>
-      <View style={styles.topBar}>
+      <StatusBar hidden={isLandscape} />
+      <View style={[styles.topBar, isLandscape && { paddingTop: 10, paddingBottom: 6 }]}>
         <TouchableOpacity onPress={handleClose} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color="#fff" />
           <Text style={styles.title} numberOfLines={1}>
             {media.title}
           </Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={handleClose} style={styles.stopBtn}>
-          <Text style={styles.stopText}>Stop</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TouchableOpacity onPress={toggleLandscape} style={styles.stopBtn}>
+            <Ionicons name={isLandscape ? 'contract' : 'expand'} size={18} color="#fff" />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={handleClose} style={styles.stopBtn}>
+            <Text style={styles.stopText}>Stop</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <VideoView
         style={styles.video}
         player={player}
+        contentFit="contain"
+        fullscreenOptions={{ enable: false }}
         allowsPictureInPicture
         nativeControls
-        onFullscreenEnter={() => {
-          ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
-        }}
-        onFullscreenExit={() => {
-          ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
-            .then(() => ScreenOrientation.unlockAsync())
-            .catch(() => {});
-        }}
       />
 
       {playerErr ? (
@@ -107,7 +121,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
   const isTbOwn = media.stream_url.startsWith('terabox-own://');
   const isTbShare =
     media.stream_url.startsWith('terabox://') || isTeraBoxShareUrl(media.stream_url);
-  const needsTbResolve = !media.offline_uri && (isTbOwn || isTbShare);
+  const isTg = media.stream_url.startsWith('tg://');
+  const needsTbResolve = !media.offline_uri && (isTbOwn || isTbShare || isTg);
 
   const buildDirectSource = (): VideoSource => {
     if (media.offline_uri) return media.offline_uri;
@@ -133,9 +148,32 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
       return;
     }
     let cancelled = false;
+    let tgStop: (() => void) | null = null;
     setResolvedSource(null);
     setResolveErr(null);
     const pid = media.profile_id || '1';
+    if (isTg) {
+      startMobileTelegramStream(media.stream_url)
+        .then((res) => {
+          if (cancelled) {
+            res?.stop();
+            return;
+          }
+          if (!res) {
+            setResolveErr('Telegram local stream proxy unavailable.');
+            return;
+          }
+          tgStop = res.stop;
+          setResolvedSource(res.streamUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setResolveErr('Could not stream Telegram video.');
+        });
+      return () => {
+        cancelled = true;
+        tgStop?.();
+      };
+    }
     const promise = isTbOwn
       ? resolveOwnTeraBoxStream(pid, media.stream_url)
       : resolveTeraBoxShareUrl(

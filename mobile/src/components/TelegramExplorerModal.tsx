@@ -94,6 +94,7 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
   const [fetchedIds, setFetchedIds] = useState<Set<number>>(new Set());
   const [fetchingIds, setFetchingIds] = useState<Set<number>>(new Set());
   const [targetCategory, setTargetCategory] = useState<'auto' | 'movie' | 'series' | 'anime'>('auto');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [scanningAll, setScanningAll] = useState(false);
   const [scanNote, setScanNote] = useState('');
 
@@ -569,19 +570,31 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                   </TouchableOpacity>
                 </View>
 
-                {/* Category chips */}
-                <View style={styles.catRow}>
-                  {(['auto', 'movie', 'series', 'anime'] as const).map((cat) => (
-                    <TouchableOpacity
-                      key={cat}
-                      style={[styles.catChip, targetCategory === cat && styles.catChipActive]}
-                      onPress={() => setTargetCategory(cat)}
-                    >
-                      <Text style={[styles.catChipText, targetCategory === cat && { color: '#fff' }]}>
-                        {cat === 'auto' ? 'Auto' : cat.charAt(0).toUpperCase() + cat.slice(1)}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
+                {/* Category chips + Grid/List toggle */}
+                <View style={[styles.catRow, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {(['auto', 'movie', 'series', 'anime'] as const).map((cat) => (
+                      <TouchableOpacity
+                        key={cat}
+                        style={[styles.catChip, targetCategory === cat && styles.catChipActive]}
+                        onPress={() => setTargetCategory(cat)}
+                      >
+                        <Text style={[styles.catChipText, targetCategory === cat && { color: '#fff' }]}>
+                          {cat === 'auto' ? 'Auto' : cat.charAt(0).toUpperCase() + cat.slice(1)}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <TouchableOpacity
+                    style={styles.catChip}
+                    onPress={() => setViewMode((m) => (m === 'list' ? 'grid' : 'list'))}
+                  >
+                    <Ionicons
+                      name={viewMode === 'list' ? 'grid-outline' : 'list-outline'}
+                      size={15}
+                      color="#fff"
+                    />
+                  </TouchableOpacity>
                 </View>
 
                 {scanNote ? (
@@ -596,13 +609,79 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                   </View>
                 ) : (
                   <FlatList
+                    key={`tg-feed-${viewMode}`}
                     data={entries}
+                    numColumns={viewMode === 'grid' ? 2 : 1}
                     keyExtractor={(item) => String(item.msgId)}
+                    columnWrapperStyle={viewMode === 'grid' ? { gap: 10 } : undefined}
                     contentContainerStyle={{ padding: 12, paddingBottom: 90, gap: 10 }}
                     renderItem={({ item }) => {
                       const isSel = selectedIds.has(item.msgId);
                       const isFetching = fetchingIds.has(item.msgId);
                       const isDone = fetchedIds.has(item.msgId);
+                      if (viewMode === 'grid') {
+                        return (
+                          <View style={[styles.gridCard, isSel && styles.feedCardSelected]}>
+                            <TouchableOpacity
+                              onPress={() => {
+                                setSelectedIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(item.msgId)) next.delete(item.msgId);
+                                  else next.add(item.msgId);
+                                  return next;
+                                });
+                              }}
+                            >
+                              {item.thumbBase64 ? (
+                                <Image source={{ uri: item.thumbBase64 }} style={styles.gridThumb} />
+                              ) : (
+                                <View style={[styles.gridThumb, styles.centerBox]}>
+                                  <Ionicons name="film-outline" size={28} color="#6b7280" />
+                                </View>
+                              )}
+                              <View style={styles.gridBadge}>
+                                <Text style={{ color: '#fff', fontSize: 10, fontWeight: '700' }}>
+                                  {item.quality ? `${item.quality}p` : 'HD'}
+                                </Text>
+                              </View>
+                              <View style={styles.gridCheck}>
+                                <Ionicons
+                                  name={isSel ? 'checkbox' : 'square-outline'}
+                                  size={18}
+                                  color={isSel ? '#2AABEE' : '#e5e7eb'}
+                                />
+                              </View>
+                            </TouchableOpacity>
+                            <View style={{ padding: 8, gap: 6 }}>
+                              <Text style={styles.feedTitle} numberOfLines={2}>
+                                {item.title}
+                              </Text>
+                              <TouchableOpacity
+                                style={[
+                                  styles.fetchBtn,
+                                  { justifyContent: 'center' },
+                                  isDone && { backgroundColor: 'rgba(70,211,105,0.2)', borderColor: '#46d369' },
+                                ]}
+                                disabled={isFetching}
+                                onPress={() => void handleFetchEntries([item])}
+                              >
+                                {isFetching ? (
+                                  <ActivityIndicator size="small" color="#fff" />
+                                ) : (
+                                  <Ionicons
+                                    name={isDone ? 'checkmark-circle' : 'add-circle-outline'}
+                                    size={14}
+                                    color={isDone ? '#46d369' : '#fff'}
+                                  />
+                                )}
+                                <Text style={[styles.fetchBtnText, isDone && { color: '#46d369' }]}>
+                                  {isDone ? 'Added' : 'Fetch'}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      }
                       return (
                         <View style={[styles.feedCard, isSel && styles.feedCardSelected]}>
                           <TouchableOpacity
@@ -865,6 +944,32 @@ const styles = StyleSheet.create({
   feedCardSelected: { borderColor: '#2AABEE', backgroundColor: '#1b2b3b' },
   checkBox: { padding: 4 },
   feedThumb: { width: 84, height: 56, borderRadius: 6, backgroundColor: '#0e1621' },
+  gridCard: {
+    flex: 1,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#17212b',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
+  },
+  gridThumb: { width: '100%', height: 110, backgroundColor: '#0e1621' },
+  gridBadge: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  gridCheck: {
+    position: 'absolute',
+    right: 6,
+    top: 6,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderRadius: 4,
+    padding: 2,
+  },
   feedTitle: { color: '#fff', fontSize: 13.5, fontWeight: '700' },
   feedMeta: { color: '#8b9bb4', fontSize: 11.5, marginTop: 2 },
   fetchBtn: {
