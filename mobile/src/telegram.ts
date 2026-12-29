@@ -84,7 +84,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.3.0',
+    appVersion: '0.3.5',
   });
   await client.connect();
   activeClient = client;
@@ -129,7 +129,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.3.0',
+    appVersion: '0.3.5',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -585,22 +585,32 @@ function ensureProxyListener() {
         return;
       }
       try {
+        const reqOffset = Math.max(0, Math.floor(evt.offset));
+        const reqLen = Math.max(1, Math.floor(evt.length));
+        // Telegram upload.getFile requires offset & limit aligned to 4096 bytes
+        const ALIGN = 4096;
+        const alignedOffset = Math.floor(reqOffset / ALIGN) * ALIGN;
+        const skip = reqOffset - alignedOffset;
+        const need = skip + reqLen;
+        const alignedLimit = Math.ceil(need / ALIGN) * ALIGN;
+
         const chunks: Uint8Array[] = [];
         let collected = 0;
-        const target = Math.max(1, evt.length);
         for await (const part of entry.client.iterDownload({
           file: entry.media,
-          offset: bigInt(Math.floor(evt.offset)),
-          limit: target,
-          requestSize: Math.min(512 * 1024, Math.max(64 * 1024, target)),
+          offset: bigInt(alignedOffset),
+          limit: alignedLimit,
+          requestSize: 512 * 1024,
         })) {
           const u8 = new Uint8Array(part);
+          if (u8.length === 0) break;
           chunks.push(u8);
           collected += u8.length;
-          if (collected >= target) break;
+          if (collected >= need) break;
         }
         const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)), collected);
-        mod.resolveChunk(evt.reqId, merged.toString('base64'));
+        const exact = merged.subarray(skip, Math.min(merged.length, skip + reqLen));
+        mod.resolveChunk(evt.reqId, exact.toString('base64'));
       } catch (err: unknown) {
         mod.rejectChunk(evt.reqId, err instanceof Error ? err.message : 'Chunk read failed');
       }
@@ -751,23 +761,6 @@ export async function browseMobileTelegramChannel(
       const parsed = parseMobileFilename(fileName);
       const quality = detectMobileQuality(fileName) || (height && height >= 2000 ? 2160 : height && height >= 1000 ? 1080 : height && height >= 700 ? 720 : 0);
 
-      let thumbBase64: string | null = null;
-      if (doc.thumbs && doc.thumbs.length > 0) {
-        try {
-          const downloadable = doc.thumbs.filter(
-            (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
-          );
-          const bestThumb =
-            downloadable[downloadable.length - 1] || doc.thumbs[doc.thumbs.length - 1];
-          const thumbBuf = await client.downloadMedia(msg.media, { thumb: bestThumb });
-          if (thumbBuf && Buffer.isBuffer(thumbBuf) && thumbBuf.length > 100) {
-            thumbBase64 = `data:image/jpeg;base64,${thumbBuf.toString('base64')}`;
-          }
-        } catch {
-          // ignore thumb failure
-        }
-      }
-
       entries.push({
         msgId: msg.id,
         fileName,
@@ -782,7 +775,7 @@ export async function browseMobileTelegramChannel(
         duration,
         size: Number(doc.size || 0),
         date: msg.date || 0,
-        thumbBase64,
+        thumbBase64: null,
         teraboxUrl: tbMatch ? tbMatch[1] : null,
       });
 
@@ -826,6 +819,47 @@ export async function browseMobileTelegramChannel(
   };
 }
 
+export async function fetchMobileChannelThumbs(
+  channelInput: string,
+  msgIds: number[]
+): Promise<Record<number, string>> {
+  const out: Record<number, string> = {};
+  if (msgIds.length === 0) return out;
+  try {
+    const client = await getClient();
+    const target = normalizeChannelTarget(channelInput);
+    const entity = await resolveEntity(client, target);
+    const msgs = await client.getMessages(entity, { ids: msgIds });
+    for (let i = 0; i < msgs.length; i += 4) {
+      const slice = msgs.slice(i, i + 4);
+      await Promise.all(
+        slice.map(async (msg) => {
+          if (!msg || typeof msg.id !== 'number') return;
+          if (!(msg.media instanceof Api.MessageMediaDocument)) return;
+          const doc = msg.media.document;
+          if (!(doc instanceof Api.Document) || !doc.thumbs || doc.thumbs.length === 0) return;
+          try {
+            const downloadable = doc.thumbs.filter(
+              (t) => t instanceof Api.PhotoSize || t instanceof Api.PhotoSizeProgressive
+            );
+            const bestThumb =
+              downloadable[downloadable.length - 1] || doc.thumbs[doc.thumbs.length - 1];
+            const thumbBuf = await client.downloadMedia(msg.media, { thumb: bestThumb });
+            if (thumbBuf && Buffer.isBuffer(thumbBuf) && thumbBuf.length > 100) {
+              out[msg.id] = `data:image/jpeg;base64,${thumbBuf.toString('base64')}`;
+            }
+          } catch {
+            // ignore
+          }
+        })
+      );
+    }
+  } catch {
+    // ignore
+  }
+  return out;
+}
+
 export async function importMobileTelegramEntries(
   normalizedChannel: string,
   entries: MobileTgBrowseEntry[],
@@ -833,54 +867,58 @@ export async function importMobileTelegramEntries(
   profileId = '1'
 ): Promise<number> {
   let added = 0;
-  for (const entry of entries) {
-    const resolvedCat =
-      targetCategory === 'auto' ? entry.category : targetCategory;
-    const isSeries =
-      resolvedCat === 'series' || resolvedCat === 'anime'
-        ? entry.mediaType === 'episode'
-        : false;
-    const tgUri = `tg://${normalizedChannel}/${entry.msgId}`;
-
-    let posterUrl: string | null = entry.thumbBase64 || null;
-    let backdropUrl: string | null = entry.thumbBase64 || null;
-    let overview: string | null = null;
-    let genres: string | null = null;
-
-    try {
-      const meta = await fetchMobileMetadata(
-        entry.cleanTitle || entry.title,
-        isSeries ? 'series' : 'movie'
-      );
-      if (meta) {
-        posterUrl = meta.poster_url || posterUrl;
-        backdropUrl = meta.backdrop_url || meta.poster_url || backdropUrl;
-        overview = meta.overview || null;
-        genres = meta.genres || null;
-      }
-    } catch {
-      // keep thumb fallback
-    }
-
-    await upsertMobileMedia(
-      {
-        title: entry.title,
-        media_type: isSeries ? 'episode' : 'movie',
-        category: resolvedCat,
-        stream_url: tgUri,
-        poster_url: posterUrl,
-        backdrop_url: backdropUrl,
-        overview,
-        genres,
-        year: entry.year,
-        duration: entry.duration,
-        series_title: isSeries ? entry.title : null,
-        season_number: isSeries ? entry.seasonNumber ?? 1 : null,
-        episode_number: isSeries ? entry.episodeNumber ?? 1 : null,
-      },
-      profileId
+  for (let i = 0; i < entries.length; i += 4) {
+    const chunk = entries.slice(i, i + 4);
+    const metas = await Promise.all(
+      chunk.map(async (entry) => {
+        const resolvedCat = targetCategory === 'auto' ? entry.category : targetCategory;
+        const isSeries =
+          resolvedCat === 'series' || resolvedCat === 'anime'
+            ? entry.mediaType === 'episode'
+            : false;
+        try {
+          return await Promise.race([
+            fetchMobileMetadata(entry.cleanTitle || entry.title, isSeries ? 'series' : 'movie'),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+          ]);
+        } catch {
+          return null;
+        }
+      })
     );
-    added += 1;
+
+    for (let j = 0; j < chunk.length; j++) {
+      const entry = chunk[j];
+      const meta = metas[j];
+      const resolvedCat = targetCategory === 'auto' ? entry.category : targetCategory;
+      const isSeries =
+        resolvedCat === 'series' || resolvedCat === 'anime'
+          ? entry.mediaType === 'episode'
+          : false;
+      const tgUri = `tg://${normalizedChannel}/${entry.msgId}`;
+      const posterUrl = meta?.poster_url || entry.thumbBase64 || null;
+      const backdropUrl = meta?.backdrop_url || meta?.poster_url || entry.thumbBase64 || null;
+
+      await upsertMobileMedia(
+        {
+          title: entry.title,
+          media_type: isSeries ? 'episode' : 'movie',
+          category: resolvedCat,
+          stream_url: tgUri,
+          poster_url: posterUrl,
+          backdrop_url: backdropUrl,
+          overview: meta?.overview || null,
+          genres: meta?.genres || null,
+          year: entry.year,
+          duration: entry.duration,
+          series_title: isSeries ? entry.title : null,
+          season_number: isSeries ? entry.seasonNumber ?? 1 : null,
+          episode_number: isSeries ? entry.episodeNumber ?? 1 : null,
+        },
+        profileId
+      );
+      added += 1;
+    }
   }
   return added;
 }

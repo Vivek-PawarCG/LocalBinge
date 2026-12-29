@@ -178,7 +178,7 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
             try {
-                sock.soTimeout = 30000
+                sock.soTimeout = 60000
                 val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
                 val requestLine = reader.readLine() ?: return
                 val parts = requestLine.split(" ")
@@ -269,7 +269,7 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
                         .emit("LocalStreamRead", payload)
 
                     val bytes = try {
-                        future.get(30, TimeUnit.SECONDS)
+                        future.get(60, TimeUnit.SECONDS)
                     } catch (e: Exception) {
                         pending.remove(reqId)
                         break

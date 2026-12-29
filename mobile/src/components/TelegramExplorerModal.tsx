@@ -19,6 +19,7 @@ import {
   MobileTgDialog,
   MobileTgStatus,
   browseMobileTelegramChannel,
+  fetchMobileChannelThumbs,
   getMobileJoinedChannels,
   getMobileTelegramStatus,
   getSavedTelegramPin,
@@ -55,6 +56,7 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
   onClose,
   onLibraryChanged,
   onPlayTeraBoxUrl,
+  onPlayMedia,
 }) => {
   const [tgPin, setTgPin] = useState('');
   const [unlocked, setUnlocked] = useState(false);
@@ -165,10 +167,19 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
       setEntries(res.entries);
       setNextOffsetId(res.nextOffsetId);
       setHasMore(res.hasMore);
-    } catch (e) {
-      Alert.alert('Channel Error', e instanceof Error ? e.message : 'Could not load channel.');
-    } finally {
       setLoadingFeed(false);
+      // Lazy-load thumbnails in background so channel opens immediately
+      const thumbIds = res.entries.filter((e) => !e.teraboxUrl).map((e) => e.msgId);
+      if (thumbIds.length > 0) {
+        void fetchMobileChannelThumbs(res.normalizedChannel, thumbIds).then((thumbs) => {
+          setEntries((prev) =>
+            prev.map((e) => (thumbs[e.msgId] ? { ...e, thumbBase64: thumbs[e.msgId] } : e))
+          );
+        });
+      }
+    } catch (e) {
+      setLoadingFeed(false);
+      Alert.alert('Channel Error', e instanceof Error ? e.message : 'Could not load channel.');
     }
   };
 
@@ -187,11 +198,43 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
       });
       setNextOffsetId(res.nextOffsetId);
       setHasMore(res.hasMore);
+      const thumbIds = res.entries.filter((e) => !e.teraboxUrl).map((e) => e.msgId);
+      if (thumbIds.length > 0) {
+        void fetchMobileChannelThumbs(res.normalizedChannel, thumbIds).then((thumbs) => {
+          setEntries((prev) =>
+            prev.map((e) => (thumbs[e.msgId] ? { ...e, thumbBase64: thumbs[e.msgId] } : e))
+          );
+        });
+      }
     } catch {
       // ignore
     } finally {
       setLoadingMore(false);
     }
+  };
+
+  const handleDirectPlay = (item: MobileTgBrowseEntry) => {
+    if (!activeChannel) return;
+    if (item.teraboxUrl && onPlayTeraBoxUrl) {
+      onPlayTeraBoxUrl(item.teraboxUrl, item.title);
+      return;
+    }
+    onPlayMedia?.({
+      id: -item.msgId,
+      profile_id: profileId,
+      title: item.title,
+      media_type: item.mediaType,
+      category: item.category,
+      stream_url: `tg://${activeChannel.target}/${item.msgId}`,
+      poster_url: item.thumbBase64 || null,
+      backdrop_url: item.thumbBase64 || null,
+      year: item.year,
+      duration: item.duration,
+      position: 0,
+      in_my_list: 0,
+      season_number: item.seasonNumber,
+      episode_number: item.episodeNumber,
+    });
   };
 
   const handleFetchEntries = async (list: MobileTgBrowseEntry[]) => {
@@ -656,28 +699,38 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                               <Text style={styles.feedTitle} numberOfLines={2}>
                                 {item.title}
                               </Text>
-                              <TouchableOpacity
-                                style={[
-                                  styles.fetchBtn,
-                                  { justifyContent: 'center' },
-                                  isDone && { backgroundColor: 'rgba(70,211,105,0.2)', borderColor: '#46d369' },
-                                ]}
-                                disabled={isFetching}
-                                onPress={() => void handleFetchEntries([item])}
-                              >
-                                {isFetching ? (
-                                  <ActivityIndicator size="small" color="#fff" />
-                                ) : (
-                                  <Ionicons
-                                    name={isDone ? 'checkmark-circle' : 'add-circle-outline'}
-                                    size={14}
-                                    color={isDone ? '#46d369' : '#fff'}
-                                  />
+                              <View style={{ flexDirection: 'row', gap: 6 }}>
+                                {onPlayMedia && (
+                                  <TouchableOpacity
+                                    style={[styles.fetchBtn, { backgroundColor: '#fff', borderColor: '#fff' }]}
+                                    onPress={() => handleDirectPlay(item)}
+                                  >
+                                    <Ionicons name="play" size={14} color="#000" />
+                                  </TouchableOpacity>
                                 )}
-                                <Text style={[styles.fetchBtnText, isDone && { color: '#46d369' }]}>
-                                  {isDone ? 'Added' : 'Fetch'}
-                                </Text>
-                              </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={[
+                                    styles.fetchBtn,
+                                    { flex: 1, justifyContent: 'center' },
+                                    isDone && { backgroundColor: 'rgba(70,211,105,0.2)', borderColor: '#46d369' },
+                                  ]}
+                                  disabled={isFetching}
+                                  onPress={() => void handleFetchEntries([item])}
+                                >
+                                  {isFetching ? (
+                                    <ActivityIndicator size="small" color="#fff" />
+                                  ) : (
+                                    <Ionicons
+                                      name={isDone ? 'checkmark-circle' : 'add-circle-outline'}
+                                      size={14}
+                                      color={isDone ? '#46d369' : '#fff'}
+                                    />
+                                  )}
+                                  <Text style={[styles.fetchBtnText, isDone && { color: '#46d369' }]}>
+                                    {isDone ? 'Added' : 'Fetch'}
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
                             </View>
                           </View>
                         );
@@ -722,6 +775,15 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                                 : ''}
                             </Text>
                             <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                              {onPlayMedia && (
+                                <TouchableOpacity
+                                  style={[styles.fetchBtn, { backgroundColor: '#fff', borderColor: '#fff' }]}
+                                  onPress={() => handleDirectPlay(item)}
+                                >
+                                  <Ionicons name="play" size={14} color="#000" />
+                                  <Text style={[styles.fetchBtnText, { color: '#000' }]}>Play</Text>
+                                </TouchableOpacity>
+                              )}
                               <TouchableOpacity
                                 style={[
                                   styles.fetchBtn,

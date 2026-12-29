@@ -130,6 +130,7 @@ function MainApp() {
   const [updateCheckStatus, setUpdateCheckStatus] = useState('');
   const [downloadingApk, setDownloadingApk] = useState(false);
   const [apkProgress, setApkProgress] = useState(0);
+  const [cachedApkUri, setCachedApkUri] = useState('');
   const [latestReleaseUrl, setLatestReleaseUrl] = useState('');
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [showMyCloudModal, setShowMyCloudModal] = useState(false);
@@ -2635,8 +2636,24 @@ function MainApp() {
                         assets?: Array<{ name?: string; browser_download_url?: string }>;
                       };
                       const apk = (data.assets || []).find((a) => a.name?.endsWith('.apk'));
-                      setLatestReleaseUrl(apk?.browser_download_url || data.html_url || '');
-                      setUpdateCheckStatus(`Latest release: ${data.tag_name || 'unknown'}`);
+                      const nextUrl = apk?.browser_download_url || data.html_url || '';
+                      setLatestReleaseUrl(nextUrl);
+                      const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory || '';
+                      const apkFileName = `localbinge-update-${(data.tag_name || 'latest').replace(/[^a-z0-9._-]/gi, '')}.apk`;
+                      const dest = `${baseDir}${apkFileName}`;
+                      if (nextUrl.endsWith('.apk') && baseDir) {
+                        const info = await FileSystem.getInfoAsync(dest);
+                        if (info.exists && (info.size || 0) > 1_000_000) {
+                          setCachedApkUri(dest);
+                          setUpdateCheckStatus(`Update ${data.tag_name || ''} ready to install (cached).`);
+                        } else {
+                          setCachedApkUri('');
+                          setUpdateCheckStatus(`Latest release: ${data.tag_name || 'unknown'}`);
+                        }
+                      } else {
+                        setCachedApkUri('');
+                        setUpdateCheckStatus(`Latest release: ${data.tag_name || 'unknown'}`);
+                      }
                     } catch (e: unknown) {
                       setUpdateCheckStatus(e instanceof Error ? e.message : 'Update check failed');
                     }
@@ -2648,25 +2665,38 @@ function MainApp() {
                 {updateCheckStatus ? <Text style={{ color: '#46d369', fontSize: 13 }}>{updateCheckStatus}</Text> : null}
                 {latestReleaseUrl ? (
                   <TouchableOpacity
-                    style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
+                    style={[
+                      styles.panelPrimaryBtn,
+                      { backgroundColor: cachedApkUri ? '#15803d' : '#262626' },
+                    ]}
                     disabled={downloadingApk}
                     onPress={async () => {
+                      const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
                       const canNativeInstall =
                         latestReleaseUrl.endsWith('.apk') &&
                         typeof NativeModules?.LocalStreamProxy?.installApk === 'function' &&
-                        FileSystem.cacheDirectory;
-                      if (!canNativeInstall) {
+                        Boolean(baseDir);
+                      if (!canNativeInstall || !baseDir) {
                         Linking.openURL(latestReleaseUrl);
                         return;
                       }
+                      const tagSlug = latestReleaseUrl.split('/').slice(-2, -1)[0]?.replace(/[^a-z0-9._-]/gi, '') || 'latest';
+                      const dest = cachedApkUri || `${baseDir}localbinge-update-${tagSlug}.apk`;
                       setDownloadingApk(true);
-                      setApkProgress(0);
-                      setUpdateCheckStatus('Downloading APK update...');
                       try {
-                        const dest = `${FileSystem.cacheDirectory}localbinge-update.apk`;
+                        const existingInfo = await FileSystem.getInfoAsync(dest);
+                        if (existingInfo.exists && (existingInfo.size || 0) > 1_000_000) {
+                          setCachedApkUri(dest);
+                          setUpdateCheckStatus('Opening Android installer (using cached APK)...');
+                          await NativeModules.LocalStreamProxy.installApk(dest);
+                          return;
+                        }
+                        setApkProgress(0);
+                        setUpdateCheckStatus('Downloading APK update...');
+                        const tmpDest = `${dest}.part`;
                         const dl = FileSystem.createDownloadResumable(
                           latestReleaseUrl,
-                          dest,
+                          tmpDest,
                           {},
                           (p) => {
                             if (p.totalBytesExpectedToWrite > 0) {
@@ -2678,8 +2708,11 @@ function MainApp() {
                         );
                         const result = await dl.downloadAsync();
                         if (!result?.uri) throw new Error('APK download did not complete.');
-                        setUpdateCheckStatus('Opening Android installer...');
-                        await NativeModules.LocalStreamProxy.installApk(result.uri);
+                        await FileSystem.deleteAsync(dest, { idempotent: true });
+                        await FileSystem.moveAsync({ from: result.uri, to: dest });
+                        setCachedApkUri(dest);
+                        setUpdateCheckStatus('APK saved temporarily. Opening Android installer...');
+                        await NativeModules.LocalStreamProxy.installApk(dest);
                       } catch (e: unknown) {
                         Alert.alert(
                           'In-App Install Failed',
@@ -2694,10 +2727,18 @@ function MainApp() {
                     {downloadingApk ? (
                       <ActivityIndicator size="small" color="#fff" />
                     ) : (
-                      <Ionicons name="cloud-download-outline" size={18} color="#fff" />
+                      <Ionicons
+                        name={cachedApkUri ? 'checkmark-circle-outline' : 'cloud-download-outline'}
+                        size={18}
+                        color="#fff"
+                      />
                     )}
                     <Text style={styles.panelPrimaryText}>
-                      {downloadingApk ? `Downloading (${apkProgress}%)...` : 'Download & Install Update'}
+                      {downloadingApk
+                        ? `Downloading (${apkProgress}%)...`
+                        : cachedApkUri
+                          ? 'Install Downloaded Update'
+                          : 'Download & Install Update'}
                     </Text>
                   </TouchableOpacity>
                 ) : null}
@@ -2742,6 +2783,10 @@ function MainApp() {
         profileName={activeProfile?.name || 'Home'}
         onClose={() => setShowTelegramModal(false)}
         onLibraryChanged={() => reloadLibrary(activeProfileId || '1')}
+        onPlayMedia={(item) => {
+          setShowTelegramModal(false);
+          handlePlayItem(item);
+        }}
         onPlayTeraBoxUrl={(url, title) => {
           setShowTelegramModal(false);
           setPlayingItem({
