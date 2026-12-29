@@ -104,6 +104,17 @@ contextBridge.exposeInMainWorld('bingeflix', {
     ipcRenderer.invoke('tg-resolve-terabox', rawUrl),
   tgImportMessages: (channel: string, msgIds: number[], category?: FolderCategory | MediaCategory) =>
     ipcRenderer.invoke('tg-import-messages', channel, msgIds, category),
+  tgForwardRules: () => ipcRenderer.invoke('tg-forward-rules'),
+  tgAddForwardRule: (sourceChannel: string, sourceTitle: string, targetPeer: string) =>
+    ipcRenderer.invoke('tg-add-forward-rule', sourceChannel, sourceTitle, targetPeer),
+  tgToggleForwardRule: (id: number, enabled: boolean) =>
+    ipcRenderer.invoke('tg-toggle-forward-rule', id, enabled),
+  tgDeleteForwardRule: (id: number) => ipcRenderer.invoke('tg-delete-forward-rule', id),
+  tgForwardMessages: (sourceChannel: string, msgIds: number[], targetPeer: string) =>
+    ipcRenderer.invoke('tg-forward-messages', sourceChannel, msgIds, targetPeer),
+  tgForwardHistory: (sourceChannel: string, targetPeer: string, limit?: number) =>
+    ipcRenderer.invoke('tg-forward-history', sourceChannel, targetPeer, limit),
+  tgRunAutoForward: () => ipcRenderer.invoke('tg-run-auto-forward'),
   tbStatus: () => ipcRenderer.invoke('tb-status'),
   tbLogin: () => ipcRenderer.invoke('tb-login'),
   tbSetCookie: (ndus: string) => ipcRenderer.invoke('tb-set-cookie', ndus),

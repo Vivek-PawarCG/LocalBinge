@@ -84,7 +84,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.3.6',
+    appVersion: '0.4.0',
   });
   await client.connect();
   activeClient = client;
@@ -129,7 +129,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.3.6',
+    appVersion: '0.4.0',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);

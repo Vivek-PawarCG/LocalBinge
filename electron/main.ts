@@ -16,6 +16,7 @@ import {
   deleteMediaItem,
   deleteProfile,
   deleteSeries,
+  deleteTelegramForwardRule,
   getAllSeries,
   getAllProfileMedia,
   getContinueWatching,
@@ -31,6 +32,7 @@ import {
   getTelegramChannels,
   getWatchStats,
   initDatabase,
+  listTelegramForwardRules,
   removeFolder,
   removeTelegramChannel,
   removeWatchHistory,
@@ -38,12 +40,14 @@ import {
   saveSettings,
   setWishlistMonitored,
   toggleMyList,
+  toggleTelegramForwardRule,
   updateMovieMetadata,
   updateProfile,
   updateSeriesMetadata,
   updateWatchProgress,
   upsertMediaItem,
   upsertSeries,
+  upsertTelegramForwardRule,
 } from './db';
 import {
   checkTelegramForWishlist,
@@ -98,11 +102,14 @@ import {
   browseTelegramChannel,
   commitEphemeralMedia,
   fetchTelegramThumbs,
+  forwardChannelHistory,
+  forwardTelegramMessages,
   getTelegramStatus,
   importTelegramMessages,
   listJoinedTelegramDialogs,
   logoutTelegram,
   resolveTelegramTeraBoxUrl,
+  runTelegramAutoForwarder,
   scanAllTelegramChannels,
   scanTelegramChannel,
   searchAndFetchTelegramChannels,
@@ -816,6 +823,31 @@ app.whenReady().then(async () => {
     (_event, channel: string, msgIds: number[], category?: FolderCategory | MediaCategory) =>
       importTelegramMessages(channel, msgIds, category ?? 'auto', activeProfileId)
   );
+  ipcMain.handle('tg-forward-rules', () => listTelegramForwardRules());
+  ipcMain.handle(
+    'tg-add-forward-rule',
+    (_event, sourceChannel: string, sourceTitle: string, targetPeer: string) =>
+      upsertTelegramForwardRule(sourceChannel, sourceTitle, targetPeer)
+  );
+  ipcMain.handle('tg-toggle-forward-rule', (_event, id: number, enabled: boolean) => {
+    toggleTelegramForwardRule(id, enabled);
+    return true;
+  });
+  ipcMain.handle('tg-delete-forward-rule', (_event, id: number) => {
+    deleteTelegramForwardRule(id);
+    return true;
+  });
+  ipcMain.handle(
+    'tg-forward-messages',
+    (_event, sourceChannel: string, msgIds: number[], targetPeer: string) =>
+      forwardTelegramMessages(sourceChannel, msgIds, targetPeer)
+  );
+  ipcMain.handle(
+    'tg-forward-history',
+    (_event, sourceChannel: string, targetPeer: string, limit?: number) =>
+      forwardChannelHistory(sourceChannel, targetPeer, limit)
+  );
+  ipcMain.handle('tg-run-auto-forward', () => runTelegramAutoForwarder());
   ipcMain.handle('commit-ephemeral-media', (_event, item: import('./types').MediaItem) =>
     commitEphemeralMedia(item, activeProfileId)
   );

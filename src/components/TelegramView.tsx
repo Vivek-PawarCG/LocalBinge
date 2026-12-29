@@ -30,6 +30,7 @@ import {
   TelegramBrowseEntry,
   TelegramChannel,
   TelegramDialogItem,
+  TelegramForwardRule,
   TelegramStatus,
 } from '../types';
 
@@ -131,12 +132,23 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
   const [scanningFull, setScanningFull] = useState(false);
   const [banner, setBanner] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
 
+  // Auto-Forwarder states
+  const [forwardRules, setForwardRules] = useState<TelegramForwardRule[]>([]);
+  const [forwardSource, setForwardSource] = useState('');
+  const [forwardTarget, setForwardTarget] = useState('@LocalBingeBot');
+  const [forwardingBusy, setForwardingBusy] = useState(false);
+
   const loadDirectory = useCallback(async () => {
     setLoadingStatus(true);
     try {
-      const [st, chs] = await Promise.all([api.tgStatus(), api.tgGetChannels()]);
+      const [st, chs, rules] = await Promise.all([
+        api.tgStatus(),
+        api.tgGetChannels(),
+        api.tgForwardRules(),
+      ]);
       setStatus(st);
       setChannels(chs);
+      setForwardRules(rules);
       if (st.authorized) {
         setLoadingDialogs(true);
         try {
@@ -910,29 +922,121 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                 </button>
 
                 {selectedIds.size > 0 && (
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={importing}
-                    style={{ padding: '8px 14px', fontSize: 12.5, background: '#2AABEE', color: '#000' }}
-                    onClick={() => {
-                      const ids = Array.from(selectedIds);
-                      const first = items.find((i) => i.msgId === ids[0]);
-                      setFetchPrompt({
-                        msgIds: ids,
-                        label: `${ids.length} selected ${ids.length === 1 ? 'item' : 'items'}`,
-                        suggested: first?.category || 'movie',
-                      });
-                    }}
-                  >
-                    {importing ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
-                    <span>
-                      {importing ? 'Fetching...' : `Fetch Selected (${selectedIds.size})`}
-                    </span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={importing}
+                      style={{ padding: '8px 14px', fontSize: 12.5, background: '#2AABEE', color: '#000' }}
+                      onClick={() => {
+                        const ids = Array.from(selectedIds);
+                        const first = items.find((i) => i.msgId === ids[0]);
+                        setFetchPrompt({
+                          msgIds: ids,
+                          label: `${ids.length} selected ${ids.length === 1 ? 'item' : 'items'}`,
+                          suggested: first?.category || 'movie',
+                        });
+                      }}
+                    >
+                      {importing ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
+                      <span>
+                        {importing ? 'Fetching...' : `Fetch Selected (${selectedIds.size})`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={forwardingBusy}
+                      style={{ padding: '8px 12px', fontSize: 12.5 }}
+                      onClick={async () => {
+                        setForwardingBusy(true);
+                        try {
+                          const res = await api.tgForwardMessages(
+                            selectedChannel.channel,
+                            Array.from(selectedIds),
+                            forwardTarget
+                          );
+                          setBanner({
+                            type: res.error ? 'error' : 'info',
+                            text: res.error
+                              ? `Forwarded ${res.forwarded} items. Note: ${res.error}`
+                              : `Forwarded ${res.forwarded} selected videos to ${forwardTarget}.`,
+                          });
+                        } finally {
+                          setForwardingBusy(false);
+                        }
+                      }}
+                      title={`Forward selected to ${forwardTarget}`}
+                    >
+                      <Send size={13} />
+                      <span>{forwardingBusy ? 'Forwarding...' : `Forward (${selectedIds.size})`}</span>
+                    </button>
+                  </>
                 )}
+
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={forwardingBusy}
+                  style={{ padding: '8px 12px', fontSize: 12.5 }}
+                  onClick={async () => {
+                    setForwardingBusy(true);
+                    setBanner({ type: 'info', text: `Forwarding channel videos to ${forwardTarget}...` });
+                    try {
+                      const res = await api.tgForwardHistory(selectedChannel.channel, forwardTarget, 200);
+                      setBanner({
+                        type: res.error ? 'error' : 'info',
+                        text: res.error
+                          ? `Forwarded ${res.forwarded} videos. Note: ${res.error}`
+                          : `Forwarded ${res.forwarded} videos from ${selectedChannel.title} to ${forwardTarget}.`,
+                      });
+                    } finally {
+                      setForwardingBusy(false);
+                    }
+                  }}
+                  title="Forward old & recent videos in 1 click"
+                >
+                  <Send size={13} />
+                  <span>Forward All Old</span>
+                </button>
               </>
             )}
+
+            <select
+              className="form-select"
+              style={{ width: 200, padding: '6px 10px', fontSize: 12 }}
+              value={
+                forwardTarget === 'me' ||
+                forwardTarget === '@LocalBingeBot' ||
+                joinedDialogs.some((d) => (d.username ? `@${d.username}` : d.id) === forwardTarget)
+                  ? forwardTarget
+                  : '__custom__'
+              }
+              onChange={(e) => {
+                if (e.target.value !== '__custom__') setForwardTarget(e.target.value);
+              }}
+              title="Forward destination"
+            >
+              <option value="me">Saved Messages (me)</option>
+              <option value="@LocalBingeBot">@LocalBingeBot</option>
+              {joinedDialogs.map((d) => {
+                const val = d.username ? `@${d.username}` : d.id;
+                return (
+                  <option key={d.id} value={val}>
+                    {d.title} {d.username ? `(@${d.username})` : '(Private)'}
+                  </option>
+                );
+              })}
+              <option value="__custom__">Custom...</option>
+            </select>
+            <input
+              className="form-input"
+              style={{ width: 140, padding: '6px 10px', fontSize: 12 }}
+              value={forwardTarget}
+              onChange={(e) => setForwardTarget(e.target.value)}
+              placeholder="@LocalBingeBot or me"
+              title="Forward destination (@bot, me, or private channel ID)"
+            />
 
             <button
               type="button"
@@ -1760,6 +1864,178 @@ export const TelegramView: React.FC<TelegramViewProps> = ({
                 >
                   <Trash2 size={14} color="#ff6b72" />
                 </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Telegram Auto-Forwarder (to Saved Messages or @LocalBingeBot) */}
+      <div
+        style={{
+          marginBottom: 24,
+          padding: 16,
+          borderRadius: 12,
+          background: '#14141b',
+          border: '1px solid rgba(42,171,238,0.22)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginBottom: 12,
+          }}
+        >
+          <div>
+            <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Send size={15} color="#2AABEE" />
+              <span>Telegram Auto-Forwarder</span>
+            </h2>
+            <p style={{ fontSize: 12, color: '#9ca3af', margin: '4px 0 0' }}>
+              Automatically forward new videos posted in any channel to <strong>Saved Messages (me)</strong> or <strong>@LocalBingeBot</strong> every 15 minutes while LocalBinge is open.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={forwardingBusy || forwardRules.length === 0}
+            style={{ padding: '7px 12px', fontSize: 12.5 }}
+            onClick={async () => {
+              setForwardingBusy(true);
+              try {
+                const res = await api.tgRunAutoForward();
+                setBanner({
+                  type: 'info',
+                  text: `Auto-Forwarder checked ${res.rulesChecked} rule(s), forwarded ${res.forwarded} new video(s).`,
+                });
+                setForwardRules(await api.tgForwardRules());
+              } finally {
+                setForwardingBusy(false);
+              }
+            }}
+          >
+            <RefreshCw size={13} className={forwardingBusy ? 'spin' : ''} />
+            <span>Run Now</span>
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+          <select
+            className="form-select"
+            style={{ flex: 1, minWidth: 200 }}
+            value={forwardSource}
+            onChange={(e) => setForwardSource(e.target.value)}
+          >
+            <option value="">Select source channel...</option>
+            {joinedDialogs.map((d) => (
+              <option key={d.id} value={d.username || d.id}>
+                {d.title} {d.username ? `(@${d.username})` : ''}
+              </option>
+            ))}
+          </select>
+          <select
+            className="form-select"
+            style={{ width: 220 }}
+            value={
+              forwardTarget === 'me' ||
+              forwardTarget === '@LocalBingeBot' ||
+              joinedDialogs.some((d) => (d.username ? `@${d.username}` : d.id) === forwardTarget)
+                ? forwardTarget
+                : '__custom__'
+            }
+            onChange={(e) => {
+              if (e.target.value !== '__custom__') setForwardTarget(e.target.value);
+            }}
+          >
+            <option value="me">Saved Messages (me)</option>
+            <option value="@LocalBingeBot">@LocalBingeBot</option>
+            {joinedDialogs.map((d) => {
+              const val = d.username ? `@${d.username}` : d.id;
+              return (
+                <option key={d.id} value={val}>
+                  {d.title} {d.username ? `(@${d.username})` : '(Private)'}
+                </option>
+              );
+            })}
+            <option value="__custom__">Custom (@username / ID)</option>
+          </select>
+          <input
+            className="form-input"
+            style={{ width: 170 }}
+            value={forwardTarget}
+            onChange={(e) => setForwardTarget(e.target.value)}
+            placeholder="@LocalBingeBot or me"
+          />
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ background: '#2AABEE', color: '#000', padding: '9px 14px', fontSize: 13 }}
+            disabled={!forwardSource}
+            onClick={async () => {
+              const dlg = joinedDialogs.find((d) => (d.username || d.id) === forwardSource);
+              await api.tgAddForwardRule(
+                forwardSource,
+                dlg?.title || forwardSource,
+                forwardTarget || 'me'
+              );
+              setForwardRules(await api.tgForwardRules());
+              setForwardSource('');
+            }}
+          >
+            <Plus size={14} />
+            <span>Add Auto-Forward Rule</span>
+          </button>
+        </div>
+
+        {forwardRules.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {forwardRules.map((rule) => (
+              <div
+                key={rule.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: 'rgba(255,255,255,0.04)',
+                  fontSize: 12.5,
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <strong>{rule.source_title}</strong> → <span style={{ color: '#2AABEE' }}>{rule.target_peer}</span>
+                  <span style={{ color: '#9ca3af', marginLeft: 8 }}>
+                    • {rule.forwarded_count} forwarded
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={async () => {
+                      await api.tgToggleForwardRule(rule.id, rule.enabled !== 1);
+                      setForwardRules(await api.tgForwardRules());
+                    }}
+                  >
+                    {rule.enabled === 1 ? 'Active' : 'Paused'}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={async () => {
+                      await api.tgDeleteForwardRule(rule.id);
+                      setForwardRules(await api.tgForwardRules());
+                    }}
+                  >
+                    <Trash2 size={13} color="#ef4444" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

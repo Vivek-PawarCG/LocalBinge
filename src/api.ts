@@ -420,6 +420,34 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.tgImportMessages(channel, msgIds, category);
     return { added: 0, title: channel };
   },
+  tgForwardRules: async () => {
+    if (window.bingeflix) return window.bingeflix.tgForwardRules();
+    return [];
+  },
+  tgAddForwardRule: async (sourceChannel: string, sourceTitle: string, targetPeer: string) => {
+    if (window.bingeflix) return window.bingeflix.tgAddForwardRule(sourceChannel, sourceTitle, targetPeer);
+    throw new Error('Desktop only');
+  },
+  tgToggleForwardRule: async (id: number, enabled: boolean) => {
+    if (window.bingeflix) return window.bingeflix.tgToggleForwardRule(id, enabled);
+    return false;
+  },
+  tgDeleteForwardRule: async (id: number) => {
+    if (window.bingeflix) return window.bingeflix.tgDeleteForwardRule(id);
+    return false;
+  },
+  tgForwardMessages: async (sourceChannel: string, msgIds: number[], targetPeer: string) => {
+    if (window.bingeflix) return window.bingeflix.tgForwardMessages(sourceChannel, msgIds, targetPeer);
+    return { forwarded: 0 };
+  },
+  tgForwardHistory: async (sourceChannel: string, targetPeer: string, limit?: number) => {
+    if (window.bingeflix) return window.bingeflix.tgForwardHistory(sourceChannel, targetPeer, limit);
+    return { forwarded: 0 };
+  },
+  tgRunAutoForward: async () => {
+    if (window.bingeflix) return window.bingeflix.tgRunAutoForward();
+    return { rulesChecked: 0, forwarded: 0 };
+  },
   commitEphemeralMedia: async (item: import('./types').MediaItem) => {
     if (window.bingeflix) return window.bingeflix.commitEphemeralMedia(item);
     return item;

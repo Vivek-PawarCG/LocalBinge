@@ -165,6 +165,18 @@ export async function initDatabase(userDataDir: string): Promise<void> {
       last_msg_id INTEGER NOT NULL DEFAULT 0,
       last_checked_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS telegram_forward_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_channel TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      target_peer TEXT NOT NULL DEFAULT 'me',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_msg_id INTEGER NOT NULL DEFAULT 0,
+      forwarded_count INTEGER NOT NULL DEFAULT 0,
+      last_forwarded_at TEXT,
+      UNIQUE(source_channel, target_peer)
+    );
   `);
 
   // Safe column migrations for existing databases
@@ -1565,4 +1577,68 @@ export function listTelegramChannelCursors(): Array<{
   return queryAll(
     'SELECT channel, last_msg_id, last_checked_at FROM telegram_channel_cursors ORDER BY last_checked_at DESC'
   );
+}
+
+export interface TelegramForwardRuleRow {
+  id: number;
+  source_channel: string;
+  source_title: string;
+  target_peer: string;
+  enabled: number;
+  last_msg_id: number;
+  forwarded_count: number;
+  last_forwarded_at: string | null;
+}
+
+export function listTelegramForwardRules(): TelegramForwardRuleRow[] {
+  return queryAll<TelegramForwardRuleRow>(
+    'SELECT * FROM telegram_forward_rules ORDER BY id DESC'
+  );
+}
+
+export function upsertTelegramForwardRule(
+  sourceChannel: string,
+  sourceTitle: string,
+  targetPeer: string
+): TelegramForwardRuleRow {
+  const cleanTarget = targetPeer.trim() || 'me';
+  execute(
+    `INSERT INTO telegram_forward_rules (source_channel, source_title, target_peer, enabled)
+     VALUES (?, ?, ?, 1)
+     ON CONFLICT(source_channel, target_peer) DO UPDATE SET
+       source_title = excluded.source_title,
+       enabled = 1`,
+    [sourceChannel, sourceTitle, cleanTarget]
+  );
+  saveDatabase();
+  return queryOne<TelegramForwardRuleRow>(
+    'SELECT * FROM telegram_forward_rules WHERE source_channel = ? AND target_peer = ?',
+    [sourceChannel, cleanTarget]
+  )!;
+}
+
+export function toggleTelegramForwardRule(id: number, enabled: boolean): void {
+  execute('UPDATE telegram_forward_rules SET enabled = ? WHERE id = ?', [enabled ? 1 : 0, id]);
+  saveDatabase();
+}
+
+export function deleteTelegramForwardRule(id: number): void {
+  execute('DELETE FROM telegram_forward_rules WHERE id = ?', [id]);
+  saveDatabase();
+}
+
+export function updateTelegramForwardRuleProgress(
+  id: number,
+  lastMsgId: number,
+  addedCount: number
+): void {
+  execute(
+    `UPDATE telegram_forward_rules
+     SET last_msg_id = MAX(last_msg_id, ?),
+         forwarded_count = forwarded_count + ?,
+         last_forwarded_at = CASE WHEN ? > 0 THEN ? ELSE last_forwarded_at END
+     WHERE id = ?`,
+    [lastMsgId, addedCount, addedCount, new Date().toISOString(), id]
+  );
+  saveDatabase();
 }

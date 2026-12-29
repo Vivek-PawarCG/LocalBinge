@@ -12,9 +12,11 @@ import {
   getSettings,
   getTelegramChannels,
   getTelegramConfig,
+  listTelegramForwardRules,
   saveTelegramConfig,
   updateMovieMetadata,
   updateSeriesMetadata,
+  updateTelegramForwardRuleProgress,
   upsertMediaItem,
   upsertSeries,
 } from './db';
@@ -1635,6 +1637,163 @@ export async function resolveTelegramTeraBoxUrl(rawUrl: string): Promise<{
     fileName: first.fileName,
     thumbnailUrl: first.thumbnailUrl,
   };
+}
+
+export async function forwardTelegramMessages(
+  sourceChannel: string,
+  msgIds: number[],
+  targetPeer = 'me'
+): Promise<{ forwarded: number; error?: string }> {
+  const uniqueIds = Array.from(new Set(msgIds.filter((id) => Number.isFinite(id) && id > 0)));
+  if (uniqueIds.length === 0) return { forwarded: 0 };
+
+  const client = await getClient();
+  if (!(await client.isUserAuthorized())) {
+    throw new Error('Telegram account is not signed in');
+  }
+
+  const normalizedSrc = normalizeChannelName(sourceChannel);
+  const srcEntity = await resolveTelegramEntity(client, normalizedSrc);
+  const cleanTarget = targetPeer.trim() || 'me';
+  const destEntity =
+    cleanTarget.toLowerCase() === 'me'
+      ? 'me'
+      : await resolveTelegramEntity(client, normalizeChannelName(cleanTarget));
+
+  let forwarded = 0;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 50) {
+      const batch = uniqueIds.slice(i, i + 50);
+      await client.forwardMessages(destEntity, {
+        messages: batch,
+        fromPeer: srcEntity,
+      });
+      forwarded += batch.length;
+      if (i + 50 < uniqueIds.length) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+    return { forwarded };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('CHAT_FORWARDS_RESTRICTED')) {
+      return {
+        forwarded,
+        error: 'This channel restricts forwarding (content-protected by channel owner).',
+      };
+    }
+    return { forwarded, error: msg };
+  }
+}
+
+export async function forwardChannelHistory(
+  sourceChannel: string,
+  targetPeer = 'me',
+  maxMessages = 200
+): Promise<{ forwarded: number; error?: string }> {
+  const client = await getClient();
+  if (!(await client.isUserAuthorized())) {
+    throw new Error('Telegram account is not signed in');
+  }
+
+  const normalizedSrc = normalizeChannelName(sourceChannel);
+  const srcEntity = await resolveTelegramEntity(client, normalizedSrc);
+  const msgIds: number[] = [];
+
+  for await (const msg of client.iterMessages(srcEntity, { limit: maxMessages })) {
+    if (!msg || typeof msg.id !== 'number') continue;
+    if (!(msg.media instanceof Api.MessageMediaDocument)) continue;
+    const doc = msg.media.document;
+    if (!(doc instanceof Api.Document)) continue;
+    const mime = (doc.mimeType || '').toLowerCase();
+    let fileName = '';
+    let duration = 0;
+    for (const attr of doc.attributes) {
+      if (attr instanceof Api.DocumentAttributeFilename) fileName = attr.fileName;
+      else if (attr instanceof Api.DocumentAttributeVideo) duration = attr.duration || 0;
+    }
+    const ext = path.extname(fileName).toLowerCase();
+    const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
+    if (!isVideo) continue;
+    if (duration > 0 && duration < 300) continue;
+    msgIds.push(msg.id);
+  }
+
+  msgIds.reverse();
+  return forwardTelegramMessages(normalizedSrc, msgIds, targetPeer);
+}
+
+let isForwarding = false;
+
+export async function runTelegramAutoForwarder(): Promise<{
+  rulesChecked: number;
+  forwarded: number;
+}> {
+  if (isForwarding) return { rulesChecked: 0, forwarded: 0 };
+  const rules = listTelegramForwardRules().filter((r) => r.enabled === 1);
+  if (rules.length === 0) return { rulesChecked: 0, forwarded: 0 };
+
+  const status = await getTelegramStatus();
+  if (!status.authorized) return { rulesChecked: 0, forwarded: 0 };
+
+  isForwarding = true;
+  let rulesChecked = 0;
+  let totalForwarded = 0;
+
+  try {
+    const client = await getClient();
+    for (const rule of rules) {
+      try {
+        const normalizedSrc = normalizeChannelName(rule.source_channel);
+        const srcEntity = await resolveTelegramEntity(client, normalizedSrc);
+        const iterOpts =
+          rule.last_msg_id > 0 ? { minId: rule.last_msg_id, limit: 100 } : { limit: 25 };
+
+        let maxMsgId = rule.last_msg_id;
+        const newVideoIds: number[] = [];
+
+        for await (const msg of client.iterMessages(srcEntity, iterOpts)) {
+          if (!msg || typeof msg.id !== 'number') continue;
+          if (msg.id <= rule.last_msg_id) continue;
+          if (msg.id > maxMsgId) maxMsgId = msg.id;
+
+          if (!(msg.media instanceof Api.MessageMediaDocument)) continue;
+          const doc = msg.media.document;
+          if (!(doc instanceof Api.Document)) continue;
+          const mime = (doc.mimeType || '').toLowerCase();
+          let fileName = '';
+          let duration = 0;
+          for (const attr of doc.attributes) {
+            if (attr instanceof Api.DocumentAttributeFilename) fileName = attr.fileName;
+            else if (attr instanceof Api.DocumentAttributeVideo) duration = attr.duration || 0;
+          }
+          const ext = path.extname(fileName).toLowerCase();
+          const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
+          if (!isVideo) continue;
+          if (duration > 0 && duration < 300) continue;
+          newVideoIds.push(msg.id);
+        }
+
+        let added = 0;
+        if (newVideoIds.length > 0 && rule.last_msg_id > 0) {
+          newVideoIds.reverse();
+          const res = await forwardTelegramMessages(normalizedSrc, newVideoIds, rule.target_peer);
+          added = res.forwarded;
+          totalForwarded += added;
+        }
+        if (maxMsgId > rule.last_msg_id || added > 0) {
+          updateTelegramForwardRuleProgress(rule.id, maxMsgId, added);
+        }
+        rulesChecked += 1;
+      } catch {
+        // continue to next rule
+      }
+    }
+  } finally {
+    isForwarding = false;
+  }
+
+  return { rulesChecked, forwarded: totalForwarded };
 }
 
 const msgCache = new Map<string, { data: TelegramMediaDescriptor; ts: number }>();

@@ -31,6 +31,7 @@ import {
   isCombinedSeriesFile,
   isSplitMoviePart,
   normalizeChannelName,
+  runTelegramAutoForwarder,
 } from './telegram';
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.flv']);
@@ -436,10 +437,11 @@ let arrTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startArrScheduler(onImported?: () => void): void {
   if (arrTimer) return;
-  // Poll every 30 minutes for new Telegram messages matching monitored Wishlist items
+  // Poll every 15 minutes for new Telegram messages matching monitored Wishlist items & Auto-Forward rules
   arrTimer = setInterval(() => {
     void checkTelegramForWishlist(undefined, onImported).catch(() => {});
-  }, 30 * 60 * 1000);
+    void runTelegramAutoForwarder().catch(() => {});
+  }, 15 * 60 * 1000);
 }
 
 export function stopArrScheduler(): void {

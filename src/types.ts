@@ -376,6 +376,25 @@ declare global {
         msgIds: number[],
         category?: FolderCategory | MediaCategory
       ) => Promise<{ added: number; title: string }>;
+      tgForwardRules: () => Promise<TelegramForwardRule[]>;
+      tgAddForwardRule: (
+        sourceChannel: string,
+        sourceTitle: string,
+        targetPeer: string
+      ) => Promise<TelegramForwardRule>;
+      tgToggleForwardRule: (id: number, enabled: boolean) => Promise<boolean>;
+      tgDeleteForwardRule: (id: number) => Promise<boolean>;
+      tgForwardMessages: (
+        sourceChannel: string,
+        msgIds: number[],
+        targetPeer: string
+      ) => Promise<{ forwarded: number; error?: string }>;
+      tgForwardHistory: (
+        sourceChannel: string,
+        targetPeer: string,
+        limit?: number
+      ) => Promise<{ forwarded: number; error?: string }>;
+      tgRunAutoForward: () => Promise<{ rulesChecked: number; forwarded: number }>;
       tbStatus: () => Promise<{
         connected: boolean;
         user?: string;
@@ -449,6 +468,17 @@ declare global {
       ) => () => void;
     };
   }
+}
+
+export interface TelegramForwardRule {
+  id: number;
+  source_channel: string;
+  source_title: string;
+  target_peer: string;
+  enabled: number;
+  last_msg_id: number;
+  forwarded_count: number;
+  last_forwarded_at: string | null;
 }
 
 export interface WishlistItem {
