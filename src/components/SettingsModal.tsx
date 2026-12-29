@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
   Download,
   FolderOpen,
@@ -13,6 +14,7 @@ import {
   Save,
   Send,
   Square,
+  Trash2,
   Tv,
   X,
 } from 'lucide-react';
@@ -22,6 +24,7 @@ import { AppSettings, ScanProgress, UpdateStatus } from '../types';
 type SettingsTab = 'library' | 'playback' | 'telegram' | 'downloads' | 'sync' | 'updates';
 
 interface SettingsModalProps {
+  pageMode?: boolean;
   settings: AppSettings;
   onClose: () => void;
   onSave: (partial: Partial<AppSettings>) => Promise<void>;
@@ -42,6 +45,7 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
+  pageMode = false,
   settings,
   onClose,
   onSave,
@@ -65,6 +69,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [appVersion, setAppVersion] = useState<string>('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [storageStats, setStorageStats] = useState<{
+    dbBytes: number;
+    thumbnailsBytes: number;
+    thumbnailCount: number;
+    downloadsBytes: number;
+    downloadsDir: string;
+  } | null>(null);
+  const [cleaningThumbs, setCleaningThumbs] = useState(false);
+  const [cleanNote, setCleanNote] = useState('');
   const [downloads, setDownloads] = useState<
     Array<{
       mediaId: number;
@@ -79,6 +92,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (isElectron()) {
       api.getAppVersion().then(setAppVersion).catch(() => {});
+      api.getStorageStats().then(setStorageStats).catch(() => {});
       window.bingeflix?.getDownloads().then(setDownloads).catch(() => {});
       const off = window.bingeflix?.onDownloadProgress((p) => {
         setDownloads((prev) => {
@@ -132,19 +146,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const visibleTabs = tabs.filter((t) => !t.electronOnly || isElectron());
   const showSaveFooter = activeTab === 'playback' || activeTab === 'telegram' || activeTab === 'sync';
 
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel settings-modal-panel" onClick={(e) => e.stopPropagation()}>
-        <button className="modal-close" onClick={onClose} aria-label="Close">
-          <X size={18} />
-        </button>
+  const content = (
+    <>
+      {pageMode ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: '8px 12px' }}
+            onClick={onClose}
+          >
+            <ArrowLeft size={16} />
+            <span>Back</span>
+          </button>
+          <div>
+            <h1 style={{ fontSize: 24, fontWeight: 800, margin: 0 }}>Settings</h1>
+            <p style={{ fontSize: 13, color: '#b3b3b3', margin: '2px 0 0' }}>
+              Manage library tools, Telegram preferences, downloads &amp; storage, scrobbling, and updates.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <>
+          <button className="modal-close" onClick={onClose} aria-label="Close">
+            <X size={18} />
+          </button>
 
-        <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4 }}>Settings</h2>
-        <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 18 }}>
-          Manage library tools, Telegram preferences, scrobbling, and updates.
-        </p>
+          <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4 }}>Settings</h2>
+          <p style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 18 }}>
+            Manage library tools, Telegram preferences, scrobbling, and updates.
+          </p>
+        </>
+      )}
 
-        <div className="settings-layout">
+      <div className="settings-layout">
           <aside className="settings-sidebar" aria-label="Settings sections">
             {visibleTabs.map((tab) => (
               <button
@@ -457,16 +492,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {activeTab === 'downloads' && isElectron() && (
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
                     <div style={{ fontWeight: 700, fontSize: 15 }}>Offline Downloads</div>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => window.bingeflix?.getDownloads().then(setDownloads).catch(() => {})}
-                    >
-                      <RefreshCw size={14} />
-                      <span>Refresh</span>
-                    </button>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      {downloads.length > 0 && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ color: '#ff6b72', borderColor: 'rgba(255,107,114,0.35)' }}
+                          onClick={async () => {
+                            await api.clearDownloads();
+                            setDownloads([]);
+                            api.getStorageStats().then(setStorageStats).catch(() => {});
+                          }}
+                        >
+                          <Trash2 size={14} />
+                          <span>Clear Downloads</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => window.bingeflix?.getDownloads().then(setDownloads).catch(() => {})}
+                      >
+                        <RefreshCw size={14} />
+                        <span>Refresh</span>
+                      </button>
+                    </div>
                   </div>
                   {downloads.length === 0 ? (
                     <div style={{ padding: 20, borderRadius: 10, background: 'rgba(255,255,255,0.03)', color: '#9ca3af', fontSize: 13 }}>
@@ -548,6 +600,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )}
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {storageStats && (
+                    <div
+                      style={{
+                        marginTop: 20,
+                        padding: 14,
+                        borderRadius: 10,
+                        background: 'rgba(255,255,255,0.04)',
+                        border: '1px solid rgba(255,255,255,0.09)',
+                      }}
+                    >
+                      <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>
+                        Storage &amp; Cache Usage
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 12 }}>
+                        <div style={{ padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.3)' }}>
+                          <div style={{ fontSize: 11, color: '#9ca3af' }}>Library DB</div>
+                          <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                            {(storageStats.dbBytes / (1024 * 1024)).toFixed(1)} MB
+                          </div>
+                        </div>
+                        <div style={{ padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.3)' }}>
+                          <div style={{ fontSize: 11, color: '#9ca3af' }}>
+                            Thumbnails ({storageStats.thumbnailCount})
+                          </div>
+                          <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                            {(storageStats.thumbnailsBytes / (1024 * 1024)).toFixed(1)} MB
+                          </div>
+                        </div>
+                        <div style={{ padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.3)' }}>
+                          <div style={{ fontSize: 11, color: '#9ca3af' }}>Offline Downloads</div>
+                          <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                            {(storageStats.downloadsBytes / (1024 * 1024)).toFixed(1)} MB
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={cleaningThumbs}
+                          onClick={async () => {
+                            setCleaningThumbs(true);
+                            setCleanNote('');
+                            try {
+                              const res = await api.cleanUnusedThumbnails();
+                              setCleanNote(
+                                res.removed > 0
+                                  ? `Removed ${res.removed} unused thumbnails (${(res.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`
+                                  : 'All cached thumbnails are in use.'
+                              );
+                              const fresh = await api.getStorageStats();
+                              setStorageStats(fresh);
+                            } finally {
+                              setCleaningThumbs(false);
+                            }
+                          }}
+                        >
+                          <RefreshCw size={13} className={cleaningThumbs ? 'spin' : ''} />
+                          <span>{cleaningThumbs ? 'Cleaning...' : 'Clean Unused Thumbnails'}</span>
+                        </button>
+                        {cleanNote && <span style={{ fontSize: 12, color: '#46d369' }}>{cleanNote}</span>}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -701,6 +818,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </form>
         </div>
+    </>
+  );
+
+  if (pageMode) {
+    return (
+      <div style={{ padding: '86px 48px 60px', maxWidth: 1080, margin: '0 auto' }}>
+        <div
+          style={{
+            background: '#16161d',
+            border: '1px solid rgba(255,255,255,0.09)',
+            borderRadius: 16,
+            padding: 28,
+          }}
+        >
+          {content}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel settings-modal-panel" onClick={(e) => e.stopPropagation()}>
+        {content}
       </div>
     </div>
   );

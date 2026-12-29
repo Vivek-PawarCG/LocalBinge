@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, Film, ListVideo, Lock, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
+import { Check, ChevronDown, Film, Lock, Play, Plus, Trash2, Tv, Wand2, X } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, SeriesItem, formatTime } from '../types';
 import { formatQualitySummary } from '../utils/movieGrouping';
@@ -81,15 +81,22 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       progressPct = Math.min(100, Math.max(2, (media.position / media.duration) * 100));
     }
 
-    if (media.series_backdrop) imageCandidates.push(media.series_backdrop);
-    if (media.backdrop_url) imageCandidates.push(media.backdrop_url);
-    if (landscape && media.thumbnail_path && origin) {
-      imageCandidates.push(`${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`);
-    }
-    if (media.series_poster) imageCandidates.push(media.series_poster);
-    if (media.poster_url) imageCandidates.push(media.poster_url);
-    if (!landscape && media.thumbnail_path && origin) {
-      imageCandidates.push(`${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`);
+    if (landscape) {
+      if (media.series_backdrop) imageCandidates.push(media.series_backdrop);
+      if (media.backdrop_url) imageCandidates.push(media.backdrop_url);
+      if (media.thumbnail_path && origin) {
+        imageCandidates.push(`${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`);
+      }
+      if (media.series_poster) imageCandidates.push(media.series_poster);
+      if (media.poster_url) imageCandidates.push(media.poster_url);
+    } else {
+      if (media.series_poster) imageCandidates.push(media.series_poster);
+      if (media.poster_url) imageCandidates.push(media.poster_url);
+      if (media.series_backdrop) imageCandidates.push(media.series_backdrop);
+      if (media.backdrop_url) imageCandidates.push(media.backdrop_url);
+      if (media.thumbnail_path && origin) {
+        imageCandidates.push(`${origin}/thumb?path=${encodeURIComponent(media.thumbnail_path)}`);
+      }
     }
   } else if (series) {
     title = series.title;
@@ -102,8 +109,13 @@ export const MediaCard: React.FC<MediaCardProps> = ({
     subline = series.genres
       ? series.genres.split(',').map((g) => g.trim()).slice(0, 3).join(' • ')
       : series.overview || '';
-    if (series.backdrop_url) imageCandidates.push(series.backdrop_url);
-    if (series.poster_url) imageCandidates.push(series.poster_url);
+    if (landscape) {
+      if (series.backdrop_url) imageCandidates.push(series.backdrop_url);
+      if (series.poster_url) imageCandidates.push(series.poster_url);
+    } else {
+      if (series.poster_url) imageCandidates.push(series.poster_url);
+      if (series.backdrop_url) imageCandidates.push(series.backdrop_url);
+    }
     isHd = true;
   }
 
@@ -189,7 +201,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
 
   return (
     <div
-      className="media-card"
+      className={`media-card ${!landscape ? 'portrait' : ''}`}
       tabIndex={0}
       style={
         selectable
@@ -298,20 +310,6 @@ export const MediaCard: React.FC<MediaCardProps> = ({
           >
             <Play size={13} fill="black" style={{ marginLeft: 1 }} />
           </button>
-
-          {(series || media?.series_id) && onOpenEpisodes && (
-            <button
-              className="card-action-btn"
-              title="Episodes & Info"
-              aria-label="Episodes & Info"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenEpisodes();
-              }}
-            >
-              <ListVideo size={13} />
-            </button>
-          )}
 
           {onToggleMyList && (
             <button

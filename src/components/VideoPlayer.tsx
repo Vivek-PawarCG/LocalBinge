@@ -196,6 +196,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [volume, setVolume] = useState<number>(1);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [centerFlash, setCenterFlash] = useState<'play' | 'pause' | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [upscaleMode, setUpscaleMode] = useState<UpscaleMode>(() => {
     try {
@@ -527,17 +529,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, []);
 
+  const triggerCenterFlash = useCallback((kind: 'play' | 'pause') => {
+    setCenterFlash(kind);
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setCenterFlash(null), 500);
+  }, []);
+
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
       video.play().catch(() => { });
+      triggerCenterFlash('play');
     } else {
       video.pause();
+      triggerCenterFlash('pause');
       const actualPos = transcoded ? streamOffset + video.currentTime : video.currentTime;
       saveCurrentProgress(actualPos, duration);
     }
-  }, [duration, saveCurrentProgress, streamOffset, transcoded]);
+  }, [duration, saveCurrentProgress, streamOffset, transcoded, triggerCenterFlash]);
 
   const seekTo = useCallback(
     (targetSec: number) => {
@@ -654,6 +664,51 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         seekTo(currentTime - 10);
+      } else if (e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        seekTo(currentTime + 30);
+        setToast('+30s');
+      } else if (e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        seekTo(currentTime - 30);
+        setToast('-30s');
+      } else if (e.key === '[' || e.key === ']') {
+        e.preventDefault();
+        const rates = [0.5, 0.75, 1, 1.25, 1.5, 2];
+        const idx = rates.indexOf(playbackRate);
+        const nextIdx =
+          e.key === ']'
+            ? Math.min(rates.length - 1, (idx === -1 ? 2 : idx) + 1)
+            : Math.max(0, (idx === -1 ? 2 : idx) - 1);
+        const nextRate = rates[nextIdx];
+        setPlaybackRate(nextRate);
+        if (videoRef.current) videoRef.current.playbackRate = nextRate;
+        setToast(`Speed: ${nextRate}x`);
+      } else if (e.key.toLowerCase() === 'n' && nextEpisode) {
+        e.preventDefault();
+        onSelectMedia(nextEpisode);
+      } else if (e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        const choices = ['off', ...subtitles.map((s) => s.id)];
+        const curIdx = choices.indexOf(activeSubId);
+        const nextId = choices[(curIdx + 1) % choices.length];
+        setActiveSubId(nextId);
+        const label =
+          nextId === 'off'
+            ? 'Off'
+            : subtitles.find((s) => s.id === nextId)?.label || 'On';
+        setToast(`Subtitles: ${label}`);
+      } else if (e.key.toLowerCase() === 'b' && audioTracks.length > 1) {
+        e.preventDefault();
+        const curIdx =
+          activeAudioIdx === null
+            ? 0
+            : Math.max(0, audioTracks.findIndex((t) => t.index === activeAudioIdx));
+        const nextTrack = audioTracks[(curIdx + 1) % audioTracks.length];
+        if (nextTrack) {
+          setActiveAudioIdx(nextTrack.index);
+          setToast(`Audio: ${nextTrack.label}`);
+        }
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         toggleFullscreen();
@@ -667,7 +722,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSkipChapter, currentTime, handleClose, seekTo, toggleFullscreen, togglePlay]);
+  }, [
+    activeAudioIdx,
+    activeSkipChapter,
+    activeSubId,
+    audioTracks,
+    currentTime,
+    handleClose,
+    nextEpisode,
+    onSelectMedia,
+    playbackRate,
+    seekTo,
+    subtitles,
+    toggleFullscreen,
+    togglePlay,
+  ]);
 
   const bumpUi = () => {
     setShowUi(true);
@@ -924,6 +993,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         crossOrigin="anonymous"
         muted={isMuted}
         onClick={togglePlay}
+        onDoubleClick={toggleFullscreen}
+        onWheel={(e) => {
+          const delta = e.deltaY < 0 ? 0.05 : -0.05;
+          const nextVol = Math.max(0, Math.min(1, Math.round((volume + delta) * 20) / 20));
+          setVolume(nextVol);
+          if (videoRef.current) videoRef.current.volume = nextVol;
+          if (nextVol > 0 && isMuted) setIsMuted(false);
+          setToast(`Volume: ${Math.round(nextVol * 100)}%`);
+        }}
         onTouchEnd={handleVideoTouchEnd}
         onLoadStart={() => setIsBuffering(true)}
         onWaiting={() => setIsBuffering(true)}
@@ -994,6 +1072,33 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           display: upscaleMode !== 'off' && upscaleBackend !== 'filter' ? 'block' : 'none',
         }}
       />
+
+      {centerFlash && (
+        <div
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            width: 72,
+            height: 72,
+            borderRadius: '50%',
+            background: 'rgba(0, 0, 0, 0.65)',
+            border: '1px solid rgba(255, 255, 255, 0.25)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+            zIndex: 25,
+          }}
+        >
+          {centerFlash === 'play' ? (
+            <Play size={30} fill="#fff" color="#fff" />
+          ) : (
+            <Pause size={30} fill="#fff" color="#fff" />
+          )}
+        </div>
+      )}
 
       {cueLines.length > 0 && (
         <div className={`player-subtitles ${showUi || !isPlaying ? 'controls-up' : ''}`}>

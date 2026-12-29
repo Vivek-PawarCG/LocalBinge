@@ -67,7 +67,7 @@ export function stopDownload(mediaId: number): boolean {
   return true;
 }
 
-export function getDownloadsList(profileId = 1): DownloadProgress[] {
+export function getDownloadsList(profileId = 1, userDataDir?: string): DownloadProgress[] {
   const list: DownloadProgress[] = [];
   const seenIds = new Set<number>();
 
@@ -84,25 +84,63 @@ export function getDownloadsList(profileId = 1): DownloadProgress[] {
     });
   }
 
+  const dlDir = userDataDir ? path.resolve(getEffectiveDownloadDir(userDataDir)).toLowerCase() : '';
   for (const m of getMovies(profileId)) {
     if (seenIds.has(m.id)) continue;
-    const isOfflineCopy =
+    const fp = (m.file_path || '').trim();
+    const isUri = /^(tg|terabox|terabox-own|https?):\/\//i.test(fp);
+    const isRealLocalDownload =
       Boolean(m.stream_url) &&
-      Boolean(m.file_path) &&
-      !m.file_path.startsWith('tg://') &&
-      !/^https?:\/\//i.test(m.file_path);
-    if (isOfflineCopy) {
+      Boolean(fp) &&
+      !isUri &&
+      path.isAbsolute(fp) &&
+      (!dlDir || path.resolve(fp).toLowerCase().startsWith(dlDir)) &&
+      fs.existsSync(fp);
+    if (isRealLocalDownload) {
       list.push({
         mediaId: m.id,
         title: m.title,
         status: 'done',
         percent: 100,
-        localPath: m.file_path,
+        localPath: fp,
       });
     }
   }
 
   return list;
+}
+
+export function clearDownloads(userDataDir: string, profileId = 1): { cleared: number } {
+  let cleared = 0;
+  for (const [id, task] of Array.from(downloadTasks.entries())) {
+    if (task.status === 'downloading' || task.status === 'paused') {
+      stopDownload(id);
+    }
+    downloadTasks.delete(id);
+    cleared += 1;
+  }
+
+  const dlDir = getEffectiveDownloadDir(userDataDir);
+  if (fs.existsSync(dlDir)) {
+    for (const file of fs.readdirSync(dlDir)) {
+      const full = path.join(dlDir, file);
+      try {
+        if (fs.statSync(full).isFile()) {
+          fs.unlinkSync(full);
+          cleared += 1;
+        }
+      } catch {
+        // ignore locked files
+      }
+    }
+  }
+
+  for (const m of getMovies(profileId)) {
+    if (m.stream_url && m.file_path && !/^(tg|terabox|terabox-own|https?):\/\//i.test(m.file_path)) {
+      markMediaDownloaded(m.id, m.stream_url);
+    }
+  }
+  return { cleared };
 }
 
 function sanitizeFileName(name: string): string {

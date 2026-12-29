@@ -563,6 +563,7 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
             <MediaCard
               key={`priv-s-${s.id}`}
               series={s}
+              landscape
               selectable={selectMode}
               selected={isSelected('series', s.id)}
               serverPort={serverPort}
@@ -576,6 +577,7 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
             <MediaCard
               key={`priv-m-${m.id}`}
               media={m}
+              landscape
               selectable={selectMode}
               selected={isSelected('media', m.id)}
               serverPort={serverPort}
@@ -588,6 +590,7 @@ export const PrivateView: React.FC<PrivateViewProps> = ({
             <MediaCard
               key={`priv-st-${st.id}`}
               media={st}
+              landscape
               selectable={selectMode}
               selected={isSelected('media', st.id)}
               serverPort={serverPort}

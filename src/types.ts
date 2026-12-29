@@ -309,6 +309,14 @@ declare global {
       onScanProgress: (callback: (progress: ScanProgress) => void) => () => void;
       getWatchStats: (profileId?: number) => Promise<WatchStats>;
       getAppVersion: () => Promise<string>;
+      getStorageStats: () => Promise<{
+        dbBytes: number;
+        thumbnailsBytes: number;
+        thumbnailCount: number;
+        downloadsBytes: number;
+        downloadsDir: string;
+      }>;
+      cleanUnusedThumbnails: () => Promise<{ removed: number; freedBytes: number }>;
       checkForUpdates: () => Promise<UpdateStatus>;
       downloadUpdate: () => Promise<boolean>;
       installUpdate: () => Promise<void>;
@@ -409,6 +417,7 @@ declare global {
           localPath?: string;
         }>
       >;
+      clearDownloads: () => Promise<{ cleared: number }>;
       pauseDownload: (mediaId: number) => Promise<boolean>;
       resumeDownload: (mediaId: number) => Promise<boolean>;
       stopDownload: (mediaId: number) => Promise<boolean>;

@@ -543,6 +543,18 @@ export const App: React.FC = () => {
     [library.continueWatching, q]
   );
 
+  const recentlyAddedItems = useMemo(() => {
+    const combined = [...filteredMovies, ...animeMovies, ...filteredStreams];
+    const seen = new Set<number>();
+    return combined
+      .filter((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      })
+      .sort((a, b) => (Date.parse(b.added_at || '') || 0) - (Date.parse(a.added_at || '') || 0));
+  }, [filteredMovies, animeMovies, filteredStreams]);
+
   const myListItems = useMemo(() => {
     const items: Array<{ kind: 'series'; item: SeriesItem } | { kind: 'media'; item: MediaItem }> = [];
     for (const entry of library.myList) {
@@ -868,7 +880,7 @@ export const App: React.FC = () => {
         onOpenLan={() => setShowLanModal(true)}
         onOpenLibrary={() => setShowLibraryModal(true)}
         onOpenStreamUrl={() => setShowStreamModal(true)}
-        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenSettings={() => setActiveTab('settings')}
         onRescan={handleRescan}
         isScanning={isScanning}
         scanProgress={scanProgress}
@@ -910,7 +922,15 @@ export const App: React.FC = () => {
               <p style={{ fontSize: 16, marginBottom: 8 }}>
                 Your search for &quot;{searchQuery}&quot; did not have any matches.
               </p>
-              <p style={{ fontSize: 13 }}>Try searching for a title or genre.</p>
+              <p style={{ fontSize: 13, marginBottom: 18 }}>Try searching for a title, genre, or clear your search.</p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setSearchQuery('')}
+              >
+                <X size={15} />
+                <span>Clear Search</span>
+              </button>
             </div>
           ) : (
             <div className="media-grid" style={{ padding: 0 }}>
@@ -1127,6 +1147,29 @@ export const App: React.FC = () => {
             onLibraryChanged={() => loadLibrary(activeProfile.id)}
           />
         </Suspense>
+      ) : activeTab === 'settings' ? (
+        <Suspense fallback={null}>
+          <SettingsModal
+            pageMode
+            settings={library.settings}
+            onClose={() => setActiveTab('home')}
+            onSave={handleSaveSettings}
+            onOpenLibrary={() => setShowLibraryModal(true)}
+            onOpenStreamUrl={() => setShowStreamModal(true)}
+            onOpenLan={() => setShowLanModal(true)}
+            onOpenTelegram={() => setShowTelegramModal(true)}
+            onRescan={handleRescan}
+            onClearAndRescan={handleClearAndRescan}
+            onFetchAllPosters={handleFetchAllPosters}
+            missingPostersCount={missingMovies.length + missingSeries.length}
+            onOpenMissingPosters={() => setShowMissingPosters(true)}
+            scanProgress={scanProgress}
+            updateStatus={updateStatus}
+            onPauseScan={handlePauseScan}
+            onResumeScan={handleResumeScan}
+            onStopScan={handleStopScan}
+          />
+        </Suspense>
       ) : activeTab === 'stats' ? (
         <Suspense fallback={null}>
           <StatsView
@@ -1196,6 +1239,7 @@ export const App: React.FC = () => {
             onPlayMedia={(item) => handlePlayMedia(item)}
             onPlaySeries={handlePlaySeries}
             onOpenSeries={handleOpenSeries}
+            onOpenMovie={handleOpenMovie}
             onToggleMyList={handleToggleMyList}
           />
 
@@ -1226,6 +1270,36 @@ export const App: React.FC = () => {
                           : handleToggleMyList('media', item.id)
                       }
                       onRemoveContinue={() => handleRemoveContinue(item.id)}
+                    />
+                  );
+                })}
+              </MediaRow>
+            )}
+
+            {recentlyAddedItems.length > 0 && (
+              <MediaRow
+                title="Recently Added"
+                count={recentlyAddedItems.length}
+                onSeeMore={() => handleOpenCategoryTab('movies')}
+              >
+                {recentlyAddedItems.slice(0, HOME_ROW_LIMIT).map((item) => {
+                  const locked = cloudLocked && isCloudMedia(item);
+                  return (
+                    <MediaCard
+                      key={`recent-${item.id}`}
+                      media={item}
+                      locked={locked}
+                      serverPort={serverPort}
+                      inMyList={isInMyList('media', item.id)}
+                      onClick={() =>
+                        locked
+                          ? setActiveTab('cloud')
+                          : item.media_type === 'stream'
+                          ? handlePlayMedia(item)
+                          : handleOpenMovie(item)
+                      }
+                      onPlayDirect={() => (locked ? setActiveTab('cloud') : handlePlayMedia(item))}
+                      onToggleMyList={() => handleToggleMyList('media', item.id)}
                     />
                   );
                 })}

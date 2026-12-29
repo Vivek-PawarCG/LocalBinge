@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Info, Play, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Info, Play } from 'lucide-react';
 import { getMediaOrigin } from '../api';
 import { MediaItem, MyListEntry, SeriesItem, formatTime } from '../types';
 
@@ -12,6 +12,7 @@ interface HeroBannerProps {
   onPlayMedia: (item: MediaItem) => void;
   onPlaySeries: (seriesId: number) => void;
   onOpenSeries: (seriesId: number) => void;
+  onOpenMovie: (movie: MediaItem) => void;
   onToggleMyList: (itemType: 'media' | 'series', itemId: number) => void;
 }
 
@@ -42,7 +43,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   onPlayMedia,
   onPlaySeries,
   onOpenSeries,
-  onToggleMyList,
+  onOpenMovie,
 }) => {
   const origin = getMediaOrigin(serverPort);
   const slides = useMemo<HeroSlide[]>(() => {
@@ -167,9 +168,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     if (c.poster_url) bgCandidates.push(c.poster_url);
     playLabel = 'Resume';
     onPlay = () => onPlayMedia(c);
-    if (c.series_id) {
-      onInfo = () => onOpenSeries(c.series_id!);
-    }
+    onInfo = () => (c.series_id ? onOpenSeries(c.series_id) : onOpenMovie(c));
   } else if (current.kind === 'series') {
     const s = current.item;
     badge = s.category === 'anime' ? 'Featured Anime' : 'Featured Series';
@@ -203,6 +202,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     if (m.poster_url) bgCandidates.push(m.poster_url);
     playLabel = 'Play';
     onPlay = () => onPlayMedia(m);
+    onInfo = () => onOpenMovie(m);
   }
 
   const listTarget: { type: 'media' | 'series'; id: number } =
@@ -277,23 +277,16 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         {meta && <div className="hero-meta">{meta}</div>}
         {overview && <p className="hero-overview">{overview}</p>}
         <div className="hero-actions">
-          <button className="btn-play" onClick={onPlay}>
+          <button className="btn-play" style={{ borderRadius: 999, padding: '10px 24px' }} onClick={onPlay}>
             <Play size={18} fill="black" />
             <span>{playLabel}</span>
           </button>
           {onInfo && (
-            <button className="btn-secondary" onClick={onInfo}>
+            <button className="btn-secondary" style={{ borderRadius: 999, padding: '10px 22px' }} onClick={onInfo}>
               <Info size={18} />
-              <span>Episodes &amp; Info</span>
+              <span>More Info</span>
             </button>
           )}
-          <button
-            className="btn-secondary"
-            onClick={() => onToggleMyList(listTarget.type, listTarget.id)}
-          >
-            {isInList ? <Check size={18} /> : <Plus size={18} />}
-            <span>{isInList ? 'In My List' : 'My List'}</span>
-          </button>
         </div>
       </div>
 

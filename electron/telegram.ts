@@ -278,6 +278,10 @@ export async function scanTelegramChannel(
   }
 
   const episodeByKey = new Map<string, TgCandidate>();
+  const firstEpBySeriesKey = new Map<string, TgCandidate>();
+  const multiEpSeriesKeys = new Set<string>(
+    getAllSeries(profileId).map((s) => (s.clean_title || s.title).toLowerCase().trim())
+  );
   const movieByKey = new Map<string, Map<number, TgCandidate>>();
   const thumbCandidates: TgCandidate[] = [];
   const photoPosts: Array<{
@@ -469,6 +473,8 @@ export async function scanTelegramChannel(
     const ext = path.extname(fileName).toLowerCase();
     const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
     if (!isVideo) continue;
+    // Skip short clips/trailers under 5 minutes when Telegram reports duration
+    if (duration > 0 && duration < 300) continue;
 
     const fakeRoot = channelTitle;
     const fakePath = path.join(fakeRoot, fileName);
@@ -510,10 +516,22 @@ export async function scanTelegramChannel(
       if (seriesPref === '720' && quality !== 720) continue;
       if (seriesPref === '1080' && quality !== 1080) continue;
 
-      const epKey = `${parsed.cleanSeriesTitle || parsed.seriesTitle || 'series'}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
+      const seriesKey = (parsed.cleanSeriesTitle || parsed.seriesTitle || 'series').toLowerCase().trim();
+      const epKey = `${seriesKey}::S${parsed.seasonNumber ?? 1}E${parsed.episodeNumber ?? 1}`;
       if (!episodeByKey.has(epKey)) {
         episodeByKey.set(epKey, candidate);
-        pendingBatch.push(candidate);
+        if (multiEpSeriesKeys.has(seriesKey)) {
+          pendingBatch.push(candidate);
+        } else {
+          const held = firstEpBySeriesKey.get(seriesKey);
+          if (held) {
+            firstEpBySeriesKey.delete(seriesKey);
+            multiEpSeriesKeys.add(seriesKey);
+            pendingBatch.push(held, candidate);
+          } else {
+            firstEpBySeriesKey.set(seriesKey, candidate);
+          }
+        }
       }
     } else {
       if (isSplitMoviePart(fileName)) continue;
@@ -728,6 +746,8 @@ export async function searchAndFetchTelegramChannels(
         const ext = path.extname(fileName).toLowerCase();
         const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
         if (!isVideo) continue;
+        // Skip short clips/trailers under 5 minutes when Telegram reports duration
+        if (duration > 0 && duration < 300) continue;
 
         totalMatched += 1;
         const fakeRoot = channelTitle;
@@ -1186,6 +1206,8 @@ function extractTelegramVideoInfo(
   const ext = path.extname(fileName).toLowerCase();
   const isVideo = mime.startsWith('video/') || VIDEO_EXTS.has(ext);
   if (!isVideo) return null;
+  // Skip short clips/trailers under 5 minutes when Telegram reports duration
+  if (duration > 0 && duration < 300) return null;
 
   const fakePath = path.join(channelTitle, fileName);
   const parsed = parseMediaPath(fakePath, channelTitle, category);

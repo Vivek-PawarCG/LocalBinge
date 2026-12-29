@@ -15,6 +15,7 @@ import {
   deleteProfile,
   deleteSeries,
   getAllSeries,
+  getAllProfileMedia,
   getContinueWatching,
   getFolders,
   getMediaById,
@@ -41,6 +42,7 @@ import {
   upsertSeries,
 } from './db';
 import {
+  clearDownloads,
   downloadMediaOffline,
   DownloadProgress,
   getDownloadInfo,
@@ -809,7 +811,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('get-download-info', (_event, mediaId: number) =>
     getDownloadInfo(mediaId, userDataDir)
   );
-  ipcMain.handle('get-downloads', () => getDownloadsList(activeProfileId));
+  ipcMain.handle('get-downloads', () => getDownloadsList(activeProfileId, userDataDir));
+  ipcMain.handle('clear-downloads', () => clearDownloads(userDataDir, activeProfileId));
   ipcMain.handle('pause-download', (_event, mediaId: number) => pauseDownload(mediaId));
   ipcMain.handle('resume-download', (_event, mediaId: number) => resumeDownload(mediaId));
   ipcMain.handle('stop-download', (_event, mediaId: number) => stopDownload(mediaId));
@@ -827,6 +830,69 @@ app.whenReady().then(async () => {
   );
 
   ipcMain.handle('get-app-version', () => app.getVersion());
+
+  ipcMain.handle('get-storage-stats', () => {
+    const dirSize = (dirPath: string): number => {
+      if (!fs.existsSync(dirPath)) return 0;
+      let total = 0;
+      try {
+        for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+          const full = path.join(dirPath, entry.name);
+          if (entry.isDirectory()) total += dirSize(full);
+          else if (entry.isFile()) total += fs.statSync(full).size;
+        }
+      } catch {
+        // ignore unreadable entries
+      }
+      return total;
+    };
+    const dbPath = path.join(userDataDir, 'localbinge.db');
+    const dbBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+    const thumbsDir = path.join(userDataDir, 'thumbnails');
+    const thumbnailsBytes = dirSize(thumbsDir);
+    const thumbnailCount = fs.existsSync(thumbsDir)
+      ? fs.readdirSync(thumbsDir).filter((f) => !f.startsWith('.')).length
+      : 0;
+    const downloadsDir = getSettings().downloadDir || path.join(app.getPath('downloads'), 'LocalBinge');
+    const downloadsBytes = dirSize(downloadsDir);
+    return { dbBytes, thumbnailsBytes, thumbnailCount, downloadsBytes, downloadsDir };
+  });
+
+  ipcMain.handle('clean-unused-thumbnails', () => {
+    const thumbsDir = path.join(userDataDir, 'thumbnails');
+    if (!fs.existsSync(thumbsDir)) return { removed: 0, freedBytes: 0 };
+    const referenced = new Set<string>();
+    for (const p of getProfiles()) {
+      for (const m of getAllProfileMedia(p.id)) {
+        if (m.thumbnail_path) referenced.add(path.basename(m.thumbnail_path));
+      }
+      for (const s of getAllSeries(p.id)) {
+        for (const u of [s.poster_url, s.backdrop_url]) {
+          if (u && u.includes('/thumb?path=')) {
+            const decoded = decodeURIComponent(u.split('/thumb?path=')[1] || '');
+            if (decoded) referenced.add(path.basename(decoded));
+          }
+        }
+      }
+    }
+    let removed = 0;
+    let freedBytes = 0;
+    for (const file of fs.readdirSync(thumbsDir)) {
+      if (referenced.has(file)) continue;
+      const full = path.join(thumbsDir, file);
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile()) {
+          fs.unlinkSync(full);
+          removed += 1;
+          freedBytes += st.size;
+        }
+      } catch {
+        // ignore locked files
+      }
+    }
+    return { removed, freedBytes };
+  });
 
   ipcMain.handle('check-for-updates', async () => {
     if (!app.isPackaged) {

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Download, Play, Wand2, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Download, Play, Wand2, X } from 'lucide-react';
 import { api, getMediaOrigin, isElectron } from '../api';
 import { MediaCategory, MediaItem, SeriesItem, formatTime } from '../types';
+import { RichTitleDetails, fetchRichTitleDetails } from '../utils/cinemetaDetails';
 
 interface SeriesModalProps {
   series: SeriesItem;
@@ -43,6 +44,26 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
 
   const [selectedSeason, setSelectedSeason] = useState<number>(initialSeason);
   const [downloadMap, setDownloadMap] = useState<Record<number, number>>({});
+  const [richDetails, setRichDetails] = useState<RichTitleDetails | null>(null);
+
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, []);
+
+  useEffect(() => {
+    setRichDetails(null);
+    let cancelled = false;
+    fetchRichTitleDetails('series', series.title, series.year).then((d) => {
+      if (!cancelled) setRichDetails(d);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [series.id, series.title, series.year]);
 
   useEffect(() => {
     return api.onDownloadProgress((p) => {
@@ -97,86 +118,225 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-panel" style={{ maxWidth: 940 }} onClick={(e) => e.stopPropagation()}>
+        <button
+          className="modal-close"
+          style={{ left: 16, right: 'auto' }}
+          onClick={onClose}
+          aria-label="Back"
+          title="Back"
+        >
+          <ArrowLeft size={18} />
+        </button>
         <button className="modal-close" onClick={onClose} aria-label="Close">
           <X size={18} />
         </button>
 
-        <div className="series-hero">
+        <div className="series-hero" style={{ minHeight: 350 }}>
           {heroBg && (
-            <div className="series-hero-bg" style={{ backgroundImage: `url("${heroBg}")` }} />
+            <div className="series-hero-bg" style={{ backgroundImage: `url("${heroBg}")`, filter: 'brightness(0.72)' }} />
           )}
-          <div className="series-hero-grad" />
-          <div className="series-hero-content">
-            <h2 style={{ fontSize: 32, fontWeight: 800, marginBottom: 8 }}>{series.title}</h2>
-            <div style={{ fontSize: 13, color: '#b3b3b3', marginBottom: 12 }}>
-              {[
-                series.year,
-                series.genres,
-                series.rating ? `★ ${series.rating}` : null,
-                `${episodes.length} Episodes`,
-              ]
-                .filter(Boolean)
-                .join('  •  ')}
-            </div>
-            {series.overview && (
-              <p
+          <div
+            className="series-hero-grad"
+            style={{
+              background:
+                'linear-gradient(to right, rgba(20,20,20,0.96) 15%, rgba(20,20,20,0.55) 60%, rgba(20,20,20,0.85) 100%), linear-gradient(to top, #181818 5%, transparent 60%)',
+            }}
+          />
+          <div
+            className="series-hero-content"
+            style={{
+              maxWidth: '94%',
+              display: 'flex',
+              alignItems: 'flex-end',
+              gap: 24,
+              flexWrap: 'wrap',
+            }}
+          >
+            {(series.poster_url || series.backdrop_url) && (
+              <img
+                src={series.poster_url || series.backdrop_url || ''}
+                alt={series.title}
                 style={{
-                  fontSize: 14,
-                  color: '#dcdcdc',
-                  lineHeight: 1.5,
-                  marginBottom: 16,
-                  maxHeight: 64,
-                  overflow: 'hidden',
+                  width: 140,
+                  height: 210,
+                  objectFit: 'cover',
+                  borderRadius: 10,
+                  border: '1px solid rgba(255,255,255,0.16)',
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.75)',
+                  flexShrink: 0,
                 }}
-              >
-                {series.overview}
-              </p>
+              />
             )}
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              {resumeTarget && (
-                <button
-                  className="btn-play"
-                  onClick={() => onPlayEpisode(resumeTarget, episodes)}
-                >
-                  <Play size={16} fill="black" />
-                  <span>
-                    {(resumeTarget.position ?? 0) > 5 && !resumeTarget.completed
-                      ? `Resume S${String(resumeTarget.season_number ?? 1).padStart(
-                          2,
-                          '0'
-                        )}E${String(resumeTarget.episode_number ?? 1).padStart(2, '0')}`
-                      : `Play S${String(resumeTarget.season_number ?? 1).padStart(2, '0')}E${String(
-                          resumeTarget.episode_number ?? 1
-                        ).padStart(2, '0')}`}
+
+            <div style={{ flex: 1, minWidth: 260 }}>
+              <h2 style={{ fontSize: 32, fontWeight: 800, marginBottom: 8 }}>{series.title}</h2>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, fontSize: 13.5, color: '#d4d4d4', marginBottom: 16 }}>
+                {(series.rating || richDetails?.rating) && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
+                    <span style={{ color: '#f5c518' }}>★</span>
+                    <span>{series.rating || richDetails?.rating}</span>
                   </span>
-                </button>
-              )}
-              {onFixMatch && (
-                <button className="btn-secondary" onClick={onFixMatch}>
-                  <Wand2 size={16} />
-                  <span>Fix Match</span>
-                </button>
-              )}
-              {onChangeCategory && (
-                <select
-                  className="form-select"
-                  style={{ width: 'auto', padding: '8px 12px', fontSize: 13 }}
-                  value={series.category}
-                  onChange={(e) => void onChangeCategory(e.target.value as MediaCategory)}
-                  title="Move to Category"
-                >
-                  <option value="series">Category: Series</option>
-                  <option value="anime">Category: Anime</option>
-                  <option value="movie">Category: Movie</option>
-                  <option value="private">Category: Private</option>
-                </select>
-              )}
+                )}
+                {series.year && <span>{series.year}</span>}
+                {richDetails?.certification && (
+                  <span
+                    style={{
+                      border: '1px solid rgba(255,255,255,0.45)',
+                      borderRadius: 4,
+                      padding: '1px 6px',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      letterSpacing: '0.04em',
+                      color: '#e5e5e5',
+                    }}
+                  >
+                    {richDetails.certification}
+                  </span>
+                )}
+                <span>{episodes.length} Episodes</span>
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                {resumeTarget && (
+                  <button
+                    className="btn-play"
+                    style={{ borderRadius: 999, padding: '10px 22px' }}
+                    onClick={() => onPlayEpisode(resumeTarget, episodes)}
+                  >
+                    <Play size={16} fill="black" />
+                    <span>
+                      {(resumeTarget.position ?? 0) > 5 && !resumeTarget.completed
+                        ? `Resume S${String(resumeTarget.season_number ?? 1).padStart(
+                            2,
+                            '0'
+                          )}E${String(resumeTarget.episode_number ?? 1).padStart(2, '0')}`
+                        : `Play S${String(resumeTarget.season_number ?? 1).padStart(2, '0')}E${String(
+                            resumeTarget.episode_number ?? 1
+                          ).padStart(2, '0')}`}
+                    </span>
+                  </button>
+                )}
+                {onFixMatch && (
+                  <button
+                    className="btn-secondary"
+                    style={{ borderRadius: 999, padding: '9px 16px' }}
+                    onClick={onFixMatch}
+                  >
+                    <Wand2 size={15} />
+                    <span>Fix Match</span>
+                  </button>
+                )}
+                {onChangeCategory && (
+                  <select
+                    className="form-select"
+                    style={{ width: 'auto', padding: '8px 14px', fontSize: 13, borderRadius: 999 }}
+                    value={series.category}
+                    onChange={(e) => void onChangeCategory(e.target.value as MediaCategory)}
+                    title="Move to Category"
+                  >
+                    <option value="series">Category: Series</option>
+                    <option value="anime">Category: Anime</option>
+                    <option value="movie">Category: Movie</option>
+                    <option value="private">Category: Private</option>
+                  </select>
+                )}
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="series-body">
+        <div className="series-body" style={{ padding: '24px 32px 36px' }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 2fr) minmax(200px, 1fr)',
+              gap: 24,
+              marginBottom: 24,
+            }}
+          >
+            <div>
+              {(series.overview || richDetails?.overview) && (
+                <p style={{ fontSize: 14.5, color: '#e5e5e5', lineHeight: 1.65 }}>
+                  {series.overview || richDetails?.overview}
+                </p>
+              )}
+            </div>
+            <div style={{ fontSize: 13, color: '#b3b3b3', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {(series.genres || richDetails?.genres?.length) && (
+                <div>
+                  <span style={{ color: '#777' }}>Genres: </span>
+                  <span style={{ color: '#e5e5e5' }}>
+                    {series.genres || richDetails?.genres?.join(', ')}
+                  </span>
+                </div>
+              )}
+              {richDetails?.director && (
+                <div>
+                  <span style={{ color: '#777' }}>Creator / Director: </span>
+                  <span style={{ color: '#e5e5e5' }}>{richDetails.director}</span>
+                </div>
+              )}
+              {(series.rating || richDetails?.rating) && (
+                <div>
+                  <span style={{ color: '#777' }}>IMDb Rating: </span>
+                  <span style={{ color: '#f5c518', fontWeight: 700 }}>
+                    ★ {series.rating || richDetails?.rating}/10
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {richDetails && richDetails.cast.length > 0 && (
+            <div style={{ marginBottom: 28 }}>
+              <h3 style={{ fontSize: 18, fontWeight: 700, marginBottom: 14 }}>Cast</h3>
+              <div style={{ display: 'flex', gap: 16, overflowX: 'auto', paddingBottom: 8 }}>
+                {richDetails.cast.map((c, idx) => (
+                  <div
+                    key={`${c.name}-${idx}`}
+                    style={{ width: 92, flexShrink: 0, textAlign: 'center' }}
+                  >
+                    <div
+                      style={{
+                        width: 72,
+                        height: 72,
+                        borderRadius: '50%',
+                        overflow: 'hidden',
+                        margin: '0 auto 8px',
+                        background: '#24242c',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontWeight: 700,
+                        fontSize: 18,
+                        color: '#9ca3af',
+                      }}
+                    >
+                      {c.photo ? (
+                        <img
+                          src={c.photo}
+                          alt={c.name}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        c.name.slice(0, 1).toUpperCase()
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: '#f4f4f5', lineHeight: 1.25 }}>
+                      {c.name}
+                    </div>
+                    {c.character && (
+                      <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2, lineHeight: 1.2 }}>
+                        {c.character}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {seasons.length > 1 && (
             <div className="season-tabs">
               {seasons.map((s) => (
@@ -194,10 +354,19 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
           <div className="episode-list">
             {seasonEpisodes.map((ep) => {
               const origin = getMediaOrigin(serverPort);
+              const epMeta = richDetails?.episodes.find(
+                (m) => m.season === (ep.season_number ?? 1) && m.episode === (ep.episode_number ?? 1)
+              );
               const thumb =
-                ep.thumbnail_path && origin
+                (ep.thumbnail_path && origin
                   ? `${origin}/thumb?path=${encodeURIComponent(ep.thumbnail_path)}`
-                  : '';
+                  : '') ||
+                epMeta?.thumbnail ||
+                series.backdrop_url ||
+                series.poster_url ||
+                '';
+              const epTitle = epMeta?.name || ep.title;
+              const epOverview = ep.overview || epMeta?.overview || '';
               const pct =
                 ep.duration > 0 && ep.position
                   ? Math.min(100, Math.max(0, (ep.position / ep.duration) * 100))
@@ -220,7 +389,7 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                   >
                     {ep.episode_number ?? '-'}
                   </div>
-                  <div className="episode-thumb">
+                  <div className="episode-thumb" style={{ position: 'relative' }}>
                     {thumb ? (
                       <img src={thumb} alt={ep.title} loading="lazy" />
                     ) : (
@@ -228,6 +397,31 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                         <Play size={20} />
                       </div>
                     )}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        background: 'rgba(0,0,0,0.28)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: '50%',
+                          background: 'rgba(0,0,0,0.65)',
+                          border: '1px solid rgba(255,255,255,0.45)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Play size={13} fill="#fff" color="#fff" />
+                      </div>
+                    </div>
                     {pct > 0 && (
                       <div className="card-progress-track">
                         <div className="card-progress-fill" style={{ width: `${pct}%` }} />
@@ -235,7 +429,23 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                     )}
                   </div>
                   <div className="episode-info">
-                    <div className="episode-title">{ep.title}</div>
+                    <div className="episode-title">{epTitle}</div>
+                    {epOverview && (
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          color: '#a1a1aa',
+                          lineHeight: 1.45,
+                          margin: '3px 0 5px',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {epOverview}
+                      </div>
+                    )}
                     <div className="episode-meta">
                       {ep.height ? (
                         <span className="card-hd-pill">{ep.height}p</span>

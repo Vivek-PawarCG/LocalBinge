@@ -297,6 +297,18 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.getAppVersion();
     return 'web';
   },
+  clearDownloads: async (): Promise<{ cleared: number }> => {
+    if (window.bingeflix) return window.bingeflix.clearDownloads();
+    return { cleared: 0 };
+  },
+  getStorageStats: async () => {
+    if (window.bingeflix) return window.bingeflix.getStorageStats();
+    return { dbBytes: 0, thumbnailsBytes: 0, thumbnailCount: 0, downloadsBytes: 0, downloadsDir: '' };
+  },
+  cleanUnusedThumbnails: async () => {
+    if (window.bingeflix) return window.bingeflix.cleanUnusedThumbnails();
+    return { removed: 0, freedBytes: 0 };
+  },
 
   checkForUpdates: async (): Promise<UpdateStatus> => {
     if (window.bingeflix) return window.bingeflix.checkForUpdates();
