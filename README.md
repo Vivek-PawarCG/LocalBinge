@@ -68,22 +68,22 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <img alt="Continue Watching and My List rows on Home" src="docs/readme/continue-watching.jpg" width="100%"><br>
-      <sub><b>Continue Watching &amp; My List:</b> Hero banner, exact-second resume, and personal watchlist</sub>
+      <img alt="Home page with Hero Banner, Continue Watching, and Recently Added" src="docs/readme/home-continue-watching.jpg" width="100%"><br>
+      <sub><b>Home &amp; Continue Watching:</b> Dedicated Home Section for recently watched &amp; Hero Banner</sub>
     </td>
     <td width="50%" align="center">
-      <img alt="My List dedicated view with hover preview" src="docs/readme/my-list.jpg" width="100%"><br>
-      <sub><b>My List:</b> Dedicated favorites view with hover preview cards</sub>
+      <img alt="Series and Movie Info modal with synopsis, cast headshots, and episode list" src="docs/readme/series-info.jpg" width="100%"><br>
+      <sub><b>Series &amp; Movie Info:</b> Synopsis, IMDb rating, cast headshots, Monitor button, and episode list</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img alt="Built-in Video Player with Original, 720p, and 480p quality selector, Download, and Subtitles" src="docs/readme/player-quality.jpg" width="100%"><br>
-      <sub><b>Built-in Player:</b> Quality switching (Original / 720p / 480p), subtitles, speed, and PiP</sub>
+      <img alt="Multiple Sources dropdown with Telegram, Wishlist, My Cloud, Stream URLs, and Private" src="docs/readme/multiple-sources.jpg" width="100%"><br>
+      <sub><b>Multiple Sources:</b> Telegram, Wishlist, My Cloud, and PIN-locked Private vault in one menu</sub>
     </td>
     <td width="50%" align="center">
-      <img alt="My LocalBinge personal watch stats dashboard" src="docs/readme/stats.jpg" width="100%"><br>
-      <sub><b>My LocalBinge Stats:</b> Available movies &amp; series, hours watched, top genres, and history</sub>
+      <img alt="Stream any direct URL or HLS link with progress tracking" src="docs/readme/stream-url.png" width="100%"><br>
+      <sub><b>Stream Any URL:</b> Paste any direct video or HLS (.m3u8) link and watch with resume tracking</sub>
     </td>
   </tr>
 </table>

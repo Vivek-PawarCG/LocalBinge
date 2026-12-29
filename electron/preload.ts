@@ -64,6 +64,16 @@ contextBridge.exposeInMainWorld('bingeflix', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getStorageStats: () => ipcRenderer.invoke('get-storage-stats'),
   cleanUnusedThumbnails: () => ipcRenderer.invoke('clean-unused-thumbnails'),
+  cleanSingleEpisodeSeries: (profileId?: number) =>
+    ipcRenderer.invoke('clean-single-episode-series', profileId),
+  arrOverview: (profileId = 1) => ipcRenderer.invoke('arr-overview', profileId),
+  arrAddWishlist: (input: Record<string, unknown>) => ipcRenderer.invoke('arr-add-wishlist', input),
+  arrRemoveWishlist: (id: number) => ipcRenderer.invoke('arr-remove-wishlist', id),
+  arrSetMonitored: (id: number, monitored: boolean) =>
+    ipcRenderer.invoke('arr-set-monitored', id, monitored),
+  arrCheckNow: (profileId?: number) => ipcRenderer.invoke('arr-check-now', profileId),
+  arrReviewCandidate: (candidateId: number, accept: boolean) =>
+    ipcRenderer.invoke('arr-review-candidate', candidateId, accept),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   downloadUpdate: () => ipcRenderer.invoke('download-update'),
   installUpdate: () => ipcRenderer.invoke('install-update'),

@@ -31,6 +31,7 @@
       "expo-sqlite",
       "./plugins/withCleartextTraffic",
       "./plugins/withLocalStreamProxy",
+      "./plugins/withApkInstaller",
       [
         "expo-splash-screen",
         {

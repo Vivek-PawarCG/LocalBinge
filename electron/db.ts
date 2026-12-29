@@ -118,6 +118,53 @@ export async function initDatabase(userDataDir: string): Promise<void> {
       category TEXT NOT NULL DEFAULT 'auto',
       added_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS wishlist_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id) ON DELETE CASCADE,
+      imdb_id TEXT,
+      media_type TEXT NOT NULL DEFAULT 'movie',
+      category TEXT NOT NULL DEFAULT 'movie',
+      title TEXT NOT NULL,
+      year INTEGER,
+      poster_url TEXT,
+      preferred_quality TEXT NOT NULL DEFAULT 'any',
+      monitored INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'wanted',
+      added_at TEXT NOT NULL,
+      fulfilled_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS arr_candidates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id) ON DELETE CASCADE,
+      wishlist_id INTEGER NOT NULL REFERENCES wishlist_items(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL,
+      msg_id INTEGER NOT NULL,
+      raw_name TEXT NOT NULL,
+      parsed_quality INTEGER NOT NULL DEFAULT 0,
+      season_number INTEGER,
+      episode_number INTEGER,
+      confidence INTEGER NOT NULL DEFAULT 0,
+      decision TEXT NOT NULL DEFAULT 'pending_review',
+      seen_at TEXT NOT NULL,
+      UNIQUE(wishlist_id, channel, msg_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS arr_activity (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id) ON DELETE CASCADE,
+      wishlist_id INTEGER,
+      event TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS telegram_channel_cursors (
+      channel TEXT PRIMARY KEY,
+      last_msg_id INTEGER NOT NULL DEFAULT 0,
+      last_checked_at TEXT
+    );
   `);
 
   // Safe column migrations for existing databases
@@ -720,6 +767,37 @@ export function deleteSeries(seriesId: number): void {
   saveDatabase();
 }
 
+export function cleanSingleEpisodeSeries(profileId?: number): {
+  removedSeries: number;
+  removedEpisodes: number;
+} {
+  const rows = queryAll<{ id: number; ep_count: number }>(
+    profileId !== undefined
+      ? `SELECT s.id, COUNT(m.id) AS ep_count
+         FROM series s
+         LEFT JOIN media_items m ON m.series_id = s.id
+         WHERE s.profile_id = ?
+         GROUP BY s.id
+         HAVING ep_count <= 1`
+      : `SELECT s.id, COUNT(m.id) AS ep_count
+         FROM series s
+         LEFT JOIN media_items m ON m.series_id = s.id
+         GROUP BY s.id
+         HAVING ep_count <= 1`,
+    profileId !== undefined ? [profileId] : []
+  );
+  if (rows.length === 0) return { removedSeries: 0, removedEpisodes: 0 };
+
+  let removedEpisodes = 0;
+  for (const r of rows) {
+    removedEpisodes += r.ep_count || 0;
+    execute('DELETE FROM media_items WHERE series_id = ?', [r.id]);
+    execute('DELETE FROM series WHERE id = ?', [r.id]);
+  }
+  saveDatabase();
+  return { removedSeries: rows.length, removedEpisodes };
+}
+
 export function clearLibraryMedia(profileId?: number): void {
   if (profileId !== undefined) {
     execute('DELETE FROM media_items WHERE profile_id = ?', [profileId]);
@@ -1237,4 +1315,254 @@ export function bulkDeleteItems(
     }
   }
   return deleted;
+}
+
+// ── Wishlist / *arr-lite helpers ───────────────────────────────────────────
+
+export interface WishlistItemRow {
+  id: number;
+  profile_id: number;
+  imdb_id: string | null;
+  media_type: 'movie' | 'series';
+  category: 'movie' | 'series' | 'anime';
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  preferred_quality: 'any' | '2160p' | '1080p' | '720p';
+  monitored: number;
+  status: 'wanted' | 'fulfilled' | 'paused';
+  added_at: string;
+  fulfilled_at: string | null;
+}
+
+export interface ArrCandidateRow {
+  id: number;
+  profile_id: number;
+  wishlist_id: number;
+  wishlist_title?: string;
+  channel: string;
+  msg_id: number;
+  raw_name: string;
+  parsed_quality: number;
+  season_number: number | null;
+  episode_number: number | null;
+  confidence: number;
+  decision: 'accepted' | 'rejected' | 'pending_review';
+  seen_at: string;
+}
+
+export interface ArrActivityRow {
+  id: number;
+  profile_id: number;
+  wishlist_id: number | null;
+  event: string;
+  detail: string;
+  created_at: string;
+}
+
+export function listWishlistItems(profileId = 1): WishlistItemRow[] {
+  return queryAll<WishlistItemRow>(
+    'SELECT * FROM wishlist_items WHERE profile_id = ? ORDER BY added_at DESC',
+    [profileId]
+  );
+}
+
+export function listMonitoredWishlistItems(profileId?: number): WishlistItemRow[] {
+  if (profileId !== undefined) {
+    return queryAll<WishlistItemRow>(
+      "SELECT * FROM wishlist_items WHERE profile_id = ? AND monitored = 1 AND status != 'paused'",
+      [profileId]
+    );
+  }
+  return queryAll<WishlistItemRow>(
+    "SELECT * FROM wishlist_items WHERE monitored = 1 AND status != 'paused'"
+  );
+}
+
+export function addWishlistItem(input: {
+  profile_id?: number;
+  imdb_id?: string | null;
+  media_type: 'movie' | 'series';
+  category?: 'movie' | 'series' | 'anime';
+  title: string;
+  year?: number | null;
+  poster_url?: string | null;
+  preferred_quality?: 'any' | '2160p' | '1080p' | '720p';
+}): WishlistItemRow {
+  const profileId = input.profile_id ?? 1;
+  const existing = input.imdb_id
+    ? queryOne<WishlistItemRow>(
+        'SELECT * FROM wishlist_items WHERE profile_id = ? AND imdb_id = ?',
+        [profileId, input.imdb_id]
+      )
+    : queryOne<WishlistItemRow>(
+        'SELECT * FROM wishlist_items WHERE profile_id = ? AND LOWER(title) = LOWER(?)',
+        [profileId, input.title.trim()]
+      );
+  if (existing) return existing;
+
+  const now = new Date().toISOString();
+  const insertedId = execute(
+    `INSERT INTO wishlist_items (
+       profile_id, imdb_id, media_type, category, title, year, poster_url,
+       preferred_quality, monitored, status, added_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'wanted', ?)`,
+    [
+      profileId,
+      input.imdb_id ?? null,
+      input.media_type,
+      input.category ?? (input.media_type === 'series' ? 'series' : 'movie'),
+      input.title.trim(),
+      input.year ?? null,
+      input.poster_url ?? null,
+      input.preferred_quality ?? 'any',
+      now,
+    ]
+  );
+  const created = queryOne<WishlistItemRow>('SELECT * FROM wishlist_items WHERE id = ?', [
+    insertedId,
+  ])!;
+  logArrActivity(profileId, created.id, 'added', `Added "${created.title}" to Wishlist`);
+  saveDatabase();
+  return created;
+}
+
+export function removeWishlistItem(id: number): void {
+  execute('DELETE FROM wishlist_items WHERE id = ?', [id]);
+  saveDatabase();
+}
+
+export function setWishlistMonitored(id: number, monitored: boolean): void {
+  execute(
+    "UPDATE wishlist_items SET monitored = ?, status = CASE WHEN ? = 0 THEN 'paused' WHEN fulfilled_at IS NOT NULL AND media_type = 'movie' THEN 'fulfilled' ELSE 'wanted' END WHERE id = ?",
+    [monitored ? 1 : 0, monitored ? 1 : 0, id]
+  );
+  saveDatabase();
+}
+
+export function markWishlistFulfilled(id: number): void {
+  const now = new Date().toISOString();
+  execute("UPDATE wishlist_items SET status = 'fulfilled', fulfilled_at = ? WHERE id = ?", [now, id]);
+}
+
+export function upsertArrCandidate(input: {
+  profile_id: number;
+  wishlist_id: number;
+  channel: string;
+  msg_id: number;
+  raw_name: string;
+  parsed_quality: number;
+  season_number: number | null;
+  episode_number: number | null;
+  confidence: number;
+  decision: 'accepted' | 'rejected' | 'pending_review';
+}): ArrCandidateRow | null {
+  const now = new Date().toISOString();
+  execute(
+    `INSERT OR IGNORE INTO arr_candidates (
+       profile_id, wishlist_id, channel, msg_id, raw_name, parsed_quality,
+       season_number, episode_number, confidence, decision, seen_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.profile_id,
+      input.wishlist_id,
+      input.channel,
+      input.msg_id,
+      input.raw_name,
+      input.parsed_quality,
+      input.season_number,
+      input.episode_number,
+      input.confidence,
+      input.decision,
+      now,
+    ]
+  );
+  return queryOne<ArrCandidateRow>(
+    'SELECT * FROM arr_candidates WHERE wishlist_id = ? AND channel = ? AND msg_id = ?',
+    [input.wishlist_id, input.channel, input.msg_id]
+  );
+}
+
+export function listArrCandidates(
+  profileId = 1,
+  decision: 'pending_review' | 'accepted' | 'rejected' | 'all' = 'pending_review'
+): ArrCandidateRow[] {
+  if (decision === 'all') {
+    return queryAll<ArrCandidateRow>(
+      `SELECT c.*, w.title AS wishlist_title
+       FROM arr_candidates c
+       LEFT JOIN wishlist_items w ON w.id = c.wishlist_id
+       WHERE c.profile_id = ?
+       ORDER BY c.seen_at DESC LIMIT 100`,
+      [profileId]
+    );
+  }
+  return queryAll<ArrCandidateRow>(
+    `SELECT c.*, w.title AS wishlist_title
+     FROM arr_candidates c
+     LEFT JOIN wishlist_items w ON w.id = c.wishlist_id
+     WHERE c.profile_id = ? AND c.decision = ?
+     ORDER BY c.seen_at DESC LIMIT 100`,
+    [profileId, decision]
+  );
+}
+
+export function getArrCandidateById(id: number): ArrCandidateRow | null {
+  return queryOne<ArrCandidateRow>('SELECT * FROM arr_candidates WHERE id = ?', [id]);
+}
+
+export function updateArrCandidateDecision(
+  id: number,
+  decision: 'accepted' | 'rejected' | 'pending_review'
+): void {
+  execute('UPDATE arr_candidates SET decision = ? WHERE id = ?', [decision, id]);
+  saveDatabase();
+}
+
+export function logArrActivity(
+  profileId: number,
+  wishlistId: number | null,
+  event: string,
+  detail: string
+): void {
+  execute(
+    'INSERT INTO arr_activity (profile_id, wishlist_id, event, detail, created_at) VALUES (?, ?, ?, ?, ?)',
+    [profileId, wishlistId, event, detail, new Date().toISOString()]
+  );
+}
+
+export function listArrActivity(profileId = 1, limit = 60): ArrActivityRow[] {
+  return queryAll<ArrActivityRow>(
+    'SELECT * FROM arr_activity WHERE profile_id = ? ORDER BY id DESC LIMIT ?',
+    [profileId, limit]
+  );
+}
+
+export function getTelegramChannelCursor(channel: string): number {
+  const row = queryOne<{ last_msg_id: number }>(
+    'SELECT last_msg_id FROM telegram_channel_cursors WHERE channel = ?',
+    [channel]
+  );
+  return row?.last_msg_id ?? 0;
+}
+
+export function setTelegramChannelCursor(channel: string, lastMsgId: number): void {
+  execute(
+    `INSERT INTO telegram_channel_cursors (channel, last_msg_id, last_checked_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(channel) DO UPDATE SET
+       last_msg_id = MAX(telegram_channel_cursors.last_msg_id, excluded.last_msg_id),
+       last_checked_at = excluded.last_checked_at`,
+    [channel, lastMsgId, new Date().toISOString()]
+  );
+}
+
+export function listTelegramChannelCursors(): Array<{
+  channel: string;
+  last_msg_id: number;
+  last_checked_at: string | null;
+}> {
+  return queryAll(
+    'SELECT channel, last_msg_id, last_checked_at FROM telegram_channel_cursors ORDER BY last_checked_at DESC'
+  );
 }

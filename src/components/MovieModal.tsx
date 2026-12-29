@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Check, Download, Play, Plus, RotateCcw, Wand2, X } from 'lucide-react';
+import { ArrowLeft, BookmarkPlus, Check, Download, Play, Plus, RotateCcw, Wand2, X } from 'lucide-react';
 import { api, getMediaOrigin, isElectron } from '../api';
 import { MediaCategory, MediaItem, SeriesItem, formatTime } from '../types';
 import { RichTitleDetails, fetchRichTitleDetails } from '../utils/cinemetaDetails';
@@ -205,10 +205,10 @@ export const MovieModal: React.FC<MovieModalProps> = ({
               )}
 
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, fontSize: 13.5, color: '#d4d4d4', marginBottom: 12 }}>
-                {(movie.rating || richDetails?.rating) && (
+                {richDetails?.rating && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
                     <span style={{ color: '#f5c518' }}>★</span>
-                    <span>{movie.rating || richDetails?.rating}</span>
+                    <span>{richDetails.rating}</span>
                   </span>
                 )}
                 {movie.year && <span style={{ color: '#46d369', fontWeight: 700 }}>{movie.year}</span>}
@@ -302,54 +302,79 @@ export const MovieModal: React.FC<MovieModalProps> = ({
 
                 <button
                   className="icon-btn"
-                  style={{ padding: '10px 14px', borderRadius: 999 }}
+                  style={{ width: 38, height: 38, padding: 0, borderRadius: '50%', justifyContent: 'center' }}
                   onClick={() => onToggleMyList(movie)}
                   title={inMyList ? 'Remove from My List' : 'Add to My List'}
+                  aria-label={inMyList ? 'Remove from My List' : 'Add to My List'}
                 >
                   {inMyList ? <Check size={16} color="#46d369" /> : <Plus size={16} />}
-                  <span>{inMyList ? 'In My List' : 'My List'}</span>
                 </button>
 
                 {isElectron() && isOnline && selectedVer.id > 0 && (
                   <button
                     className="icon-btn"
-                    style={{ padding: '10px 14px', borderRadius: 999 }}
+                    style={{ width: 38, height: 38, padding: 0, borderRadius: '50%', justifyContent: 'center' }}
                     onClick={() => onRequestDownload(selectedVer)}
                     title="Download for Offline Viewing"
+                    aria-label="Download for Offline Viewing"
                   >
-                    <Download size={15} />
-                    <span>Download</span>
+                    <Download size={16} />
+                  </button>
+                )}
+
+                {isElectron() && (
+                  <button
+                    className="icon-btn"
+                    style={{ width: 38, height: 38, padding: 0, borderRadius: '50%', justifyContent: 'center' }}
+                    onClick={async (e) => {
+                      const btn = e.currentTarget;
+                      await api.arrAddWishlist({
+                        imdb_id: richDetails?.imdbId || null,
+                        media_type: 'movie',
+                        category: movie.category === 'anime' ? 'anime' : 'movie',
+                        title: movie.title,
+                        year: movie.year,
+                        poster_url: movie.poster_url,
+                      });
+                      btn.style.borderColor = '#46d369';
+                      btn.style.color = '#46d369';
+                      btn.title = 'Monitored in Wishlist';
+                    }}
+                    title="Monitor in Wishlist"
+                    aria-label="Monitor in Wishlist"
+                  >
+                    <BookmarkPlus size={16} />
                   </button>
                 )}
 
                 {movie.id > 0 && (
                   <button
                     className="icon-btn"
-                    style={{ padding: '10px 14px', borderRadius: 999 }}
+                    style={{ width: 38, height: 38, padding: 0, borderRadius: '50%', justifyContent: 'center' }}
                     onClick={() => {
                       onClose();
                       onFixMatch(movie);
                     }}
                     title="Fix Match / Custom Poster"
+                    aria-label="Fix Match / Custom Poster"
                   >
-                    <Wand2 size={15} />
-                    <span>Fix Match</span>
+                    <Wand2 size={16} />
                   </button>
                 )}
 
                 {movie.id > 0 && onChangeCategory && (
                   <select
                     className="form-select"
-                    style={{ width: 'auto', padding: '9px 12px', fontSize: 13, borderRadius: 999 }}
+                    style={{ width: 'auto', padding: '8px 14px', fontSize: 13, borderRadius: 999 }}
                     value={movie.category}
                     onChange={(e) => void onChangeCategory(selectedVer, e.target.value as MediaCategory)}
                     title="Move to Category"
                   >
-                    <option value="movie">Category: Movie</option>
-                    <option value="anime">Category: Anime</option>
-                    <option value="series">Category: Series</option>
-                    <option value="stream">Category: Stream</option>
-                    <option value="private">Category: Private</option>
+                    <option value="movie">Movie</option>
+                    <option value="anime">Anime</option>
+                    <option value="series">Series</option>
+                    <option value="stream">Stream</option>
+                    <option value="private">Private</option>
                   </select>
                 )}
               </div>

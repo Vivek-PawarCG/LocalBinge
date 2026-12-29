@@ -28,6 +28,7 @@ const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ def
 const MyCloudView = lazy(() => import('./components/MyCloudView').then((m) => ({ default: m.MyCloudView })));
 const PrivateView = lazy(() => import('./components/PrivateView').then((m) => ({ default: m.PrivateView })));
 const TelegramView = lazy(() => import('./components/TelegramView').then((m) => ({ default: m.TelegramView })));
+const WishlistView = lazy(() => import('./components/WishlistView').then((m) => ({ default: m.WishlistView })));
 const StreamUrlModal = lazy(() => import('./components/StreamUrlModal').then((m) => ({ default: m.StreamUrlModal })));
 const TelegramModal = lazy(() => import('./components/TelegramModal').then((m) => ({ default: m.TelegramModal })));
 const VideoPlayer = lazy(() => import('./components/VideoPlayer').then((m) => ({ default: m.VideoPlayer })));
@@ -120,6 +121,7 @@ export const App: React.FC = () => {
   const [confirmModal, setConfirmModal] = useState<{
     title: string;
     message: string;
+    confirmLabel?: string;
     onConfirm: () => Promise<void>;
   } | null>(null);
 
@@ -1147,11 +1149,19 @@ export const App: React.FC = () => {
             onLibraryChanged={() => loadLibrary(activeProfile.id)}
           />
         </Suspense>
+      ) : activeTab === 'wishlist' ? (
+        <Suspense fallback={null}>
+          <WishlistView
+            profileId={activeProfile.id}
+            onLibraryChanged={() => loadLibrary(activeProfile.id)}
+          />
+        </Suspense>
       ) : activeTab === 'settings' ? (
         <Suspense fallback={null}>
           <SettingsModal
             pageMode
             settings={library.settings}
+            onLibraryChanged={() => loadLibrary(activeProfile.id)}
             onClose={() => setActiveTab('home')}
             onSave={handleSaveSettings}
             onOpenLibrary={() => setShowLibraryModal(true)}
@@ -2000,6 +2010,7 @@ export const App: React.FC = () => {
         {showSettingsModal && (
           <SettingsModal
             settings={library.settings}
+            onLibraryChanged={() => loadLibrary(activeProfile.id)}
             onClose={() => setShowSettingsModal(false)}
             onSave={handleSaveSettings}
             onOpenLibrary={() => setShowLibraryModal(true)}
@@ -2048,7 +2059,7 @@ export const App: React.FC = () => {
                     await fn();
                   }}
                 >
-                  Remove
+                  {confirmModal.confirmLabel || 'Remove'}
                 </button>
               </div>
             </div>

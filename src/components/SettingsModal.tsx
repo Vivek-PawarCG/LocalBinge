@@ -42,6 +42,7 @@ interface SettingsModalProps {
   onPauseScan: () => void;
   onResumeScan: () => void;
   onStopScan: () => void;
+  onLibraryChanged?: () => void | Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -63,6 +64,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPauseScan,
   onResumeScan,
   onStopScan,
+  onLibraryChanged,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('library');
   const [form, setForm] = useState<AppSettings>({ ...settings });
@@ -662,6 +664,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         >
                           <RefreshCw size={13} className={cleaningThumbs ? 'spin' : ''} />
                           <span>{cleaningThumbs ? 'Cleaning...' : 'Clean Unused Thumbnails'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={cleaningThumbs}
+                          onClick={async () => {
+                            setCleaningThumbs(true);
+                            setCleanNote('');
+                            try {
+                              const res = await api.cleanSingleEpisodeSeries();
+                              setCleanNote(
+                                res.removedSeries > 0
+                                  ? `Removed ${res.removedSeries} 1-episode series (${res.removedEpisodes} items).`
+                                  : 'No 1-episode false series found.'
+                              );
+                              if (res.removedSeries > 0) await onLibraryChanged?.();
+                              const fresh = await api.getStorageStats();
+                              setStorageStats(fresh);
+                            } finally {
+                              setCleaningThumbs(false);
+                            }
+                          }}
+                        >
+                          <Trash2 size={13} />
+                          <span>Clean 1-Episode False Series</span>
                         </button>
                         {cleanNote && <span style={{ fontSize: 12, color: '#46d369' }}>{cleanNote}</span>}
                       </div>

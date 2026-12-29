@@ -309,6 +309,34 @@ export const api = {
     if (window.bingeflix) return window.bingeflix.cleanUnusedThumbnails();
     return { removed: 0, freedBytes: 0 };
   },
+  cleanSingleEpisodeSeries: async (profileId?: number) => {
+    if (window.bingeflix) return window.bingeflix.cleanSingleEpisodeSeries(profileId);
+    return { removedSeries: 0, removedEpisodes: 0 };
+  },
+  arrOverview: async (profileId = 1) => {
+    if (window.bingeflix) return window.bingeflix.arrOverview(profileId);
+    return { wishlist: [], reviewQueue: [], activity: [], cursors: [] };
+  },
+  arrAddWishlist: async (input: Parameters<NonNullable<Window['bingeflix']>['arrAddWishlist']>[0]) => {
+    if (window.bingeflix) return window.bingeflix.arrAddWishlist(input);
+    throw new Error('Wishlist is only available on desktop.');
+  },
+  arrRemoveWishlist: async (id: number) => {
+    if (window.bingeflix) return window.bingeflix.arrRemoveWishlist(id);
+    return false;
+  },
+  arrSetMonitored: async (id: number, monitored: boolean) => {
+    if (window.bingeflix) return window.bingeflix.arrSetMonitored(id, monitored);
+    return false;
+  },
+  arrCheckNow: async (profileId?: number) => {
+    if (window.bingeflix) return window.bingeflix.arrCheckNow(profileId);
+    return { checkedChannels: 0, newMessagesScanned: 0, autoMatched: 0, queuedForReview: 0 };
+  },
+  arrReviewCandidate: async (candidateId: number, accept: boolean) => {
+    if (window.bingeflix) return window.bingeflix.arrReviewCandidate(candidateId, accept);
+    return false;
+  },
 
   checkForUpdates: async (): Promise<UpdateStatus> => {
     if (window.bingeflix) return window.bingeflix.checkForUpdates();

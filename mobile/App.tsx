@@ -9,6 +9,7 @@ import {
   Image,
   Linking,
   Modal,
+  NativeModules,
   RefreshControl,
   ScrollView,
   StatusBar,
@@ -22,6 +23,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
+import appConfig from './app.json';
 import { HomePill, MobileGroupedItem, MobileMediaItem, MobileTab } from './src/types';
 import {
   clearAllMobileMedia,
@@ -123,6 +125,8 @@ function MainApp() {
   const [settingsTab, setSettingsTab] = useState<'library' | 'playback' | 'telegram' | 'lan' | 'updates'>('library');
   const [posterFetchProgress, setPosterFetchProgress] = useState('');
   const [updateCheckStatus, setUpdateCheckStatus] = useState('');
+  const [downloadingApk, setDownloadingApk] = useState(false);
+  const [apkProgress, setApkProgress] = useState(0);
   const [latestReleaseUrl, setLatestReleaseUrl] = useState('');
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [showMyCloudModal, setShowMyCloudModal] = useState(false);
@@ -2163,9 +2167,12 @@ function MainApp() {
             {settingsTab === 'updates' && (
               <View style={styles.panelCard}>
                 <Text style={styles.panelTitle}>LocalBinge Android</Text>
-                <Text style={styles.panelDesc}>Installed Version: v0.1.6 • Long-press any poster to delete.</Text>
+                <Text style={styles.panelDesc}>
+                  Installed Version: v{appConfig.expo.version} • Long-press any poster to delete.
+                </Text>
                 <TouchableOpacity
                   style={styles.panelPrimaryBtn}
+                  disabled={downloadingApk}
                   onPress={async () => {
                     setUpdateCheckStatus('Checking GitHub Releases...');
                     try {
@@ -2191,10 +2198,56 @@ function MainApp() {
                 {latestReleaseUrl ? (
                   <TouchableOpacity
                     style={[styles.panelPrimaryBtn, { backgroundColor: '#262626' }]}
-                    onPress={() => Linking.openURL(latestReleaseUrl)}
+                    disabled={downloadingApk}
+                    onPress={async () => {
+                      const canNativeInstall =
+                        latestReleaseUrl.endsWith('.apk') &&
+                        typeof NativeModules?.LocalStreamProxy?.installApk === 'function' &&
+                        FileSystem.cacheDirectory;
+                      if (!canNativeInstall) {
+                        Linking.openURL(latestReleaseUrl);
+                        return;
+                      }
+                      setDownloadingApk(true);
+                      setApkProgress(0);
+                      setUpdateCheckStatus('Downloading APK update...');
+                      try {
+                        const dest = `${FileSystem.cacheDirectory}localbinge-update.apk`;
+                        const dl = FileSystem.createDownloadResumable(
+                          latestReleaseUrl,
+                          dest,
+                          {},
+                          (p) => {
+                            if (p.totalBytesExpectedToWrite > 0) {
+                              const pct = Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100);
+                              setApkProgress(pct);
+                              setUpdateCheckStatus(`Downloading APK... ${pct}%`);
+                            }
+                          }
+                        );
+                        const result = await dl.downloadAsync();
+                        if (!result?.uri) throw new Error('APK download did not complete.');
+                        setUpdateCheckStatus('Opening Android installer...');
+                        await NativeModules.LocalStreamProxy.installApk(result.uri);
+                      } catch (e: unknown) {
+                        Alert.alert(
+                          'In-App Install Failed',
+                          `${e instanceof Error ? e.message : 'Could not install APK.'} Opening in browser instead.`
+                        );
+                        Linking.openURL(latestReleaseUrl);
+                      } finally {
+                        setDownloadingApk(false);
+                      }
+                    }}
                   >
-                    <Ionicons name="cloud-download-outline" size={18} color="#fff" />
-                    <Text style={styles.panelPrimaryText}>Download Latest APK</Text>
+                    {downloadingApk ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Ionicons name="cloud-download-outline" size={18} color="#fff" />
+                    )}
+                    <Text style={styles.panelPrimaryText}>
+                      {downloadingApk ? `Downloading (${apkProgress}%)...` : 'Download & Install Update'}
+                    </Text>
                   </TouchableOpacity>
                 ) : null}
               </View>

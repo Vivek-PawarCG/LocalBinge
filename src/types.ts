@@ -317,6 +317,22 @@ declare global {
         downloadsDir: string;
       }>;
       cleanUnusedThumbnails: () => Promise<{ removed: number; freedBytes: number }>;
+      cleanSingleEpisodeSeries: (profileId?: number) => Promise<{ removedSeries: number; removedEpisodes: number }>;
+      arrOverview: (profileId?: number) => Promise<ArrOverview>;
+      arrAddWishlist: (input: {
+        profile_id?: number;
+        imdb_id?: string | null;
+        media_type: 'movie' | 'series';
+        category?: 'movie' | 'series' | 'anime';
+        title: string;
+        year?: number | null;
+        poster_url?: string | null;
+        preferred_quality?: 'any' | '2160p' | '1080p' | '720p';
+      }) => Promise<WishlistItem>;
+      arrRemoveWishlist: (id: number) => Promise<boolean>;
+      arrSetMonitored: (id: number, monitored: boolean) => Promise<boolean>;
+      arrCheckNow: (profileId?: number) => Promise<ArrCheckResult>;
+      arrReviewCandidate: (candidateId: number, accept: boolean) => Promise<boolean>;
       checkForUpdates: () => Promise<UpdateStatus>;
       downloadUpdate: () => Promise<boolean>;
       installUpdate: () => Promise<void>;
@@ -433,6 +449,62 @@ declare global {
       ) => () => void;
     };
   }
+}
+
+export interface WishlistItem {
+  id: number;
+  profile_id: number;
+  imdb_id: string | null;
+  media_type: 'movie' | 'series';
+  category: 'movie' | 'series' | 'anime';
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  preferred_quality: 'any' | '2160p' | '1080p' | '720p';
+  monitored: number;
+  status: 'wanted' | 'fulfilled' | 'paused';
+  added_at: string;
+  fulfilled_at: string | null;
+}
+
+export interface ArrCandidate {
+  id: number;
+  profile_id: number;
+  wishlist_id: number;
+  wishlist_title?: string;
+  channel: string;
+  msg_id: number;
+  raw_name: string;
+  parsed_quality: number;
+  season_number: number | null;
+  episode_number: number | null;
+  confidence: number;
+  decision: 'accepted' | 'rejected' | 'pending_review';
+  seen_at: string;
+}
+
+export interface ArrActivity {
+  id: number;
+  profile_id: number;
+  wishlist_id: number | null;
+  event: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface ArrCheckResult {
+  checkedChannels: number;
+  newMessagesScanned: number;
+  autoMatched: number;
+  queuedForReview: number;
+  skippedReason?: string;
+}
+
+export interface ArrOverview {
+  wishlist: WishlistItem[];
+  reviewQueue: ArrCandidate[];
+  activity: ArrActivity[];
+  cursors: Array<{ channel: string; last_msg_id: number; last_checked_at: string | null }>;
 }
 
 export function formatTime(seconds: number): string {

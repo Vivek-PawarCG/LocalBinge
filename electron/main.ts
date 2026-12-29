@@ -7,8 +7,10 @@ import { promisify } from 'node:util';
 import {
   addFolder,
   addSubtitleToMedia,
+  addWishlistItem,
   bulkDeleteItems,
   bulkUpdateCategory,
+  cleanSingleEpisodeSeries,
   clearLibraryMedia,
   createProfile,
   deleteMediaItem,
@@ -32,7 +34,9 @@ import {
   removeFolder,
   removeTelegramChannel,
   removeWatchHistory,
+  removeWishlistItem,
   saveSettings,
+  setWishlistMonitored,
   toggleMyList,
   updateMovieMetadata,
   updateProfile,
@@ -41,6 +45,13 @@ import {
   upsertMediaItem,
   upsertSeries,
 } from './db';
+import {
+  checkTelegramForWishlist,
+  getArrOverview,
+  reviewArrCandidate,
+  startArrScheduler,
+  stopArrScheduler,
+} from './arr';
 import {
   clearDownloads,
   downloadMediaOffline,
@@ -858,6 +869,46 @@ app.whenReady().then(async () => {
     return { dbBytes, thumbnailsBytes, thumbnailCount, downloadsBytes, downloadsDir };
   });
 
+  ipcMain.handle('clean-single-episode-series', (_event, profileId?: number) => {
+    return cleanSingleEpisodeSeries(profileId);
+  });
+
+  ipcMain.handle('arr-overview', (_event, profileId = 1) => getArrOverview(profileId));
+  ipcMain.handle(
+    'arr-add-wishlist',
+    (
+      _event,
+      input: {
+        profile_id?: number;
+        imdb_id?: string | null;
+        media_type: 'movie' | 'series';
+        category?: 'movie' | 'series' | 'anime';
+        title: string;
+        year?: number | null;
+        poster_url?: string | null;
+        preferred_quality?: 'any' | '2160p' | '1080p' | '720p';
+      }
+    ) => addWishlistItem(input)
+  );
+  ipcMain.handle('arr-remove-wishlist', (_event, id: number) => {
+    removeWishlistItem(id);
+    return true;
+  });
+  ipcMain.handle('arr-set-monitored', (_event, id: number, monitored: boolean) => {
+    setWishlistMonitored(id, monitored);
+    return true;
+  });
+  ipcMain.handle('arr-check-now', (_event, profileId?: number) =>
+    checkTelegramForWishlist(profileId, () => {
+      mainWindow?.webContents.send('library-updated');
+    })
+  );
+  ipcMain.handle('arr-review-candidate', (_event, candidateId: number, accept: boolean) =>
+    reviewArrCandidate(candidateId, accept, () => {
+      mainWindow?.webContents.send('library-updated');
+    })
+  );
+
   ipcMain.handle('clean-unused-thumbnails', () => {
     const thumbsDir = path.join(userDataDir, 'thumbnails');
     if (!fs.existsSync(thumbsDir)) return { removed: 0, freedBytes: 0 };
@@ -983,10 +1034,15 @@ app.whenReady().then(async () => {
       createWindow();
     }
   });
+
+  startArrScheduler(() => {
+    mainWindow?.webContents.send('library-updated');
+  });
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
+  stopArrScheduler();
 });
 
 app.on('window-all-closed', () => {

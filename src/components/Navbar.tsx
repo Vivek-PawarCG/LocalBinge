@@ -13,6 +13,7 @@ import {
   Search,
   Send,
   Settings,
+  Sparkles,
   Square,
   Tv,
   Users,
@@ -21,7 +22,7 @@ import {
 import { isElectron } from '../api';
 import { Profile, ScanProgress } from '../types';
 
-export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'private' | 'mylist' | 'streams' | 'cloud' | 'telegram' | 'stats' | 'settings';
+export type NavTab = 'home' | 'series' | 'anime' | 'movies' | 'private' | 'mylist' | 'streams' | 'cloud' | 'telegram' | 'wishlist' | 'stats' | 'settings';
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -114,8 +115,9 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'stats', label: 'My LocalBinge' },
   ];
 
-  const sourceTabs: Array<{ id: NavTab; label: string; icon: 'telegram' | 'cloud' | 'streams' | 'private'; locked?: boolean }> = [
+  const sourceTabs: Array<{ id: NavTab; label: string; icon: 'telegram' | 'cloud' | 'wishlist' | 'streams' | 'private'; locked?: boolean }> = [
     ...(isElectron() ? [{ id: 'telegram' as NavTab, label: 'Telegram', icon: 'telegram' as const, locked: true }] : []),
+    ...(isElectron() ? [{ id: 'wishlist' as NavTab, label: 'Wishlist', icon: 'wishlist' as const }] : []),
     ...(isElectron() ? [{ id: 'cloud' as NavTab, label: 'My Cloud', icon: 'cloud' as const, locked: true }] : []),
     { id: 'streams', label: 'Stream URLs', icon: 'streams' },
     { id: 'private', label: 'Private', icon: 'private', locked: true },
@@ -224,6 +226,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                           {st.icon === 'telegram' && <Send size={14} color="#2AABEE" />}
+                          {st.icon === 'wishlist' && <Sparkles size={14} color="#f5c518" />}
                           {st.icon === 'cloud' && <Cloud size={14} color="#38bdf8" />}
                           {st.icon === 'streams' && <LinkIcon size={14} color="#a78bfa" />}
                           {st.icon === 'private' && <Lock size={14} color="#e50914" />}

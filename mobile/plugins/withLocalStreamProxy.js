@@ -122,6 +122,37 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun installApk(filePath: String, promise: Promise) {
+        try {
+            val cleanPath = if (filePath.startsWith("file://")) filePath.removePrefix("file://") else filePath
+            val file = File(cleanPath)
+            if (!file.exists()) {
+                promise.reject("APK_NOT_FOUND", "APK file does not exist: \$cleanPath")
+                return
+            }
+            val activity = reactCtx.currentActivity
+            if (activity == null) {
+                promise.reject("NO_ACTIVITY", "No active Android activity")
+                return
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                reactCtx,
+                reactCtx.packageName + ".fileprovider",
+                file
+            )
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("INSTALL_ERR", e.message ?: "APK install failed", e)
+        }
+    }
+
+    @ReactMethod
     fun resolveChunk(reqId: String, base64Data: String) {
         val future = pending.remove(reqId) ?: return
         try {

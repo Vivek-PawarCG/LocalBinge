@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Download, Play, Wand2, X } from 'lucide-react';
+import { ArrowLeft, BookmarkPlus, CheckCircle2, Download, Play, Wand2, X } from 'lucide-react';
 import { api, getMediaOrigin, isElectron } from '../api';
 import { MediaCategory, MediaItem, SeriesItem, formatTime } from '../types';
 import { RichTitleDetails, fetchRichTitleDetails } from '../utils/cinemetaDetails';
@@ -219,11 +219,36 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                 {onFixMatch && (
                   <button
                     className="btn-secondary"
-                    style={{ borderRadius: 999, padding: '9px 16px' }}
+                    style={{ width: 38, height: 38, padding: 0, borderRadius: '50%', justifyContent: 'center' }}
                     onClick={onFixMatch}
+                    title="Fix Match / Custom Poster"
+                    aria-label="Fix Match / Custom Poster"
                   >
-                    <Wand2 size={15} />
-                    <span>Fix Match</span>
+                    <Wand2 size={16} />
+                  </button>
+                )}
+                {isElectron() && (
+                  <button
+                    className="btn-secondary"
+                    style={{ width: 38, height: 38, padding: 0, borderRadius: '50%', justifyContent: 'center' }}
+                    onClick={async (e) => {
+                      const btn = e.currentTarget;
+                      await api.arrAddWishlist({
+                        imdb_id: richDetails?.imdbId || null,
+                        media_type: 'series',
+                        category: series.category === 'anime' ? 'anime' : 'series',
+                        title: series.title,
+                        year: series.year,
+                        poster_url: series.poster_url,
+                      });
+                      btn.style.borderColor = '#46d369';
+                      btn.style.color = '#46d369';
+                      btn.title = 'Monitored in Wishlist';
+                    }}
+                    title="Monitor new episodes in Wishlist"
+                    aria-label="Monitor new episodes in Wishlist"
+                  >
+                    <BookmarkPlus size={16} />
                   </button>
                 )}
                 {onChangeCategory && (
@@ -234,10 +259,10 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                     onChange={(e) => void onChangeCategory(e.target.value as MediaCategory)}
                     title="Move to Category"
                   >
-                    <option value="series">Category: Series</option>
-                    <option value="anime">Category: Anime</option>
-                    <option value="movie">Category: Movie</option>
-                    <option value="private">Category: Private</option>
+                    <option value="series">Series</option>
+                    <option value="anime">Anime</option>
+                    <option value="movie">Movie</option>
+                    <option value="private">Private</option>
                   </select>
                 )}
               </div>

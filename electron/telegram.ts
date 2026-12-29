@@ -112,6 +112,10 @@ export async function listJoinedTelegramDialogs(): Promise<TelegramDialogItem[]>
   return items;
 }
 
+export async function getTelegramClient(): Promise<TelegramClient> {
+  return getClient();
+}
+
 async function getClient(): Promise<TelegramClient> {
   const cfg = getTelegramConfig();
   if (!cfg.apiId || !cfg.apiHash) {
