@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Image,
   Modal,
@@ -193,10 +194,31 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
   }, [profileId, unlocked, loadFolder]);
 
   useEffect(() => {
-    if (visible) {
+    if (!visible) {
+      setUnlocked(false);
+      setPinInput('');
+      setPinError('');
+      setShowPinSetup(false);
+    } else {
       void refresh();
     }
   }, [visible, refresh]);
+
+  useEffect(() => {
+    setUnlocked(false);
+    setPinInput('');
+    setPinError('');
+  }, [profileId]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        setUnlocked(false);
+        setPinInput('');
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const handleSaveCookie = async (raw?: string) => {
     const val = (raw ?? cookieInput).trim();
@@ -485,8 +507,8 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
 
   const handleSavePin = async () => {
     const clean = newPinInput.trim();
-    if (clean && clean.length !== 4) {
-      Alert.alert('Invalid PIN', 'Enter a 4-digit PIN (or leave blank to remove).');
+    if (clean && !/^\d{4,6}$/.test(clean)) {
+      Alert.alert('Invalid PIN', 'Enter a 4 to 6 digit PIN (or leave blank to remove).');
       return;
     }
     await saveCloudPin(profileId, clean);
@@ -552,13 +574,13 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
             <Ionicons name="lock-closed" size={44} color="#38bdf8" />
             <Text style={styles.pinTitle}>My Cloud Locked</Text>
             <Text style={styles.pinSub}>
-              Enter the 4-digit PIN for {profileName} to access your TeraBox files.
+              Enter your 4–6 digit PIN for {profileName} to access your TeraBox files.
             </Text>
             {pinError ? <Text style={styles.errorText}>{pinError}</Text> : null}
             <TextInput
               style={styles.pinInput}
               keyboardType="number-pad"
-              maxLength={4}
+              maxLength={6}
               secureTextEntry
               placeholder="••••"
               placeholderTextColor="#666"
@@ -574,15 +596,15 @@ export const MyCloudModal: React.FC<MyCloudModalProps> = ({
             {showPinSetup && (
               <View style={styles.panelBox}>
                 <Text style={styles.panelTitle}>
-                  {cloudPin ? 'Change or Remove Cloud PIN' : 'Set 4-Digit Cloud PIN'}
+                  {cloudPin ? 'Change or Remove Cloud PIN' : 'Set 4–6 Digit Cloud PIN'}
                 </Text>
                 <View style={styles.row}>
                   <TextInput
                     style={[styles.input, { flex: 1 }]}
                     keyboardType="number-pad"
-                    maxLength={4}
+                    maxLength={6}
                     secureTextEntry
-                    placeholder={cloudPin ? 'New PIN (blank = remove)' : '4-digit PIN'}
+                    placeholder={cloudPin ? 'New PIN (blank = remove)' : '4–6 digit PIN'}
                     placeholderTextColor="#777"
                     value={newPinInput}
                     onChangeText={(t) => setNewPinInput(t.replace(/\D/g, ''))}

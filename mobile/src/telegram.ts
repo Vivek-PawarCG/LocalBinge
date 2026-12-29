@@ -268,10 +268,12 @@ export async function scanMobileTelegramChannel(
             (entity as { username?: string }).username ||
             target);
 
-    onProgress?.(`Scanning ${channelTitle} (100-item batches)...`);
+    onProgress?.(`Scanning ${channelTitle} (fast batched sync)...`);
 
-    const BATCH_SIZE = 100;
+    const BATCH_SIZE = 20;
     const episodeSeen = new Map<string, number>(); // key -> best quality
+    const firstEpBySeries = new Map<string, TgCandidate>();
+    const multiEpSeries = new Set<string>();
     const movieQualities = new Map<string, Set<number>>();
     const metaCache = new Map<string, Awaited<ReturnType<typeof fetchMobileMetadata>>>();
     const photoPosts: Array<{
@@ -347,19 +349,8 @@ export async function scanMobileTelegramChannel(
           }
         }
 
-        // Last resort: extract video's own Telegram thumbnail
-        if (!posterUrl && item.hasThumb) {
-          try {
-            const thumbBuf = await client.downloadMedia(item.msg, { thumb: 1 });
-            if (thumbBuf && (thumbBuf as Buffer).length > 0) {
-              posterUrl = `data:image/jpeg;base64,${Buffer.from(thumbBuf as Uint8Array).toString('base64')}`;
-              backdropUrl = posterUrl;
-            }
-          } catch {
-            // ignore missing thumb
-          }
-        }
-
+        // Yield briefly to keep React Native UI responsive during batch flush
+        await new Promise((r) => setTimeout(r, 10));
         await upsertMobileMedia(
           {
             title: item.parsed.title,
@@ -385,10 +376,13 @@ export async function scanMobileTelegramChannel(
       if (onBatchCommitted) await onBatchCommitted();
     };
 
-    for await (const msg of client.iterMessages(entity)) {
+    for await (const msg of client.iterMessages(entity, { limit: 300 })) {
       if (scanStopped) break;
       if (!(await waitIfPaused())) break;
       checked += 1;
+      if (checked % 10 === 0) {
+        await new Promise((r) => setTimeout(r, 12));
+      }
 
       if (msg.media instanceof Api.MessageMediaPhoto) {
         const caption = msg.message || '';
@@ -440,24 +434,11 @@ export async function scanMobileTelegramChannel(
       const lower = fileName.toLowerCase();
       const isVideo = mime.startsWith('video/') || VIDEO_EXTS.some((ext) => lower.endsWith(ext));
       if (!isVideo || isCombinedOrSplit(fileName)) continue;
+      if (duration > 0 && duration < 300) continue;
 
       const parsed = parseMobileFilename(fileName, category);
       const quality = detectMobileQuality(fileName);
-
-      if (parsed.mediaType === 'episode' && parsed.seriesTitle && parsed.episodeNumber !== null) {
-        const epKey = `${parsed.seriesTitle.toLowerCase()}:s${parsed.seasonNumber || 1}e${parsed.episodeNumber}`;
-        const prevQ = episodeSeen.get(epKey);
-        if (prevQ !== undefined && (prevQ === 720 || quality !== 720)) continue;
-        episodeSeen.set(epKey, quality);
-      } else {
-        const movKey = `${cleanMobileTitle(parsed.title).toLowerCase()}:${parsed.year || ''}`;
-        const qSet = movieQualities.get(movKey) || new Set<number>();
-        if (qSet.has(quality) || qSet.size >= 2) continue;
-        qSet.add(quality);
-        movieQualities.set(movKey, qSet);
-      }
-
-      pendingBatch.push({
+      const cand: TgCandidate = {
         msg,
         msgId: msg.id,
         hasThumb: Boolean(doc.thumbs && doc.thumbs.length > 0),
@@ -465,7 +446,34 @@ export async function scanMobileTelegramChannel(
         parsed,
         quality,
         duration,
-      });
+      };
+
+      if (parsed.mediaType === 'episode' && parsed.seriesTitle && parsed.episodeNumber !== null) {
+        const seriesKey = parsed.seriesTitle.toLowerCase().trim();
+        const epKey = `${seriesKey}:s${parsed.seasonNumber || 1}e${parsed.episodeNumber}`;
+        const prevQ = episodeSeen.get(epKey);
+        if (prevQ !== undefined && (prevQ === 720 || quality !== 720)) continue;
+        episodeSeen.set(epKey, quality);
+        if (multiEpSeries.has(seriesKey)) {
+          pendingBatch.push(cand);
+        } else {
+          const held = firstEpBySeries.get(seriesKey);
+          if (held) {
+            firstEpBySeries.delete(seriesKey);
+            multiEpSeries.add(seriesKey);
+            pendingBatch.push(held, cand);
+          } else {
+            firstEpBySeries.set(seriesKey, cand);
+          }
+        }
+      } else {
+        const movKey = `${cleanMobileTitle(parsed.title).toLowerCase()}:${parsed.year || ''}`;
+        const qSet = movieQualities.get(movKey) || new Set<number>();
+        if (qSet.has(quality) || qSet.size >= 2) continue;
+        qSet.add(quality);
+        movieQualities.set(movKey, qSet);
+        pendingBatch.push(cand);
+      }
 
       if (checked % 25 === 0) {
         onProgress?.(`Scanning ${channelTitle} (${checked} msgs • ${added + pendingBatch.length} videos)...`);
@@ -646,4 +654,262 @@ export async function startMobileTelegramStream(
     activeProxyStreams.delete(streamId);
     throw err;
   }
+}
+
+// ── Mobile Telegram PIN & Channel Explorer ─────────────────────────────────
+
+export async function getSavedTelegramPin(profileId: string): Promise<string> {
+  return (await getSetting(`tg_pin_p${profileId}`)) || '';
+}
+
+export async function saveTelegramPin(profileId: string, pin: string): Promise<void> {
+  await setSetting(`tg_pin_p${profileId}`, pin.trim());
+}
+
+export interface MobileTgBrowseEntry {
+  msgId: number;
+  fileName: string;
+  title: string;
+  cleanTitle: string;
+  mediaType: 'movie' | 'episode';
+  category: 'movie' | 'series' | 'anime';
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  year: number | null;
+  quality: number;
+  duration: number;
+  size: number;
+  date: number;
+  thumbBase64?: string | null;
+  teraboxUrl?: string | null;
+}
+
+const TERABOX_LINK_RE =
+  /(https?:\/\/(?:www\.)?(?:terabox\.com|1024terabox\.com|teraboxapp\.com|4funbox\.com|mirrobox\.com|nephobox\.com|momerybox\.com)\/s\/[A-Za-z0-9_-]+)/i;
+
+export async function browseMobileTelegramChannel(
+  channelInput: string,
+  opts: { offsetId?: number; limit?: number; query?: string } = {}
+): Promise<{
+  channelTitle: string;
+  normalizedChannel: string;
+  entries: MobileTgBrowseEntry[];
+  nextOffsetId: number;
+  hasMore: boolean;
+}> {
+  const client = await getClient();
+  const target = normalizeChannelTarget(channelInput);
+  const entity = await resolveEntity(client, target);
+  const channelTitle =
+    typeof entity === 'string'
+      ? 'Saved Messages'
+      : ((entity as { title?: string; username?: string }).title ||
+          (entity as { username?: string }).username ||
+          target);
+
+  const pageSize = opts.limit ?? 12;
+  const entries: MobileTgBrowseEntry[] = [];
+  let lastSeenMsgId = opts.offsetId ?? 0;
+  let scanned = 0;
+  const maxScan = opts.query ? 220 : 80;
+  let hasMore = false;
+
+  const iterOpts: Record<string, unknown> = { limit: maxScan };
+  if (opts.offsetId && opts.offsetId > 0) iterOpts.offsetId = opts.offsetId;
+  if (opts.query?.trim()) iterOpts.search = opts.query.trim();
+
+  for await (const msg of client.iterMessages(entity, iterOpts)) {
+    if (!msg || typeof msg.id !== 'number') continue;
+    lastSeenMsgId = msg.id;
+    scanned += 1;
+
+    const msgText = typeof msg.message === 'string' ? msg.message : '';
+    const tbMatch = msgText.match(TERABOX_LINK_RE);
+
+    if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
+      const doc = msg.media.document;
+      const mime = (doc.mimeType || '').toLowerCase();
+      let fileName = '';
+      let duration = 0;
+      let height: number | null = null;
+      for (const attr of doc.attributes) {
+        if (attr instanceof Api.DocumentAttributeFilename) fileName = attr.fileName;
+        else if (attr instanceof Api.DocumentAttributeVideo) {
+          duration = attr.duration || 0;
+          height = attr.h || null;
+        }
+      }
+      if (!fileName) {
+        const cap = msgText.split('\n')[0].trim();
+        fileName = cap ? `${cap}.mp4` : `tg_${msg.id}.mp4`;
+      }
+      const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
+      const isVideo = mime.startsWith('video/') || VIDEO_EXTS.includes(ext);
+      if (!isVideo) continue;
+      if (duration > 0 && duration < 300) continue;
+
+      const parsed = parseMobileFilename(fileName);
+      const quality = detectMobileQuality(fileName) || (height && height >= 2000 ? 2160 : height && height >= 1000 ? 1080 : height && height >= 700 ? 720 : 0);
+
+      let thumbBase64: string | null = null;
+      if (doc.thumbs && doc.thumbs.length > 0) {
+        try {
+          const thumbBuf = await client.downloadMedia(msg.media, { thumb: doc.thumbs[0] });
+          if (thumbBuf && Buffer.isBuffer(thumbBuf) && thumbBuf.length > 100) {
+            thumbBase64 = `data:image/jpeg;base64,${thumbBuf.toString('base64')}`;
+          }
+        } catch {
+          // ignore thumb failure
+        }
+      }
+
+      entries.push({
+        msgId: msg.id,
+        fileName,
+        title: parsed.mediaType === 'episode' ? parsed.seriesTitle || parsed.title : parsed.title,
+        cleanTitle: cleanMobileTitle(parsed.mediaType === 'episode' ? parsed.seriesTitle || parsed.title : parsed.title),
+        mediaType: parsed.mediaType,
+        category: parsed.category,
+        seasonNumber: parsed.seasonNumber,
+        episodeNumber: parsed.episodeNumber,
+        year: parsed.year,
+        quality,
+        duration,
+        size: Number(doc.size || 0),
+        date: msg.date || 0,
+        thumbBase64,
+        teraboxUrl: tbMatch ? tbMatch[1] : null,
+      });
+
+      if (entries.length >= pageSize) {
+        hasMore = true;
+        break;
+      }
+    } else if (tbMatch) {
+      const cap = msgText.split('\n')[0].trim() || `TeraBox Video #${msg.id}`;
+      const parsed = parseMobileFilename(cap);
+      entries.push({
+        msgId: msg.id,
+        fileName: cap,
+        title: parsed.title || cap,
+        cleanTitle: cleanMobileTitle(parsed.title || cap),
+        mediaType: 'movie',
+        category: 'movie',
+        seasonNumber: null,
+        episodeNumber: null,
+        year: parsed.year,
+        quality: detectMobileQuality(cap),
+        duration: 0,
+        size: 0,
+        date: msg.date || 0,
+        thumbBase64: null,
+        teraboxUrl: tbMatch[1],
+      });
+      if (entries.length >= pageSize) {
+        hasMore = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    channelTitle,
+    normalizedChannel: target,
+    entries,
+    nextOffsetId: lastSeenMsgId,
+    hasMore: hasMore || scanned >= maxScan,
+  };
+}
+
+export async function importMobileTelegramEntries(
+  normalizedChannel: string,
+  entries: MobileTgBrowseEntry[],
+  targetCategory: 'auto' | 'movie' | 'series' | 'anime' = 'auto',
+  profileId = '1'
+): Promise<number> {
+  let added = 0;
+  for (const entry of entries) {
+    const resolvedCat =
+      targetCategory === 'auto' ? entry.category : targetCategory;
+    const isSeries =
+      resolvedCat === 'series' || resolvedCat === 'anime'
+        ? entry.mediaType === 'episode'
+        : false;
+    const tgUri = `tg://${normalizedChannel}/${entry.msgId}`;
+
+    let posterUrl: string | null = entry.thumbBase64 || null;
+    let backdropUrl: string | null = entry.thumbBase64 || null;
+    let overview: string | null = null;
+    let genres: string | null = null;
+
+    try {
+      const meta = await fetchMobileMetadata(
+        entry.cleanTitle || entry.title,
+        isSeries ? 'series' : 'movie'
+      );
+      if (meta) {
+        posterUrl = meta.poster_url || posterUrl;
+        backdropUrl = meta.backdrop_url || meta.poster_url || backdropUrl;
+        overview = meta.overview || null;
+        genres = meta.genres || null;
+      }
+    } catch {
+      // keep thumb fallback
+    }
+
+    await upsertMobileMedia({
+      profile_id: profileId,
+      title: entry.title,
+      media_type: isSeries ? 'episode' : 'movie',
+      category: resolvedCat,
+      stream_url: tgUri,
+      poster_url: posterUrl,
+      backdrop_url: backdropUrl,
+      overview,
+      genres,
+      year: entry.year,
+      duration: entry.duration,
+      series_title: isSeries ? entry.title : null,
+      season_number: isSeries ? entry.seasonNumber ?? 1 : null,
+      episode_number: isSeries ? entry.episodeNumber ?? 1 : null,
+    });
+    added += 1;
+  }
+  return added;
+}
+
+export interface MobileTgSearchHit {
+  channelTarget: string;
+  channelTitle: string;
+  entry: MobileTgBrowseEntry;
+}
+
+export async function searchMobileTelegramChannels(
+  query: string,
+  maxChannels = 6
+): Promise<MobileTgSearchHit[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const status = await getMobileTelegramStatus();
+  if (!status.connected) return [];
+
+  const dialogs = await getMobileJoinedChannels();
+  const targets = dialogs.slice(0, maxChannels);
+  const hits: MobileTgSearchHit[] = [];
+
+  for (const d of targets) {
+    try {
+      const res = await browseMobileTelegramChannel(d.target, { limit: 4, query: q });
+      for (const entry of res.entries) {
+        hits.push({
+          channelTarget: res.normalizedChannel,
+          channelTitle: res.channelTitle,
+          entry,
+        });
+      }
+    } catch {
+      // skip inaccessible channel
+    }
+  }
+  return hits;
 }

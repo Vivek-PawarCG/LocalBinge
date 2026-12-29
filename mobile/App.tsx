@@ -45,8 +45,9 @@ import {
 import { DetailModal } from './src/components/DetailModal';
 import { MyCloudModal } from './src/components/MyCloudModal';
 import { PlayerModal } from './src/components/PlayerModal';
+import { TelegramExplorerModal } from './src/components/TelegramExplorerModal';
 import { buildOwnTeraBoxUri, cleanTbTitle } from './src/terabox';
-import type { MobileTgDialog, MobileTgStatus } from './src/telegram';
+import type { MobileTgDialog, MobileTgSearchHit, MobileTgStatus } from './src/telegram';
 import { groupMobileLibrary, MobileProfile, verifyProfilePin } from './src/utils';
 import {
   cancelMobileDownload,
@@ -144,6 +145,9 @@ function MainApp() {
   const [tgScanStatus, setTgScanStatus] = useState('');
   const [tgScanPaused, setTgScanPaused] = useState(false);
   const [tgDialogs, setTgDialogs] = useState<MobileTgDialog[]>([]);
+  const [tgSearchHits, setTgSearchHits] = useState<MobileTgSearchHit[]>([]);
+  const [tgSearching, setTgSearching] = useState(false);
+  const [tgSearchFetchingId, setTgSearchFetchingId] = useState<number | null>(null);
 
   // Cancelable Telegram Buffering state
   const [tgBufferingTitle, setTgBufferingTitle] = useState<string | null>(null);
@@ -512,6 +516,20 @@ function MainApp() {
       }))
       .sort((a, b) => b.items.length - a.items.length);
   }, [groupedLibrary]);
+
+  const homeGenreRows = useMemo(
+    () =>
+      collections
+        .filter(
+          (c) =>
+            !['Anime', 'TV Shows', 'Movies', 'Downloaded'].includes(c.name) &&
+            c.items.length >= 2
+        )
+        .slice(0, 6),
+    [collections]
+  );
+
+  const recentlyAddedRow = useMemo(() => groupedLibrary.slice(0, 16), [groupedLibrary]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1105,13 +1123,70 @@ function MainApp() {
             </View>
           )}
 
-          {/* Rows */}
-          {renderPosterRow('Continue Watching', continueWatching, true)}
-          {renderPosterRow('My List', myListItems)}
-          {renderPosterRow('TV Shows', seriesRow)}
-          {renderPosterRow('Movies', moviesRow)}
-          {renderPosterRow('Anime', animeRow)}
-          {renderPosterRow('Downloaded for Offline', downloadedItems)}
+          {/* Rows (All) or 3-column Grid (Movies / Series / Anime / My List) */}
+          {homePill === 'all' ? (
+            <>
+              {renderPosterRow('Continue Watching', continueWatching, true)}
+              {renderPosterRow('Recently Added', recentlyAddedRow)}
+              {renderPosterRow('My List', myListItems)}
+              {renderPosterRow('TV Shows', seriesRow)}
+              {renderPosterRow('Movies', moviesRow)}
+              {renderPosterRow('Anime', animeRow)}
+              {renderPosterRow('Downloaded for Offline', downloadedItems)}
+              {homeGenreRows.map((genre) => (
+                <React.Fragment key={genre.name}>
+                  {renderPosterRow(genre.name, genre.items)}
+                </React.Fragment>
+              ))}
+            </>
+          ) : (
+            <>
+              {renderPosterRow('Continue Watching', continueWatching, true)}
+              <View style={{ paddingHorizontal: 14, paddingTop: 4 }}>
+                <Text style={[styles.rowTitle, { marginBottom: 10 }]}>
+                  {homePill === 'movies'
+                    ? `All Movies (${filteredHome.length})`
+                    : homePill === 'series'
+                      ? `All Series (${filteredHome.length})`
+                      : homePill === 'anime'
+                        ? `All Anime (${filteredHome.length})`
+                        : `My List (${filteredHome.length})`}
+                </Text>
+                {filteredHome.length === 0 ? (
+                  <Text style={styles.emptySmall}>No items in this category yet.</Text>
+                ) : (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                    {filteredHome.map((item) => (
+                      <TouchableOpacity
+                        key={item.key}
+                        style={styles.gridPosterItem}
+                        onPress={() => setDetailKey(item.key)}
+                        onLongPress={() => handleDeleteGroup(item)}
+                      >
+                        {item.poster_url || item.backdrop_url ? (
+                          <Image
+                            source={{ uri: (item.poster_url || item.backdrop_url)! }}
+                            style={styles.gridPosterImg}
+                          />
+                        ) : (
+                          <View style={[styles.gridPosterImg, styles.posterFallback]}>
+                            <Text style={styles.posterFallbackText} numberOfLines={2}>
+                              {item.title}
+                            </Text>
+                          </View>
+                        )}
+                        {item.isSeries && (
+                          <View style={styles.epCountBadge}>
+                            <Text style={styles.epCountText}>{item.episodes.length} EP</Text>
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+              </View>
+            </>
+          )}
         </ScrollView>
       )}
 
@@ -1303,7 +1378,88 @@ function MainApp() {
             keyExtractor={(i) => i.key}
             contentContainerStyle={{ padding: 16, paddingBottom: 110, gap: 12 }}
             ListEmptyComponent={
-              <Text style={styles.emptySmall}>No matches found for &quot;{searchQuery}&quot;.</Text>
+              <Text style={styles.emptySmall}>No local matches for &quot;{searchQuery}&quot;.</Text>
+            }
+            ListFooterComponent={
+              searchQuery.trim().length >= 2 && tgStatus.connected ? (
+                <View style={{ marginTop: 12, gap: 10 }}>
+                  <TouchableOpacity
+                    style={[styles.panelPrimaryBtn, { backgroundColor: '#1d4ed8' }]}
+                    disabled={tgSearching}
+                    onPress={async () => {
+                      setTgSearching(true);
+                      try {
+                        const { searchMobileTelegramChannels } = await import('./src/telegram');
+                        const hits = await searchMobileTelegramChannels(searchQuery);
+                        setTgSearchHits(hits);
+                      } catch {
+                        setTgSearchHits([]);
+                      } finally {
+                        setTgSearching(false);
+                      }
+                    }}
+                  >
+                    {tgSearching ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Ionicons name="paper-plane" size={16} color="#fff" />
+                    )}
+                    <Text style={styles.panelPrimaryText}>
+                      {tgSearching ? 'Searching Telegram Channels...' : `Search Telegram for "${searchQuery.trim()}"`}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {tgSearchHits.length > 0 && (
+                    <Text style={{ color: '#9ca3af', fontSize: 12.5, fontWeight: '700' }}>
+                      Available on Telegram ({tgSearchHits.length})
+                    </Text>
+                  )}
+
+                  {tgSearchHits.map((hit) => (
+                    <View key={`${hit.channelTarget}-${hit.entry.msgId}`} style={styles.searchRow}>
+                      {hit.entry.thumbBase64 ? (
+                        <Image source={{ uri: hit.entry.thumbBase64 }} style={styles.searchThumb} />
+                      ) : (
+                        <View style={[styles.searchThumb, styles.posterFallback]}>
+                          <Ionicons name="paper-plane-outline" size={20} color="#2AABEE" />
+                        </View>
+                      )}
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.searchRowTitle} numberOfLines={1}>
+                          {hit.entry.title}
+                        </Text>
+                        <Text style={styles.searchRowMeta} numberOfLines={1}>
+                          {hit.channelTitle} • {hit.entry.quality ? `${hit.entry.quality}p` : 'HD'}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={{ backgroundColor: '#2AABEE', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }}
+                        disabled={tgSearchFetchingId === hit.entry.msgId}
+                        onPress={async () => {
+                          setTgSearchFetchingId(hit.entry.msgId);
+                          try {
+                            const { importMobileTelegramEntries } = await import('./src/telegram');
+                            await importMobileTelegramEntries(
+                              hit.channelTarget,
+                              [hit.entry],
+                              'auto',
+                              activeProfileId || '1'
+                            );
+                            await reloadLibrary(activeProfileId || '1');
+                            Alert.alert('Added', `"${hit.entry.title}" added to your library.`);
+                          } finally {
+                            setTgSearchFetchingId(null);
+                          }
+                        }}
+                      >
+                        <Text style={styles.panelPrimaryText}>
+                          {tgSearchFetchingId === hit.entry.msgId ? '...' : 'Fetch'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              ) : undefined
             }
             renderItem={({ item }) => (
               <TouchableOpacity
@@ -1362,6 +1518,32 @@ function MainApp() {
               <Ionicons name="add" size={20} color="#000" />
               <Text style={styles.addBtnSmallText}>Add</Text>
             </TouchableOpacity>
+          </View>
+
+          {/* Library Counts (Movies, Series, Anime, Total Files) */}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {[
+              { label: 'Movies', val: groupedLibrary.filter((g) => !g.isSeries && g.category === 'movie').length },
+              { label: 'Series', val: groupedLibrary.filter((g) => g.isSeries).length },
+              { label: 'Anime', val: groupedLibrary.filter((g) => g.category === 'anime').length },
+              { label: 'Files', val: library.length },
+            ].map((stat) => (
+              <View
+                key={stat.label}
+                style={{
+                  flex: 1,
+                  backgroundColor: '#141414',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  alignItems: 'center',
+                  borderWidth: 1,
+                  borderColor: 'rgba(255,255,255,0.08)',
+                }}
+              >
+                <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800' }}>{stat.val}</Text>
+                <Text style={{ color: '#9ca3af', fontSize: 11 }}>{stat.label}</Text>
+              </View>
+            ))}
           </View>
 
           {/* Quick Actions: Telegram + Local Phone Folders */}
@@ -1591,8 +1773,8 @@ function MainApp() {
         />
       )}
 
-      {/* Standalone Telegram Connect & 100-Batch Channel Scanner Modal */}
-      <Modal visible={showTelegramModal} animationType="slide" transparent onRequestClose={() => setShowTelegramModal(false)}>
+      {/* Legacy inline Telegram modal replaced by TelegramExplorerModal */}
+      <Modal visible={false} animationType="slide" transparent onRequestClose={() => setShowTelegramModal(false)}>
         <View style={styles.modalBackdrop}>
           <ScrollView style={{ maxHeight: '88%' }} contentContainerStyle={styles.modalCard}>
             <View style={styles.modalHeader}>
@@ -2282,6 +2464,27 @@ function MainApp() {
           );
           await reloadLibrary(pid);
           Alert.alert('Added to Library', `"${cleanTbTitle(entry.name)}" saved to your library.`);
+        }}
+      />
+
+      <TelegramExplorerModal
+        visible={showTelegramModal}
+        profileId={activeProfileId || '1'}
+        profileName={activeProfile?.name || 'Home'}
+        onClose={() => setShowTelegramModal(false)}
+        onLibraryChanged={() => reloadLibrary(activeProfileId || '1')}
+        onPlayTeraBoxUrl={(url, title) => {
+          setShowTelegramModal(false);
+          setPlayingItem({
+            id: -Date.now(),
+            title,
+            media_type: 'stream',
+            category: 'stream',
+            stream_url: url,
+            duration: 0,
+            position: 0,
+            in_my_list: 0,
+          });
         }}
       />
 
