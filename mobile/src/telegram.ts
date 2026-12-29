@@ -84,7 +84,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.3.5',
+    appVersion: '0.3.6',
   });
   await client.connect();
   activeClient = client;
@@ -129,7 +129,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.3.5',
+    appVersion: '0.3.6',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -564,6 +564,7 @@ interface ActiveProxyStream {
   client: TelegramClient;
   media: Api.MessageMediaDocument;
   totalSize: number;
+  firstChunk?: Buffer;
 }
 
 const activeProxyStreams = new Map<string, ActiveProxyStream>();
@@ -587,28 +588,33 @@ function ensureProxyListener() {
       try {
         const reqOffset = Math.max(0, Math.floor(evt.offset));
         const reqLen = Math.max(1, Math.floor(evt.length));
-        // Telegram upload.getFile requires offset & limit aligned to 4096 bytes
+        if (reqOffset === 0 && entry.firstChunk && reqLen <= entry.firstChunk.length) {
+          mod.resolveChunk(evt.reqId, entry.firstChunk.subarray(0, reqLen).toString('base64'));
+          return;
+        }
+        if (!entry.client.connected) {
+          await entry.client.connect();
+        }
+        // Telegram upload.getFile requires offset aligned to 4096 bytes
         const ALIGN = 4096;
         const alignedOffset = Math.floor(reqOffset / ALIGN) * ALIGN;
         const skip = reqOffset - alignedOffset;
         const need = skip + reqLen;
-        const alignedLimit = Math.ceil(need / ALIGN) * ALIGN;
 
-        const chunks: Uint8Array[] = [];
+        const chunks: Buffer[] = [];
         let collected = 0;
         for await (const part of entry.client.iterDownload({
           file: entry.media,
           offset: bigInt(alignedOffset),
-          limit: alignedLimit,
           requestSize: 512 * 1024,
         })) {
-          const u8 = new Uint8Array(part);
-          if (u8.length === 0) break;
-          chunks.push(u8);
-          collected += u8.length;
+          const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
+          if (buf.length === 0) break;
+          chunks.push(buf);
+          collected += buf.length;
           if (collected >= need) break;
         }
-        const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)), collected);
+        const merged = Buffer.concat(chunks, collected);
         const exact = merged.subarray(skip, Math.min(merged.length, skip + reqLen));
         mod.resolveChunk(evt.reqId, exact.toString('base64'));
       } catch (err: unknown) {
@@ -641,12 +647,39 @@ export async function startMobileTelegramStream(
     throw new Error('Message does not contain a streamable video.');
   }
 
+  // Pre-fetch the first 512 KB chunk to verify stream readability and give ExoPlayer instant sniff
+  const initChunks: Buffer[] = [];
+  let initLen = 0;
+  for await (const part of client.iterDownload({
+    file: msg.media,
+    offset: bigInt.zero,
+    requestSize: 512 * 1024,
+  })) {
+    const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
+    if (buf.length === 0) break;
+    initChunks.push(buf);
+    initLen += buf.length;
+    if (initLen >= 512 * 1024) break;
+  }
+  if (initLen === 0) {
+    throw new Error('Telegram stream returned 0 bytes.');
+  }
+  const firstChunk = Buffer.concat(initChunks, initLen);
+
+  let ext = '.mp4';
+  for (const attr of doc.attributes) {
+    if (attr instanceof Api.DocumentAttributeFilename && attr.fileName) {
+      const dot = attr.fileName.lastIndexOf('.');
+      if (dot >= 0) ext = attr.fileName.slice(dot).toLowerCase();
+    }
+  }
+
   ensureProxyListener();
-  const streamId = `${channelKey.replace(/[^a-z0-9]/gi, '')}_${msgId}_${Date.now()}`;
+  const streamId = `${channelKey.replace(/[^a-z0-9]/gi, '')}_${msgId}_${Date.now()}${ext}`;
   const totalSize = Number(doc.size || 0);
   const mimeType = doc.mimeType || 'video/mp4';
 
-  activeProxyStreams.set(streamId, { client, media: msg.media, totalSize });
+  activeProxyStreams.set(streamId, { client, media: msg.media, totalSize, firstChunk });
   try {
     const streamUrl: string = await mod.startStream(streamId, String(totalSize), mimeType);
     return {
