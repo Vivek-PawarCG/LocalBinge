@@ -10,13 +10,15 @@ import { isTeraBoxShareUrl, resolveOwnTeraBoxStream, resolveTeraBoxShareUrl } fr
 interface PlayerModalProps {
   media: MobileMediaItem;
   onClose: (position: number, duration: number) => void;
+  onFallbackDownload?: () => void;
 }
 
 const PlayerBody: React.FC<{
   media: MobileMediaItem;
   source: VideoSource;
   onClose: (position: number, duration: number) => void;
-}> = ({ media, source, onClose }) => {
+  onFallbackDownload?: () => void;
+}> = ({ media, source, onClose, onFallbackDownload }) => {
   const [pos, setPos] = useState(media.position || 0);
   const [dur, setDur] = useState(media.duration || 0);
   const [playerErr, setPlayerErr] = useState<string | null>(null);
@@ -111,13 +113,21 @@ const PlayerBody: React.FC<{
       {playerErr ? (
         <View style={styles.errBanner}>
           <Text style={styles.errText}>{playerErr}</Text>
+          {onFallbackDownload && (
+            <TouchableOpacity
+              style={[styles.stopBtn, { marginTop: 8, alignSelf: 'center', backgroundColor: '#2AABEE' }]}
+              onPress={onFallbackDownload}
+            >
+              <Text style={[styles.stopText, { color: '#000' }]}>Download &amp; Play Locally</Text>
+            </TouchableOpacity>
+          )}
         </View>
       ) : null}
     </View>
   );
 };
 
-export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
+export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFallbackDownload }) => {
   const isTbOwn = media.stream_url.startsWith('terabox-own://');
   const isTbShare =
     media.stream_url.startsWith('terabox://') || isTeraBoxShareUrl(media.stream_url);
@@ -211,7 +221,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose }) => {
       onRequestClose={() => onClose(media.position || 0, media.duration || 0)}
     >
       {resolvedSource ? (
-        <PlayerBody media={media} source={resolvedSource} onClose={onClose} />
+        <PlayerBody
+          media={media}
+          source={resolvedSource}
+          onClose={onClose}
+          onFallbackDownload={onFallbackDownload}
+        />
       ) : (
         <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }]}>
           {resolveErr ? (

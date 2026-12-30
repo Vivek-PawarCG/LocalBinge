@@ -162,6 +162,7 @@ function MainApp() {
   const [tgBufferingBytes, setTgBufferingBytes] = useState({ done: 0, total: 0 });
   const tgAbortRef = useRef<AbortController | null>(null);
   const activeStreamStopRef = useRef<(() => void) | null>(null);
+  const [tgFallbackItem, setTgFallbackItem] = useState<MobileMediaItem | null>(null);
 
   // Animated Intro Splash state
   const [showSplash, setShowSplash] = useState(true);
@@ -544,26 +545,8 @@ function MainApp() {
     [detailKey, reloadLibrary]
   );
 
-  const handlePlayItem = useCallback(
+  const downloadAndPlayTelegramItem = useCallback(
     async (item: MobileMediaItem) => {
-      if (item.offline_uri || !item.stream_url?.startsWith('tg://')) {
-        setPlayingItem(item);
-        return;
-      }
-      // Try instant local HTTP Range proxy streaming first (plays in ~1-2s like Desktop!)
-      try {
-        const { startMobileTelegramStream } = await import('./src/telegram');
-        const proxy = await startMobileTelegramStream(item.stream_url);
-        if (proxy) {
-          activeStreamStopRef.current?.();
-          activeStreamStopRef.current = proxy.stop;
-          setPlayingItem({ ...item, stream_url: proxy.streamUrl });
-          return;
-        }
-      } catch {
-        // Fall through to progressive download fallback if proxy unavailable
-      }
-
       const controller = new AbortController();
       tgAbortRef.current = controller;
       setTgBufferingTitle(item.title);
@@ -582,8 +565,10 @@ function MainApp() {
           },
           controller.signal
         );
-        await saveMobileOfflineUri(item.id, localUri);
-        await reloadLibrary();
+        if (item.id > 0) {
+          await saveMobileOfflineUri(item.id, localUri);
+          await reloadLibrary();
+        }
         setTgBufferingTitle(null);
         setPlayingItem({ ...item, offline_uri: localUri });
       } catch (e: unknown) {
@@ -597,6 +582,32 @@ function MainApp() {
       }
     },
     [reloadLibrary]
+  );
+
+  const handlePlayItem = useCallback(
+    async (item: MobileMediaItem) => {
+      if (item.offline_uri || !item.stream_url?.startsWith('tg://')) {
+        setTgFallbackItem(null);
+        setPlayingItem(item);
+        return;
+      }
+      // Try instant local HTTP Range proxy streaming first (plays in ~1-2s like Desktop!)
+      try {
+        const { startMobileTelegramStream } = await import('./src/telegram');
+        const proxy = await startMobileTelegramStream(item.stream_url);
+        if (proxy) {
+          activeStreamStopRef.current?.();
+          activeStreamStopRef.current = proxy.stop;
+          setTgFallbackItem(item);
+          setPlayingItem({ ...item, stream_url: proxy.streamUrl });
+          return;
+        }
+      } catch {
+        // Fall through to progressive download fallback if proxy unavailable
+      }
+      await downloadAndPlayTelegramItem(item);
+    },
+    [downloadAndPlayTelegramItem]
   );
 
   const filteredHome = useMemo(() => {
@@ -2819,10 +2830,23 @@ function MainApp() {
       {playingItem && (
         <PlayerModal
           media={playingItem}
+          onFallbackDownload={
+            tgFallbackItem
+              ? () => {
+                  const target = tgFallbackItem;
+                  activeStreamStopRef.current?.();
+                  activeStreamStopRef.current = null;
+                  setPlayingItem(null);
+                  setTgFallbackItem(null);
+                  void downloadAndPlayTelegramItem(target);
+                }
+              : undefined
+          }
           onClose={async (pos, dur) => {
             const id = playingItem.id;
             activeStreamStopRef.current?.();
             activeStreamStopRef.current = null;
+            setTgFallbackItem(null);
             setPlayingItem(null);
             await saveMobileProgress(id, pos, dur);
             await reloadLibrary();

@@ -84,7 +84,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.0',
+    appVersion: '0.4.5',
   });
   await client.connect();
   activeClient = client;
@@ -129,7 +129,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.0',
+    appVersion: '0.4.5',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -565,6 +565,7 @@ interface ActiveProxyStream {
   media: Api.MessageMediaDocument;
   totalSize: number;
   firstChunk?: Buffer;
+  queue: Promise<void>;
 }
 
 const activeProxyStreams = new Map<string, ActiveProxyStream>();
@@ -578,48 +579,56 @@ function ensureProxyListener() {
   const emitter = new NativeEventEmitter(mod);
   emitter.addListener(
     'LocalStreamRead',
-    async (rawEvt: unknown) => {
+    (rawEvt: unknown) => {
       const evt = rawEvt as { reqId: string; streamId: string; offset: number; length: number };
       const entry = activeProxyStreams.get(evt.streamId);
       if (!entry) {
         mod.rejectChunk(evt.reqId, 'Stream closed');
         return;
       }
-      try {
-        const reqOffset = Math.max(0, Math.floor(evt.offset));
-        const reqLen = Math.max(1, Math.floor(evt.length));
-        if (reqOffset === 0 && entry.firstChunk && reqLen <= entry.firstChunk.length) {
-          mod.resolveChunk(evt.reqId, entry.firstChunk.subarray(0, reqLen).toString('base64'));
-          return;
-        }
-        if (!entry.client.connected) {
-          await entry.client.connect();
-        }
-        // Telegram upload.getFile requires offset aligned to 4096 bytes
-        const ALIGN = 4096;
-        const alignedOffset = Math.floor(reqOffset / ALIGN) * ALIGN;
-        const skip = reqOffset - alignedOffset;
-        const need = skip + reqLen;
+      entry.queue = entry.queue
+        .catch(() => {})
+        .then(async () => {
+          const current = activeProxyStreams.get(evt.streamId);
+          if (!current) {
+            mod.rejectChunk(evt.reqId, 'Stream closed');
+            return;
+          }
+          try {
+            const reqOffset = Math.max(0, Math.floor(evt.offset));
+            const reqLen = Math.max(1, Math.floor(evt.length));
+            if (reqOffset === 0 && current.firstChunk && reqLen <= current.firstChunk.length) {
+              mod.resolveChunk(evt.reqId, current.firstChunk.subarray(0, reqLen).toString('base64'));
+              return;
+            }
+            if (!current.client.connected) {
+              await current.client.connect();
+            }
+            const ALIGN = 4096;
+            const alignedOffset = Math.floor(reqOffset / ALIGN) * ALIGN;
+            const skip = reqOffset - alignedOffset;
+            const need = skip + reqLen;
 
-        const chunks: Buffer[] = [];
-        let collected = 0;
-        for await (const part of entry.client.iterDownload({
-          file: entry.media,
-          offset: bigInt(alignedOffset),
-          requestSize: 512 * 1024,
-        })) {
-          const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
-          if (buf.length === 0) break;
-          chunks.push(buf);
-          collected += buf.length;
-          if (collected >= need) break;
-        }
-        const merged = Buffer.concat(chunks, collected);
-        const exact = merged.subarray(skip, Math.min(merged.length, skip + reqLen));
-        mod.resolveChunk(evt.reqId, exact.toString('base64'));
-      } catch (err: unknown) {
-        mod.rejectChunk(evt.reqId, err instanceof Error ? err.message : 'Chunk read failed');
-      }
+            const chunks: Buffer[] = [];
+            let collected = 0;
+            for await (const part of current.client.iterDownload({
+              file: current.media,
+              offset: bigInt(alignedOffset),
+              requestSize: 512 * 1024,
+            })) {
+              const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
+              if (buf.length === 0) break;
+              chunks.push(buf);
+              collected += buf.length;
+              if (collected >= need) break;
+            }
+            const merged = Buffer.concat(chunks, collected);
+            const exact = merged.subarray(skip, Math.min(merged.length, skip + reqLen));
+            mod.resolveChunk(evt.reqId, exact.toString('base64'));
+          } catch (err: unknown) {
+            mod.rejectChunk(evt.reqId, err instanceof Error ? err.message : 'Chunk read failed');
+          }
+        });
     }
   );
 }
@@ -679,7 +688,13 @@ export async function startMobileTelegramStream(
   const totalSize = Number(doc.size || 0);
   const mimeType = doc.mimeType || 'video/mp4';
 
-  activeProxyStreams.set(streamId, { client, media: msg.media, totalSize, firstChunk });
+  activeProxyStreams.set(streamId, {
+    client,
+    media: msg.media,
+    totalSize,
+    firstChunk,
+    queue: Promise.resolve(),
+  });
   try {
     const streamUrl: string = await mod.startStream(streamId, String(totalSize), mimeType);
     return {
