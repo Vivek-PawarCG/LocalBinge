@@ -2851,6 +2851,9 @@ function MainApp() {
       {playingItem && (
         <PlayerModal
           media={playingItem}
+          onClearProgress={() => {
+            void saveMobileProgress(playingItem.id, 0, playingItem.duration || 0);
+          }}
           onFallbackDownload={
             tgFallbackItem
               ? () => {

@@ -90,7 +90,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.7',
+    appVersion: '0.4.8',
   });
   await client.connect();
   activeClient = client;
@@ -135,7 +135,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.7',
+    appVersion: '0.4.8',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -619,6 +619,12 @@ const PROXY_BLOCK_SIZE = 256 * 1024;
 const READ_AHEAD_MAX_BLOCKS = 16; // ~4 MB per stream
 const MAX_CONCURRENT_FETCHES = 3;
 
+interface SemaphoreWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  gen: number;
+}
+
 interface ActiveProxyStream {
   streamId: string;
   client: TelegramClient;
@@ -627,8 +633,10 @@ interface ActiveProxyStream {
   media: Api.MessageMediaDocument;
   totalSize: number;
   firstChunk?: Buffer;
+  generation: number;
+  lastReadOffset: number;
   inFlight: number;
-  waiters: Array<() => void>;
+  waiters: SemaphoreWaiter[];
   readAheadCache: Map<number, Buffer>;
   prefetchingOffsets: Set<number>;
   deadConns: Set<number>;
@@ -672,15 +680,26 @@ function recordStreamError(entry: ActiveProxyStream, streamId: string, offset: n
 async function withStreamSemaphore<T>(
   entry: ActiveProxyStream,
   connId: number,
+  gen: number,
+  isSeek: boolean,
   fn: () => Promise<T>
 ): Promise<T> {
-  if (entry.inFlight >= MAX_CONCURRENT_FETCHES) {
-    await new Promise<void>((resolve) => {
-      entry.waiters.push(resolve);
+  const cap = isSeek ? MAX_CONCURRENT_FETCHES + 1 : MAX_CONCURRENT_FETCHES;
+  if (entry.inFlight >= cap) {
+    await new Promise<void>((resolve, reject) => {
+      const waiter: SemaphoreWaiter = { resolve, reject, gen };
+      if (isSeek) {
+        entry.waiters.unshift(waiter);
+      } else {
+        entry.waiters.push(waiter);
+      }
     });
   }
   if (!activeProxyStreams.has(entry.streamId)) {
     throw new Error('Stream closed');
+  }
+  if (gen < entry.generation) {
+    throw new Error('Superseded by seek');
   }
   if (connId >= 0 && entry.deadConns.has(connId)) {
     throw new Error('Connection closed');
@@ -690,8 +709,15 @@ async function withStreamSemaphore<T>(
     return await fn();
   } finally {
     entry.inFlight = Math.max(0, entry.inFlight - 1);
-    const next = entry.waiters.shift();
-    if (next) next();
+    while (entry.waiters.length > 0) {
+      const next = entry.waiters.shift()!;
+      if (next.gen < entry.generation) {
+        next.reject(new Error('Superseded by seek'));
+        continue;
+      }
+      next.resolve();
+      break;
+    }
   }
 }
 
@@ -708,7 +734,8 @@ function cacheReadAheadBlock(entry: ActiveProxyStream, blockOffset: number, buf:
   }
 }
 
-function scheduleReadAhead(entry: ActiveProxyStream, nextOffset: number) {
+function scheduleReadAhead(entry: ActiveProxyStream, nextOffset: number, gen: number) {
+  if (gen !== entry.generation) return;
   const alignedBlock = Math.floor(nextOffset / PROXY_BLOCK_SIZE) * PROXY_BLOCK_SIZE;
   if (
     alignedBlock <= 0 ||
@@ -722,9 +749,11 @@ function scheduleReadAhead(entry: ActiveProxyStream, nextOffset: number) {
   }
   const len = Math.min(PROXY_BLOCK_SIZE, entry.totalSize - alignedBlock);
   entry.prefetchingOffsets.add(alignedBlock);
-  void withStreamSemaphore(entry, -1, async () => {
-    const block = await readWithRetryAndRefresh(entry, alignedBlock, len);
-    cacheReadAheadBlock(entry, alignedBlock, block);
+  void withStreamSemaphore(entry, -1, gen, false, async () => {
+    const block = await readWithRetryAndRefresh(entry, alignedBlock, len, gen);
+    if (gen === entry.generation) {
+      cacheReadAheadBlock(entry, alignedBlock, block);
+    }
   })
     .catch(() => {
       // background prefetch failure is non-fatal
@@ -737,7 +766,8 @@ function scheduleReadAhead(entry: ActiveProxyStream, nextOffset: number) {
 async function readTelegramRangeAligned(
   entry: ActiveProxyStream,
   startOffset: number,
-  reqLen: number
+  reqLen: number,
+  gen: number
 ): Promise<Buffer> {
   const ALIGN = 4096;
   const ONE_MB = 1024 * 1024;
@@ -755,6 +785,9 @@ async function readTelegramRangeAligned(
   let emptyLoops = 0;
 
   while (collected < need && (entry.totalSize <= 0 || cursor < entry.totalSize)) {
+    if (gen < entry.generation || !activeProxyStreams.has(entry.streamId)) {
+      throw new Error('Superseded by seek');
+    }
     if (!entry.client.connected) {
       await entry.client.connect();
     }
@@ -767,6 +800,9 @@ async function readTelegramRangeAligned(
       offset: bigInt(cursor),
       requestSize: reqSize,
     })) {
+      if (gen < entry.generation || !activeProxyStreams.has(entry.streamId)) {
+        throw new Error('Superseded by seek');
+      }
       const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
       if (buf.length === 0) break;
       chunks.push(buf);
@@ -792,15 +828,19 @@ async function readTelegramRangeAligned(
 async function readWithRetryAndRefresh(
   entry: ActiveProxyStream,
   startOffset: number,
-  reqLen: number
+  reqLen: number,
+  gen: number
 ): Promise<Buffer> {
   const backoffs = [500, 1000, 2000, 4000];
   let refreshedFileRef = false;
   let attempt = 0;
 
   while (attempt < 4) {
+    if (gen < entry.generation || !activeProxyStreams.has(entry.streamId)) {
+      throw new Error('Superseded by seek');
+    }
     try {
-      const buf = await readTelegramRangeAligned(entry, startOffset, reqLen);
+      const buf = await readTelegramRangeAligned(entry, startOffset, reqLen, gen);
       const expected = entry.totalSize > 0 ? Math.min(reqLen, Math.max(0, entry.totalSize - startOffset)) : reqLen;
       if (buf.length >= expected || (entry.totalSize > 0 && startOffset + buf.length >= entry.totalSize)) {
         return buf;
@@ -809,6 +849,10 @@ async function readWithRetryAndRefresh(
     } catch (err: unknown) {
       const errName = err instanceof Error ? err.name : 'Error';
       const errMsg = err instanceof Error ? err.message : String(err);
+
+      if (errMsg === 'Superseded by seek' || gen < entry.generation) {
+        throw err;
+      }
 
       // Handle FLOOD_WAIT without consuming failure budget
       const floodMatch = errMsg.match(/FLOOD_WAIT_(\d+)/i);
@@ -842,10 +886,11 @@ async function readWithRetryAndRefresh(
         requested: reqLen,
         received: 0,
         attempt,
+        generation: gen,
         errorName: errName,
         errorMessage: errMsg,
       });
-      if (attempt >= 4 || !activeProxyStreams.has(entry.streamId)) {
+      if (attempt >= 4 || gen < entry.generation || !activeProxyStreams.has(entry.streamId)) {
         throw err;
       }
       await new Promise((r) => setTimeout(r, backoffs[attempt - 1] || 2000));
@@ -900,6 +945,33 @@ function ensureProxyListener() {
 
       const reqOffset = Math.max(0, Math.floor(evt.offset));
       const reqLen = Math.max(1, Math.floor(evt.length));
+      const isSeek = reqOffset > 0 && Math.abs(reqOffset - entry.lastReadOffset) > 1024 * 1024;
+      const t0 = Date.now();
+
+      if (isSeek) {
+        entry.generation += 1;
+        entry.prefetchingOffsets.clear();
+        const genNow = entry.generation;
+        const kept: SemaphoreWaiter[] = [];
+        for (const w of entry.waiters) {
+          if (w.gen < genNow) {
+            w.reject(new Error('Superseded by seek'));
+          } else {
+            kept.push(w);
+          }
+        }
+        entry.waiters = kept;
+        console.log('[tg-stream] seek', {
+          streamId: evt.streamId,
+          offset: reqOffset,
+          alignedOffset: Math.floor(reqOffset / 4096) * 4096,
+          generation: genNow,
+          connId,
+        });
+      }
+
+      const gen = entry.generation;
+      entry.lastReadOffset = reqOffset + reqLen;
 
       // Serve offset-0 sniff reads from cached firstChunk immediately
       if (reqOffset === 0 && entry.firstChunk && reqLen <= entry.firstChunk.length) {
@@ -907,7 +979,7 @@ function ensureProxyListener() {
           evt.reqId,
           Buffer.from(entry.firstChunk.subarray(0, reqLen)).toString('base64')
         );
-        scheduleReadAhead(entry, reqOffset + reqLen);
+        scheduleReadAhead(entry, reqOffset + reqLen, gen);
         return;
       }
 
@@ -920,30 +992,52 @@ function ensureProxyListener() {
           evt.reqId,
           Buffer.from(cachedBlock.subarray(offsetInBlock, offsetInBlock + reqLen)).toString('base64')
         );
-        scheduleReadAhead(entry, reqOffset + reqLen);
+        scheduleReadAhead(entry, reqOffset + reqLen, gen);
         return;
       }
 
-      void withStreamSemaphore(entry, connId, async () => {
+      if (isSeek) {
+        // Seek-target prefetch: immediately warm the next sequential block at the target
+        scheduleReadAhead(entry, blockOffset + PROXY_BLOCK_SIZE, gen);
+      }
+
+      void withStreamSemaphore(entry, connId, gen, isSeek, async () => {
         let exact: Buffer;
         if (reqOffset === 0 && entry.firstChunk && reqLen > entry.firstChunk.length) {
           const cachedPart = entry.firstChunk;
-          const tail = await readWithRetryAndRefresh(entry, cachedPart.length, reqLen - cachedPart.length);
+          const tail = await readWithRetryAndRefresh(entry, cachedPart.length, reqLen - cachedPart.length, gen);
           exact = Buffer.concat([cachedPart, tail], cachedPart.length + tail.length);
         } else {
-          exact = await readWithRetryAndRefresh(entry, reqOffset, reqLen);
+          exact = await readWithRetryAndRefresh(entry, reqOffset, reqLen, gen);
         }
         if (exact.length === 0) {
           throw new Error(`Empty read at offset ${reqOffset}`);
         }
-        if (reqOffset === blockOffset && exact.length === PROXY_BLOCK_SIZE) {
+        if (gen === entry.generation && reqOffset === blockOffset && exact.length === PROXY_BLOCK_SIZE) {
           cacheReadAheadBlock(entry, blockOffset, exact);
         }
+        if (isSeek) {
+          console.log('[tg-stream] seek-first-byte', {
+            streamId: evt.streamId,
+            offset: reqOffset,
+            generation: gen,
+            latencyMs: Date.now() - t0,
+          });
+        }
         mod.resolveChunk(evt.reqId, exact.toString('base64'));
-        scheduleReadAhead(entry, reqOffset + exact.length);
+        scheduleReadAhead(entry, reqOffset + exact.length, gen);
       }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : 'Chunk read failed';
-        if (msg !== 'Connection closed' && msg !== 'Stream closed') {
+        if (isSeek && msg !== 'Superseded by seek') {
+          console.error('[tg-stream] seek failed', {
+            streamId: evt.streamId,
+            offset: reqOffset,
+            generation: gen,
+            latencyMs: Date.now() - t0,
+            error: msg,
+          });
+        }
+        if (msg !== 'Connection closed' && msg !== 'Stream closed' && msg !== 'Superseded by seek') {
           recordStreamError(entry, evt.streamId, reqOffset, msg);
         }
         mod.rejectChunk(evt.reqId, msg);
@@ -1049,6 +1143,8 @@ export async function startMobileTelegramStream(
     media: msg.media,
     totalSize,
     firstChunk,
+    generation: 0,
+    lastReadOffset: 0,
     inFlight: 0,
     waiters: [],
     readAheadCache: new Map<number, Buffer>(),
@@ -1065,10 +1161,11 @@ export async function startMobileTelegramStream(
         const entry = activeProxyStreams.get(streamId);
         activeProxyStreams.delete(streamId);
         if (entry) {
+          entry.generation += 1;
           entry.readAheadCache.clear();
           entry.prefetchingOffsets.clear();
           const waiters = entry.waiters.splice(0, entry.waiters.length);
-          for (const w of waiters) w();
+          for (const w of waiters) w.reject(new Error('Stream closed'));
         }
         try {
           mod.stopStream(streamId);

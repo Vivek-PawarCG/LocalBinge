@@ -1,5 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Modal,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { useVideoPlayer, VideoSource, VideoView } from 'expo-video';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
@@ -15,9 +24,19 @@ interface PlayerModalProps {
   media: MobileMediaItem;
   onClose: (position: number, duration: number) => void;
   onFallbackDownload?: () => void;
+  onClearProgress?: () => void;
 }
 
 const MAX_TG_RETRIES = 2;
+
+function formatMmSs(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
 
 function formatPlayerError(raw: string | undefined, isTg: boolean): string {
   if (
@@ -42,7 +61,8 @@ const PlayerBody: React.FC<{
   initialPosition: number;
   isTg: boolean;
   canAutoRetry: boolean;
-  onAutoRetry: (pos: number) => void;
+  onAutoRetry: (pos: number, hadProgressed: boolean) => void;
+  onStartFromBeginning: () => void;
   onClose: (position: number, duration: number) => void;
   onFallbackDownload?: () => void;
 }> = ({
@@ -52,15 +72,25 @@ const PlayerBody: React.FC<{
   isTg,
   canAutoRetry,
   onAutoRetry,
+  onStartFromBeginning,
   onClose,
   onFallbackDownload,
 }) => {
-  const [pos, setPos] = useState(initialPosition || 0);
   const [dur, setDur] = useState(media.duration || 0);
   const [playerErr, setPlayerErr] = useState<string | null>(null);
   const [isLandscape, setIsLandscape] = useState(false);
-  const lastPosRef = React.useRef(initialPosition || 0);
-  const retriedRef = React.useRef(false);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isBuffering, setIsBuffering] = useState(initialPosition > 1);
+  const chromeAnim = useRef(new Animated.Value(1)).current;
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressToggleRef = useRef(false);
+
+  const lastConfirmedPosRef = useRef(0);
+  const hasProgressedRef = useRef(false);
+  const prevTickPosRef = useRef<number | null>(null);
+  const pendingInitialSeekRef = useRef(initialPosition > 1);
+  const retriedRef = useRef(false);
 
   const toggleLandscape = () => {
     const next = !isLandscape;
@@ -74,11 +104,38 @@ const PlayerBody: React.FC<{
     }
   };
 
+  useEffect(() => {
+    Animated.timing(chromeAnim, {
+      toValue: chromeVisible ? 1 : 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start();
+  }, [chromeVisible, chromeAnim]);
+
+  useEffect(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (!isPlaying || isBuffering || playerErr) {
+      setChromeVisible(true);
+      return;
+    }
+    if (chromeVisible) {
+      hideTimerRef.current = setTimeout(() => {
+        setChromeVisible(false);
+      }, 3000);
+    }
+    return () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+    };
+  }, [chromeVisible, isPlaying, isBuffering, playerErr]);
+
   const player = useVideoPlayer(source, (p) => {
     p.loop = false;
-    if (initialPosition > 1) {
-      p.currentTime = initialPosition;
-    }
     p.play();
   });
 
@@ -92,9 +149,13 @@ const PlayerBody: React.FC<{
     const handleStreamFailure = (rawMsg: string | undefined) => {
       if (isTg && canAutoRetry && !retriedRef.current && isRetryableTgSourceError(rawMsg)) {
         retriedRef.current = true;
-        onAutoRetry(lastPosRef.current);
+        onAutoRetry(
+          hasProgressedRef.current ? lastConfirmedPosRef.current : initialPosition,
+          hasProgressedRef.current
+        );
         return;
       }
+      setIsBuffering(false);
       setPlayerErr(formatPlayerError(rawMsg, isTg));
     };
 
@@ -104,19 +165,72 @@ const PlayerBody: React.FC<{
         })
       : () => {};
 
+    const applyPendingInitialSeek = () => {
+      if (!pendingInitialSeekRef.current) return;
+      try {
+        if (Number.isFinite(player.duration) && player.duration > 0) {
+          pendingInitialSeekRef.current = false;
+          player.currentTime = initialPosition;
+          prevTickPosRef.current = initialPosition;
+          player.play();
+        }
+      } catch {
+        // ignore
+      }
+    };
+
     const statusSub = player.addListener('statusChange', (ev) => {
-      if (ev.status === 'error') {
+      if (ev.status === 'loading') {
+        setIsBuffering(true);
+      } else if (ev.status === 'readyToPlay') {
+        applyPendingInitialSeek();
+        if (!pendingInitialSeekRef.current) {
+          setIsBuffering(false);
+        }
+      } else if (ev.status === 'error') {
         const proxyErr = streamId ? getTelegramProxyError(streamId) : undefined;
         handleStreamFailure(proxyErr || ev.error?.message);
       }
     });
+
+    const sourceLoadSub = player.addListener('sourceLoad', (ev) => {
+      if (ev.duration && ev.duration > 0) {
+        setDur(ev.duration);
+        applyPendingInitialSeek();
+      }
+    });
+
+    const playingSub = player.addListener('playingChange', (ev) => {
+      setIsPlaying(ev.isPlaying);
+      if (ev.isPlaying && !pendingInitialSeekRef.current) {
+        setIsBuffering(false);
+      }
+    });
+
     const sub = setInterval(() => {
       try {
-        if (Number.isFinite(player.currentTime)) {
-          lastPosRef.current = player.currentTime;
-          setPos(player.currentTime);
+        if (pendingInitialSeekRef.current) {
+          applyPendingInitialSeek();
         }
-        if (Number.isFinite(player.duration) && player.duration > 0) setDur(player.duration);
+        if (Number.isFinite(player.duration) && player.duration > 0) {
+          setDur(player.duration);
+        }
+        if (Number.isFinite(player.currentTime)) {
+          const t = player.currentTime;
+          const prev = prevTickPosRef.current;
+          if (prev !== null) {
+            const delta = t - prev;
+            if (Math.abs(delta) > 3.0) {
+              // User sought to a new position: wait for playback to actually progress before persisting
+              setIsBuffering(true);
+            } else if (player.playing && delta > 0.1) {
+              hasProgressedRef.current = true;
+              lastConfirmedPosRef.current = t;
+              setIsBuffering(false);
+            }
+          }
+          prevTickPosRef.current = t;
+        }
       } catch {
         // Ignore disposed player
       }
@@ -124,31 +238,74 @@ const PlayerBody: React.FC<{
     return () => {
       unsubProxyErr();
       statusSub.remove();
+      sourceLoadSub.remove();
+      playingSub.remove();
       clearInterval(sub);
       ScreenOrientation.unlockAsync().catch(() => {});
     };
-  }, [player, media.stream_url, source, isTg, canAutoRetry, onAutoRetry]);
+  }, [player, media.stream_url, source, initialPosition, isTg, canAutoRetry, onAutoRetry]);
 
   const handleClose = () => {
-    let finalPos = pos;
     let finalDur = dur;
     try {
-      if (Number.isFinite(player.currentTime)) finalPos = player.currentTime;
       if (Number.isFinite(player.duration) && player.duration > 0) finalDur = player.duration;
       player.pause();
     } catch {
       // Ignore
     }
+    const finalPos = hasProgressedRef.current
+      ? lastConfirmedPosRef.current
+      : playerErr
+        ? 0
+        : initialPosition;
     ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
       .then(() => ScreenOrientation.unlockAsync())
       .catch(() => {});
     onClose(finalPos, finalDur);
   };
 
+  const handleContainerTouchEnd = () => {
+    if (suppressToggleRef.current) {
+      suppressToggleRef.current = false;
+      return;
+    }
+    if (!chromeVisible) {
+      setChromeVisible(true);
+    } else if (isPlaying && !isBuffering && !playerErr) {
+      setChromeVisible(false);
+    }
+  };
+
+  const headerOpacity = chromeAnim;
+  const headerTranslateY = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-24, 0],
+  });
+
   return (
-    <View style={styles.container}>
-      <StatusBar hidden={isLandscape} />
-      <View style={[styles.topBar, isLandscape && { paddingTop: 10, paddingBottom: 6 }]}>
+    <View style={styles.container} onTouchEnd={handleContainerTouchEnd}>
+      <StatusBar hidden={isLandscape || !chromeVisible} />
+
+      <VideoView
+        style={styles.video}
+        player={player}
+        contentFit="contain"
+        fullscreenOptions={{ enable: false }}
+        allowsPictureInPicture
+        nativeControls
+      />
+
+      <Animated.View
+        pointerEvents={chromeVisible ? 'auto' : 'none'}
+        onTouchStart={() => {
+          suppressToggleRef.current = true;
+        }}
+        style={[
+          styles.topBar,
+          isLandscape && { paddingTop: 10, paddingBottom: 6 },
+          { opacity: headerOpacity, transform: [{ translateY: headerTranslateY }] },
+        ]}
+      >
         <TouchableOpacity onPress={handleClose} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color="#fff" />
           <Text style={styles.title} numberOfLines={1}>
@@ -163,35 +320,55 @@ const PlayerBody: React.FC<{
             <Text style={styles.stopText}>Stop</Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </Animated.View>
 
-      <VideoView
-        style={styles.video}
-        player={player}
-        contentFit="contain"
-        fullscreenOptions={{ enable: false }}
-        allowsPictureInPicture
-        nativeControls
-      />
+      {isBuffering && !playerErr ? (
+        <View pointerEvents="none" style={styles.bufferingOverlay}>
+          <ActivityIndicator size="large" color={isTg ? '#2AABEE' : '#fff'} />
+          <Text style={{ color: '#fff', fontSize: 13, fontWeight: '600', marginTop: 8 }}>
+            {initialPosition > 1 && !hasProgressedRef.current
+              ? `Resuming at ${formatMmSs(initialPosition)}…`
+              : 'Buffering…'}
+          </Text>
+        </View>
+      ) : null}
 
       {playerErr ? (
-        <View style={styles.errBanner}>
+        <View
+          style={styles.errBanner}
+          onTouchStart={() => {
+            suppressToggleRef.current = true;
+          }}
+        >
           <Text style={styles.errText}>{playerErr}</Text>
-          {onFallbackDownload && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 10 }}>
+            {onFallbackDownload && (
+              <TouchableOpacity
+                style={[styles.stopBtn, { backgroundColor: '#2AABEE' }]}
+                onPress={onFallbackDownload}
+              >
+                <Text style={[styles.stopText, { color: '#000' }]}>Download &amp; Play Locally</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
-              style={[styles.stopBtn, { marginTop: 8, alignSelf: 'center', backgroundColor: '#2AABEE' }]}
-              onPress={onFallbackDownload}
+              style={[styles.stopBtn, { backgroundColor: '#262626', borderWidth: 1, borderColor: '#555' }]}
+              onPress={onStartFromBeginning}
             >
-              <Text style={[styles.stopText, { color: '#000' }]}>Download &amp; Play Locally</Text>
+              <Text style={styles.stopText}>Start from beginning</Text>
             </TouchableOpacity>
-          )}
+          </View>
         </View>
       ) : null}
     </View>
   );
 };
 
-export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFallbackDownload }) => {
+export const PlayerModal: React.FC<PlayerModalProps> = ({
+  media,
+  onClose,
+  onFallbackDownload,
+  onClearProgress,
+}) => {
   const isTbOwn = media.stream_url.startsWith('terabox-own://');
   const isTbShare =
     media.stream_url.startsWith('terabox://') || isTeraBoxShareUrl(media.stream_url);
@@ -224,21 +401,53 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
   const [tgRetryKey, setTgRetryKey] = useState(0);
   const [reconnecting, setReconnecting] = useState(false);
   const [resumePosition, setResumePosition] = useState(media.position || 0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const handleTgAutoRetry = React.useCallback((lastPos: number) => {
-    setResumePosition(lastPos);
-    setReconnecting(true);
-    setResolvedSource(null);
-    setResolveErr(null);
-    setTgRetryCount((c) => c + 1);
-    setTgRetryKey((k) => k + 1);
+  const showToast = React.useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? null : prev));
+    }, 3500);
   }, []);
+
+  const handleTgAutoRetry = React.useCallback(
+    (lastPos: number, hadProgressed: boolean) => {
+      let nextPos = lastPos;
+      if (!hadProgressed && resumePosition > 5) {
+        if (tgRetryCount === 1) {
+          nextPos = Math.max(0, resumePosition - 60);
+        } else if (tgRetryCount >= 2) {
+          nextPos = 0;
+          onClearProgress?.();
+          showToast("Couldn't resume — starting from the beginning.");
+        }
+      }
+      setResumePosition(nextPos);
+      setReconnecting(true);
+      setResolvedSource(null);
+      setResolveErr(null);
+      setTgRetryCount((c) => c + 1);
+      setTgRetryKey((k) => k + 1);
+    },
+    [resumePosition, tgRetryCount, onClearProgress, showToast]
+  );
+
+  const handleStartFromBeginning = React.useCallback(() => {
+    onClearProgress?.();
+    setResumePosition(0);
+    setTgRetryCount(0);
+    setReconnecting(false);
+    setResolveErr(null);
+    setResolvedSource(null);
+    setTgRetryKey((k) => k + 1);
+  }, [onClearProgress]);
 
   useEffect(() => {
     setTgRetryCount(0);
     setTgRetryKey(0);
     setReconnecting(false);
     setResumePosition(media.position || 0);
+    setToastMsg(null);
   }, [media.stream_url, media.offline_uri]);
 
   useEffect(() => {
@@ -333,24 +542,32 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
       onRequestClose={() => onClose(resumePosition || 0, media.duration || 0)}
     >
       {resolvedSource ? (
-        <PlayerBody
-          key={tgRetryKey}
-          media={media}
-          source={resolvedSource}
-          initialPosition={resumePosition}
-          isTg={isTg}
-          canAutoRetry={isTg && tgRetryCount < MAX_TG_RETRIES}
-          onAutoRetry={handleTgAutoRetry}
-          onClose={onClose}
-          onFallbackDownload={onFallbackDownload}
-        />
+        <View style={{ flex: 1 }}>
+          <PlayerBody
+            key={tgRetryKey}
+            media={media}
+            source={resolvedSource}
+            initialPosition={resumePosition}
+            isTg={isTg}
+            canAutoRetry={isTg && tgRetryCount < (resumePosition > 5 ? 3 : MAX_TG_RETRIES)}
+            onAutoRetry={handleTgAutoRetry}
+            onStartFromBeginning={handleStartFromBeginning}
+            onClose={onClose}
+            onFallbackDownload={onFallbackDownload}
+          />
+          {toastMsg ? (
+            <View pointerEvents="none" style={styles.toast}>
+              <Text style={styles.toastText}>{toastMsg}</Text>
+            </View>
+          ) : null}
+        </View>
       ) : (
         <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }]}>
           {resolveErr ? (
             <>
               <Ionicons name="alert-circle-outline" size={38} color="#f87171" />
               <Text style={styles.errText}>{resolveErr}</Text>
-              <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }}>
                 {onFallbackDownload && (
                   <TouchableOpacity
                     style={[styles.stopBtn, { backgroundColor: '#2AABEE' }]}
@@ -360,8 +577,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
                   </TouchableOpacity>
                 )}
                 <TouchableOpacity
+                  style={[styles.stopBtn, { backgroundColor: '#262626', borderWidth: 1, borderColor: '#555' }]}
+                  onPress={handleStartFromBeginning}
+                >
+                  <Text style={styles.stopText}>Start from beginning</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
                   style={styles.stopBtn}
-                  onPress={() => onClose(resumePosition || 0, media.duration || 0)}
+                  onPress={() => onClose(0, media.duration || 0)}
                 >
                   <Text style={styles.stopText}>Close</Text>
                 </TouchableOpacity>
@@ -388,14 +611,43 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   topBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingTop: 42,
     paddingBottom: 10,
-    backgroundColor: 'rgba(0,0,0,0.85)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
   },
+  bufferingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    zIndex: 15,
+  },
+  toast: {
+    position: 'absolute',
+    top: 64,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(20,20,20,0.92)',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: '#333',
+    zIndex: 30,
+  },
+  toastText: { color: '#f5f5f5', fontSize: 12.5, fontWeight: '600' },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, marginRight: 12 },
   title: { color: '#fff', fontSize: 16, fontWeight: '700', flex: 1 },
   stopBtn: {

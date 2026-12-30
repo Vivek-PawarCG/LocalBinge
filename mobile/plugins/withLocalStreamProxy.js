@@ -322,8 +322,19 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
                                     )
                                 }
                             } else {
-                                attempt += 1
                                 val reason = errMsg ?: "empty chunk (0 bytes)"
+                                if (reason.contains("Superseded", ignoreCase = true) ||
+                                    reason.contains("Connection closed", ignoreCase = true) ||
+                                    reason.contains("Stream closed", ignoreCase = true)
+                                ) {
+                                    android.util.Log.d(
+                                        "LocalStreamProxy",
+                                        "Abandoning stale read stream=\$streamId conn=\$connId offset=\$chunkPos: \$reason"
+                                    )
+                                    chunkFailedReason = reason
+                                    break
+                                }
+                                attempt += 1
                                 chunkFailedReason = reason
                                 android.util.Log.e(
                                     "LocalStreamProxy",
@@ -342,11 +353,16 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
 
                         if (remaining > 0) {
                             val finalReason = chunkFailedReason ?: "Connection or stream closed"
-                            android.util.Log.e(
-                                "LocalStreamProxy",
-                                "Stream \$streamId aborted at offset \$chunkPos (remaining=\$remaining): \$finalReason"
-                            )
-                            emitProxyError(streamId, chunkPos, finalReason)
+                            if (!finalReason.contains("Superseded", ignoreCase = true) &&
+                                !finalReason.contains("Connection closed", ignoreCase = true) &&
+                                !finalReason.contains("Stream closed", ignoreCase = true)
+                            ) {
+                                android.util.Log.e(
+                                    "LocalStreamProxy",
+                                    "Stream \$streamId aborted at offset \$chunkPos (remaining=\$remaining): \$finalReason"
+                                )
+                                emitProxyError(streamId, chunkPos, finalReason)
+                            }
                             break
                         }
                     }

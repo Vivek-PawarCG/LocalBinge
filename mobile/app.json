@@ -2,7 +2,7 @@
   "expo": {
     "name": "LocalBinge",
     "slug": "localbinge",
-    "version": "0.4.7",
+    "version": "0.4.8",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -17,7 +17,7 @@
     },
     "android": {
       "package": "com.localbinge.mobile",
-      "versionCode": 47,
+      "versionCode": 48,
       "adaptiveIcon": {
         "backgroundColor": "#0a0a0a",
         "foregroundImage": "./assets/android-icon-foreground.png",
