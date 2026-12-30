@@ -4,7 +4,11 @@ import { useVideoPlayer, VideoSource, VideoView } from 'expo-video';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
 import { MobileMediaItem } from '../types';
-import { startMobileTelegramStream } from '../telegram';
+import {
+  getTelegramProxyError,
+  startMobileTelegramStream,
+  subscribeTelegramProxyError,
+} from '../telegram';
 import { isTeraBoxShareUrl, resolveOwnTeraBoxStream, resolveTeraBoxShareUrl } from '../terabox';
 
 interface PlayerModalProps {
@@ -45,9 +49,22 @@ const PlayerBody: React.FC<{
   });
 
   useEffect(() => {
+    const streamMatch = media.stream_url.match(/^http:\/\/127\.0\.0\.1:\d+\/stream\/([^?]+)/);
+    const streamId = streamMatch ? streamMatch[1] : null;
+    const unsubProxyErr = streamId
+      ? subscribeTelegramProxyError(streamId, (msg) => {
+          setPlayerErr(msg);
+        })
+      : () => {};
+
     const statusSub = player.addListener('statusChange', (ev) => {
       if (ev.status === 'error') {
-        setPlayerErr(ev.error?.message || 'Playback failed (unsupported codec or unreachable stream).');
+        const proxyErr = streamId ? getTelegramProxyError(streamId) : undefined;
+        setPlayerErr(
+          proxyErr ||
+            ev.error?.message ||
+            'Playback failed (unsupported codec or unreachable stream).'
+        );
       }
     });
     const sub = setInterval(() => {
@@ -59,11 +76,12 @@ const PlayerBody: React.FC<{
       }
     }, 1000);
     return () => {
+      unsubProxyErr();
       statusSub.remove();
       clearInterval(sub);
       ScreenOrientation.unlockAsync().catch(() => {});
     };
-  }, [player]);
+  }, [player, media.stream_url]);
 
   const handleClose = () => {
     let finalPos = pos;
@@ -136,6 +154,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
 
   const buildDirectSource = (): VideoSource => {
     if (media.offline_uri) return media.offline_uri;
+    if (media.stream_url.startsWith('http://127.0.0.1:')) {
+      return {
+        uri: media.stream_url,
+        contentType: 'progressive',
+      };
+    }
     if (media.stream_headers || media.is_hls) {
       return {
         uri: media.stream_url,
@@ -170,14 +194,31 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
             return;
           }
           if (!res) {
+            if (onFallbackDownload) {
+              onFallbackDownload();
+              return;
+            }
             setResolveErr('Telegram local stream proxy unavailable.');
             return;
           }
           tgStop = res.stop;
-          setResolvedSource(res.streamUrl);
+          setResolvedSource({ uri: res.streamUrl, contentType: 'progressive' });
         })
-        .catch(() => {
-          if (!cancelled) setResolveErr('Could not stream Telegram video.');
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          if (
+            err instanceof Error &&
+            err.name === 'TelegramUnsupportedStreamError' &&
+            onFallbackDownload
+          ) {
+            onFallbackDownload();
+            return;
+          }
+          setResolveErr(
+            err instanceof Error && err.message
+              ? `Telegram stream failed: ${err.message}`
+              : 'Could not stream Telegram video.'
+          );
         });
       return () => {
         cancelled = true;
@@ -233,17 +274,29 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
             <>
               <Ionicons name="alert-circle-outline" size={38} color="#f87171" />
               <Text style={styles.errText}>{resolveErr}</Text>
-              <TouchableOpacity
-                style={styles.stopBtn}
-                onPress={() => onClose(media.position || 0, media.duration || 0)}
-              >
-                <Text style={styles.stopText}>Close</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                {onFallbackDownload && (
+                  <TouchableOpacity
+                    style={[styles.stopBtn, { backgroundColor: '#2AABEE' }]}
+                    onPress={onFallbackDownload}
+                  >
+                    <Text style={[styles.stopText, { color: '#000' }]}>Download &amp; Play Locally</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={styles.stopBtn}
+                  onPress={() => onClose(media.position || 0, media.duration || 0)}
+                >
+                  <Text style={styles.stopText}>Close</Text>
+                </TouchableOpacity>
+              </View>
             </>
           ) : (
             <>
-              <ActivityIndicator size="large" color="#38bdf8" />
-              <Text style={{ color: '#ccc', fontSize: 13 }}>Resolving TeraBox stream...</Text>
+              <ActivityIndicator size="large" color={isTg ? '#2AABEE' : '#38bdf8'} />
+              <Text style={{ color: '#ccc', fontSize: 13 }}>
+                {isTg ? 'Connecting to Telegram...' : 'Resolving TeraBox stream...'}
+              </Text>
             </>
           )}
         </View>

@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class LocalStreamMeta(val totalSize: Long, val mimeType: String)
 
@@ -31,6 +32,8 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
 
     private val streams = ConcurrentHashMap<String, LocalStreamMeta>()
     private val pending = ConcurrentHashMap<String, CompletableFuture<ByteArray>>()
+    private val liveConns = ConcurrentHashMap.newKeySet<Long>()
+    private val connCounter = AtomicLong(0L)
     private val pool = Executors.newCachedThreadPool()
 
     @Volatile
@@ -175,112 +178,154 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
     @ReactMethod
     fun removeListeners(count: Int) {}
 
+    private fun emitProxyError(streamId: String, offset: Long, message: String) {
+        try {
+            val errPayload = Arguments.createMap().apply {
+                putString("streamId", streamId)
+                putDouble("offset", offset.toDouble())
+                putString("message", message)
+            }
+            reactCtx
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("LocalStreamError", errPayload)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun handleClient(socket: Socket) {
-        socket.use { sock ->
-            try {
-                sock.soTimeout = 60000
-                val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-                val requestLine = reader.readLine() ?: return
-                val parts = requestLine.split(" ")
-                if (parts.size < 2) return
-                val method = parts[0].uppercase()
-                val rawPath = parts[1].substringBefore("?")
-                val streamId = rawPath.removePrefix("/stream/").trim()
-                val meta = streams[streamId]
+        val connId = connCounter.incrementAndGet()
+        liveConns.add(connId)
+        var activeStreamId = ""
+        try {
+            socket.use { sock ->
+                try {
+                    sock.soTimeout = 60000
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    val requestLine = reader.readLine() ?: return
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) return
+                    val method = parts[0].uppercase()
+                    val rawPath = parts[1].substringBefore("?")
+                    val streamId = rawPath.removePrefix("/stream/").trim()
+                    activeStreamId = streamId
+                    val meta = streams[streamId]
 
-                var rangeHeader: String? = null
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (line.isEmpty()) break
-                    if (line.startsWith("Range:", ignoreCase = true)) {
-                        rangeHeader = line.substringAfter(":").trim()
-                    }
-                }
-
-                val out = sock.getOutputStream()
-                if (meta == null) {
-                    out.write("HTTP/1.1 404 Not Found\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n".toByteArray())
-                    out.flush()
-                    return
-                }
-
-                val total = meta.totalSize
-                var start = 0L
-                var end = total - 1L
-                var isPartial = false
-
-                if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                    isPartial = true
-                    val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
-                    val dash = spec.indexOf('-')
-                    if (dash >= 0) {
-                        val sPart = spec.substring(0, dash).trim()
-                        val ePart = spec.substring(dash + 1).trim()
-                        if (sPart.isNotEmpty()) {
-                            start = sPart.toLongOrNull() ?: 0L
-                            if (ePart.isNotEmpty()) {
-                                end = minOf(ePart.toLongOrNull() ?: (total - 1L), total - 1L)
-                            }
-                        } else if (ePart.isNotEmpty()) {
-                            val suffix = ePart.toLongOrNull() ?: 0L
-                            start = maxOf(0L, total - suffix)
+                    var rangeHeader: String? = null
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Range:", ignoreCase = true)) {
+                            rangeHeader = line.substringAfter(":").trim()
                         }
                     }
-                }
 
-                if (start < 0L || start >= total || end < start) {
-                    out.write("HTTP/1.1 416 Range Not Satisfiable\\r\\nContent-Range: bytes */\$total\\r\\nConnection: close\\r\\n\\r\\n".toByteArray())
+                    val out = sock.getOutputStream()
+                    if (meta == null) {
+                        out.write("HTTP/1.1 404 Not Found\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n".toByteArray())
+                        out.flush()
+                        return
+                    }
+
+                    val total = meta.totalSize
+                    var start = 0L
+                    var end = total - 1L
+                    var isPartial = false
+
+                    if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                        isPartial = true
+                        val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+                        val dash = spec.indexOf('-')
+                        if (dash >= 0) {
+                            val sPart = spec.substring(0, dash).trim()
+                            val ePart = spec.substring(dash + 1).trim()
+                            if (sPart.isNotEmpty()) {
+                                start = sPart.toLongOrNull() ?: 0L
+                                if (ePart.isNotEmpty()) {
+                                    end = minOf(ePart.toLongOrNull() ?: (total - 1L), total - 1L)
+                                }
+                            } else if (ePart.isNotEmpty()) {
+                                val suffix = ePart.toLongOrNull() ?: 0L
+                                start = maxOf(0L, total - suffix)
+                            }
+                        }
+                    }
+
+                    if (start < 0L || start >= total || end < start) {
+                        out.write("HTTP/1.1 416 Range Not Satisfiable\\r\\nContent-Range: bytes */\$total\\r\\nConnection: close\\r\\n\\r\\n".toByteArray())
+                        out.flush()
+                        return
+                    }
+
+                    val contentLen = (end - start) + 1L
+                    val status = if (isPartial) "206 Partial Content" else "200 OK"
+                    val headers = StringBuilder()
+                        .append("HTTP/1.1 ").append(status).append("\\r\\n")
+                        .append("Content-Type: ").append(meta.mimeType).append("\\r\\n")
+                        .append("Accept-Ranges: bytes\\r\\n")
+                        .append("Content-Length: ").append(contentLen).append("\\r\\n")
+                    if (isPartial) {
+                        headers.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\\r\\n")
+                    }
+                    headers.append("Connection: close\\r\\n\\r\\n")
+                    out.write(headers.toString().toByteArray())
                     out.flush()
-                    return
+
+                    if (method == "HEAD") return
+
+                    val chunkSize = 512 * 1024L
+                    var pos = start
+                    while (pos <= end) {
+                        val toRead = minOf(chunkSize, (end - pos) + 1L).toInt()
+                        val reqId = UUID.randomUUID().toString()
+                        val future = CompletableFuture<ByteArray>()
+                        pending[reqId] = future
+
+                        val payload = Arguments.createMap().apply {
+                            putString("reqId", reqId)
+                            putString("streamId", streamId)
+                            putDouble("connId", connId.toDouble())
+                            putDouble("offset", pos.toDouble())
+                            putInt("length", toRead)
+                        }
+                        reactCtx
+                            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                            .emit("LocalStreamRead", payload)
+
+                        val bytes = try {
+                            future.get(60, TimeUnit.SECONDS)
+                        } catch (e: Exception) {
+                            pending.remove(reqId)
+                            val reason = e.cause?.message ?: e.message ?: "Chunk read timeout/error"
+                            android.util.Log.e("LocalStreamProxy", "Stream \$streamId aborted at offset \$pos: \$reason")
+                            emitProxyError(streamId, pos, reason)
+                            break
+                        }
+                        if (bytes.isEmpty()) {
+                            android.util.Log.e("LocalStreamProxy", "Stream \$streamId aborted at offset \$pos: empty chunk")
+                            emitProxyError(streamId, pos, "Telegram returned 0 bytes at offset \$pos")
+                            break
+                        }
+                        out.write(bytes)
+                        out.flush()
+                        pos += bytes.size.toLong()
+                    }
+                } catch (_: Exception) {
+                    // Socket closed or client disconnected
                 }
-
-                val contentLen = (end - start) + 1L
-                val status = if (isPartial) "206 Partial Content" else "200 OK"
-                val headers = StringBuilder()
-                    .append("HTTP/1.1 ").append(status).append("\\r\\n")
-                    .append("Content-Type: ").append(meta.mimeType).append("\\r\\n")
-                    .append("Accept-Ranges: bytes\\r\\n")
-                    .append("Content-Length: ").append(contentLen).append("\\r\\n")
-                if (isPartial) {
-                    headers.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\\r\\n")
-                }
-                headers.append("Connection: close\\r\\n\\r\\n")
-                out.write(headers.toString().toByteArray())
-                out.flush()
-
-                if (method == "HEAD") return
-
-                val chunkSize = 512 * 1024L
-                var pos = start
-                while (pos <= end) {
-                    val toRead = minOf(chunkSize, (end - pos) + 1L).toInt()
-                    val reqId = UUID.randomUUID().toString()
-                    val future = CompletableFuture<ByteArray>()
-                    pending[reqId] = future
-
-                    val payload = Arguments.createMap().apply {
-                        putString("reqId", reqId)
-                        putString("streamId", streamId)
-                        putDouble("offset", pos.toDouble())
-                        putInt("length", toRead)
+            }
+        } finally {
+            liveConns.remove(connId)
+            if (activeStreamId.isNotEmpty()) {
+                try {
+                    val closedPayload = Arguments.createMap().apply {
+                        putString("streamId", activeStreamId)
+                        putDouble("connId", connId.toDouble())
                     }
                     reactCtx
                         .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                        .emit("LocalStreamRead", payload)
-
-                    val bytes = try {
-                        future.get(60, TimeUnit.SECONDS)
-                    } catch (e: Exception) {
-                        pending.remove(reqId)
-                        break
-                    }
-                    if (bytes.isEmpty()) break
-                    out.write(bytes)
-                    out.flush()
-                    pos += bytes.size.toLong()
+                        .emit("LocalStreamConnClosed", closedPayload)
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
-                // Socket closed or client disconnected
             }
         }
     }

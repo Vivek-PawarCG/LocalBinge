@@ -95,6 +95,7 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [fetchedIds, setFetchedIds] = useState<Set<number>>(new Set());
   const [fetchingIds, setFetchingIds] = useState<Set<number>>(new Set());
+  const [startingMsgId, setStartingMsgId] = useState<number | null>(null);
   const [targetCategory, setTargetCategory] = useState<'auto' | 'movie' | 'series' | 'anime'>('auto');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [scanningAll, setScanningAll] = useState(false);
@@ -214,27 +215,34 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
   };
 
   const handleDirectPlay = (item: MobileTgBrowseEntry) => {
-    if (!activeChannel) return;
-    if (item.teraboxUrl && onPlayTeraBoxUrl) {
-      onPlayTeraBoxUrl(item.teraboxUrl, item.title);
-      return;
+    if (!activeChannel || startingMsgId !== null) return;
+    setStartingMsgId(item.msgId);
+    try {
+      if (item.teraboxUrl && onPlayTeraBoxUrl) {
+        onPlayTeraBoxUrl(item.teraboxUrl, item.title);
+        return;
+      }
+      onPlayMedia?.({
+        id: -item.msgId,
+        profile_id: profileId,
+        title: item.title,
+        media_type: item.mediaType,
+        category: item.category,
+        stream_url: `tg://${activeChannel.target}/${item.msgId}`,
+        poster_url: item.thumbBase64 || null,
+        backdrop_url: item.thumbBase64 || null,
+        year: item.year,
+        duration: item.duration,
+        position: 0,
+        in_my_list: 0,
+        season_number: item.seasonNumber,
+        episode_number: item.episodeNumber,
+      });
+    } catch (err: unknown) {
+      Alert.alert('Playback Failed', err instanceof Error ? err.message : 'Could not start stream.');
+    } finally {
+      setStartingMsgId(null);
     }
-    onPlayMedia?.({
-      id: -item.msgId,
-      profile_id: profileId,
-      title: item.title,
-      media_type: item.mediaType,
-      category: item.category,
-      stream_url: `tg://${activeChannel.target}/${item.msgId}`,
-      poster_url: item.thumbBase64 || null,
-      backdrop_url: item.thumbBase64 || null,
-      year: item.year,
-      duration: item.duration,
-      position: 0,
-      in_my_list: 0,
-      season_number: item.seasonNumber,
-      episode_number: item.episodeNumber,
-    });
   };
 
   const handleFetchEntries = async (list: MobileTgBrowseEntry[]) => {
@@ -699,13 +707,25 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                               <Text style={styles.feedTitle} numberOfLines={2}>
                                 {item.title}
                               </Text>
+                              <Text style={{ color: '#6b7280', fontSize: 10.5 }} numberOfLines={1}>
+                                {item.fileName}
+                              </Text>
                               <View style={{ flexDirection: 'row', gap: 6 }}>
                                 {onPlayMedia && (
                                   <TouchableOpacity
-                                    style={[styles.fetchBtn, { backgroundColor: '#fff', borderColor: '#fff' }]}
+                                    style={[
+                                      styles.fetchBtn,
+                                      { backgroundColor: '#fff', borderColor: '#fff' },
+                                      startingMsgId === item.msgId && { opacity: 0.7 },
+                                    ]}
+                                    disabled={startingMsgId !== null}
                                     onPress={() => handleDirectPlay(item)}
                                   >
-                                    <Ionicons name="play" size={14} color="#000" />
+                                    {startingMsgId === item.msgId ? (
+                                      <ActivityIndicator size="small" color="#000" />
+                                    ) : (
+                                      <Ionicons name="play" size={14} color="#000" />
+                                    )}
                                   </TouchableOpacity>
                                 )}
                                 <TouchableOpacity
@@ -765,6 +785,9 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                             <Text style={styles.feedTitle} numberOfLines={2}>
                               {item.title}
                             </Text>
+                            <Text style={{ color: '#6b7280', fontSize: 11, marginTop: 1 }} numberOfLines={1}>
+                              {item.fileName}
+                            </Text>
                             <Text style={styles.feedMeta}>
                               {item.quality ? `${item.quality}p` : 'HD'}
                               {item.duration > 0 ? ` • ${formatSec(item.duration)}` : ''}
@@ -777,11 +800,22 @@ export const TelegramExplorerModal: React.FC<TelegramExplorerModalProps> = ({
                             <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
                               {onPlayMedia && (
                                 <TouchableOpacity
-                                  style={[styles.fetchBtn, { backgroundColor: '#fff', borderColor: '#fff' }]}
+                                  style={[
+                                    styles.fetchBtn,
+                                    { backgroundColor: '#fff', borderColor: '#fff' },
+                                    startingMsgId === item.msgId && { opacity: 0.7 },
+                                  ]}
+                                  disabled={startingMsgId !== null}
                                   onPress={() => handleDirectPlay(item)}
                                 >
-                                  <Ionicons name="play" size={14} color="#000" />
-                                  <Text style={[styles.fetchBtnText, { color: '#000' }]}>Play</Text>
+                                  {startingMsgId === item.msgId ? (
+                                    <ActivityIndicator size="small" color="#000" />
+                                  ) : (
+                                    <Ionicons name="play" size={14} color="#000" />
+                                  )}
+                                  <Text style={[styles.fetchBtnText, { color: '#000' }]}>
+                                    {startingMsgId === item.msgId ? 'Starting...' : 'Play'}
+                                  </Text>
                                 </TouchableOpacity>
                               )}
                               <TouchableOpacity

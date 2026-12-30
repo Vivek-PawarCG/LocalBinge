@@ -5,7 +5,13 @@ import { File } from 'expo-file-system';
 import { Buffer } from 'buffer';
 import { getSetting, setSetting, upsertMobileMedia } from './storage';
 import { fetchMobileMetadata } from './resolvers';
-import { cleanMobileTitle, detectMobileQuality, isCombinedOrSplit, parseMobileFilename } from './utils';
+import {
+  cleanMobileTitle,
+  detectMobileQuality,
+  isCombinedOrSplit,
+  parseMobileFilename,
+  resolveTelegramBrowseTitle,
+} from './utils';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const bigInt = require('big-integer');
@@ -84,7 +90,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.5',
+    appVersion: '0.4.6',
   });
   await client.connect();
   activeClient = client;
@@ -129,7 +135,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.5',
+    appVersion: '0.4.6',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -560,16 +566,164 @@ export async function downloadMobileTelegramVideo(
   return outFile.uri;
 }
 
+export class TelegramUnsupportedStreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TelegramUnsupportedStreamError';
+  }
+}
+
+interface DetectedContainer {
+  ext: string;
+  mimeType: string;
+  supported: boolean;
+  label: string;
+}
+
+function detectContainerFromMagic(buf: Buffer, fallbackExt: string): DetectedContainer {
+  if (buf.length >= 8) {
+    const box = buf.toString('ascii', 4, 8);
+    if (box === 'ftyp' || box === 'moov' || box === 'mdat' || box === 'free' || box === 'wide') {
+      return { ext: '.mp4', mimeType: 'video/mp4', supported: true, label: 'MP4' };
+    }
+  }
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    const headStr = Buffer.from(buf.subarray(0, Math.min(64, buf.length))).toString('ascii').toLowerCase();
+    if (headStr.includes('webm')) {
+      return { ext: '.webm', mimeType: 'video/webm', supported: true, label: 'WebM' };
+    }
+    return { ext: '.mkv', mimeType: 'video/x-matroska', supported: true, label: 'MKV' };
+  }
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'AVI ') {
+    return { ext: '.avi', mimeType: 'video/x-msvideo', supported: false, label: 'AVI' };
+  }
+  if (buf.length >= 3 && buf.toString('ascii', 0, 3) === 'FLV') {
+    return { ext: '.flv', mimeType: 'video/x-flv', supported: false, label: 'FLV' };
+  }
+  if (buf.length >= 4 && buf[0] === 0x30 && buf[1] === 0x26 && buf[2] === 0xb2 && buf[3] === 0x75) {
+    return { ext: '.wmv', mimeType: 'video/x-ms-wmv', supported: false, label: 'WMV' };
+  }
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === '.RMF') {
+    return { ext: '.rmvb', mimeType: 'application/vnd.rn-realmedia-vbr', supported: false, label: 'RMVB' };
+  }
+  if (buf.length >= 1 && buf[0] === 0x47 && (buf.length < 189 || buf[188] === 0x47)) {
+    return { ext: '.ts', mimeType: 'video/mp2t', supported: true, label: 'MPEG-TS' };
+  }
+  if (['.avi', '.flv', '.wmv', '.rmvb'].includes(fallbackExt)) {
+    return { ext: fallbackExt, mimeType: 'application/octet-stream', supported: false, label: fallbackExt.slice(1).toUpperCase() };
+  }
+  return { ext: fallbackExt || '.mp4', mimeType: 'application/octet-stream', supported: false, label: 'UNKNOWN' };
+}
+
 interface ActiveProxyStream {
   client: TelegramClient;
+  entity: unknown;
+  msgId: number;
   media: Api.MessageMediaDocument;
   totalSize: number;
   firstChunk?: Buffer;
   queue: Promise<void>;
+  deadConns: Set<number>;
+  lastError?: string;
+  errorListeners: Set<(msg: string) => void>;
 }
 
 const activeProxyStreams = new Map<string, ActiveProxyStream>();
 let proxyListenerInstalled = false;
+
+export function getTelegramProxyError(streamId: string): string | undefined {
+  return activeProxyStreams.get(streamId)?.lastError;
+}
+
+export function subscribeTelegramProxyError(
+  streamId: string,
+  listener: (msg: string) => void
+): () => void {
+  const entry = activeProxyStreams.get(streamId);
+  if (!entry) return () => {};
+  if (entry.lastError) listener(entry.lastError);
+  entry.errorListeners.add(listener);
+  return () => {
+    entry.errorListeners.delete(listener);
+  };
+}
+
+function recordStreamError(entry: ActiveProxyStream, streamId: string, offset: number, rawMsg: string) {
+  const friendly = `Telegram stream failed: ${rawMsg} — try Download & Play`;
+  entry.lastError = friendly;
+  console.error(`[tg-stream] ${streamId} failed at offset ${offset}: ${rawMsg}`);
+  for (const fn of entry.errorListeners) {
+    try {
+      fn(friendly);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function readTelegramRangeAligned(
+  entry: ActiveProxyStream,
+  startOffset: number,
+  reqLen: number
+): Promise<Buffer> {
+  const ALIGN = 4096;
+  const ONE_MB = 1024 * 1024;
+  const alignedStart = Math.floor(startOffset / ALIGN) * ALIGN;
+  const skip = startOffset - alignedStart;
+  const need = skip + reqLen;
+
+  const chunks: Buffer[] = [];
+  let collected = 0;
+  let cursor = alignedStart;
+
+  while (collected < need) {
+    if (!entry.client.connected) {
+      await entry.client.connect();
+    }
+    // Keep each upload.getFile request within a single 1 MB boundary
+    const bytesToBoundary = ONE_MB - (cursor % ONE_MB);
+    const reqSize = Math.min(512 * 1024, bytesToBoundary);
+    let gotAny = false;
+    for await (const part of entry.client.iterDownload({
+      file: entry.media,
+      offset: bigInt(cursor),
+      requestSize: reqSize,
+    })) {
+      const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
+      if (buf.length === 0) break;
+      gotAny = true;
+      chunks.push(buf);
+      collected += buf.length;
+      cursor += buf.length;
+      if (collected >= need || cursor % ONE_MB === 0) break;
+    }
+    if (!gotAny) break;
+  }
+
+  const merged = Buffer.concat(chunks, collected);
+  return Buffer.from(merged.subarray(skip, Math.min(merged.length, skip + reqLen)));
+}
+
+async function readWithRetryAndRefresh(
+  entry: ActiveProxyStream,
+  startOffset: number,
+  reqLen: number
+): Promise<Buffer> {
+  try {
+    return await readTelegramRangeAligned(entry, startOffset, reqLen);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/FILE_REFERENCE_EXPIRED|FILEREF_UPGRADE_NEEDED/i.test(msg)) {
+      const msgs = await entry.client.getMessages(entry.entity as never, { ids: [entry.msgId] });
+      const fresh = msgs[0];
+      if (fresh && fresh.media instanceof Api.MessageMediaDocument) {
+        entry.media = fresh.media;
+      }
+    }
+    // Retry once
+    return await readTelegramRangeAligned(entry, startOffset, reqLen);
+  }
+}
 
 function ensureProxyListener() {
   if (proxyListenerInstalled) return;
@@ -577,15 +731,56 @@ function ensureProxyListener() {
   if (!mod) return;
   proxyListenerInstalled = true;
   const emitter = new NativeEventEmitter(mod);
+
+  emitter.addListener('LocalStreamConnClosed', (rawEvt: unknown) => {
+    const evt = rawEvt as { streamId?: string; connId?: number };
+    if (!evt?.streamId || typeof evt.connId !== 'number') return;
+    const entry = activeProxyStreams.get(evt.streamId);
+    if (entry) entry.deadConns.add(evt.connId);
+  });
+
+  emitter.addListener('LocalStreamError', (rawEvt: unknown) => {
+    const evt = rawEvt as { streamId?: string; offset?: number; message?: string };
+    if (!evt?.streamId) return;
+    const entry = activeProxyStreams.get(evt.streamId);
+    if (entry && evt.message) {
+      recordStreamError(entry, evt.streamId, evt.offset ?? 0, evt.message);
+    }
+  });
+
   emitter.addListener(
     'LocalStreamRead',
     (rawEvt: unknown) => {
-      const evt = rawEvt as { reqId: string; streamId: string; offset: number; length: number };
+      const evt = rawEvt as {
+        reqId: string;
+        streamId: string;
+        connId?: number;
+        offset: number;
+        length: number;
+      };
       const entry = activeProxyStreams.get(evt.streamId);
       if (!entry) {
         mod.rejectChunk(evt.reqId, 'Stream closed');
         return;
       }
+      const connId = typeof evt.connId === 'number' ? evt.connId : -1;
+      if (connId >= 0 && entry.deadConns.has(connId)) {
+        mod.rejectChunk(evt.reqId, 'Connection closed');
+        return;
+      }
+
+      const reqOffset = Math.max(0, Math.floor(evt.offset));
+      const reqLen = Math.max(1, Math.floor(evt.length));
+
+      // Serve offset-0 sniff reads from cached firstChunk immediately without waiting behind queue
+      if (reqOffset === 0 && entry.firstChunk && reqLen <= entry.firstChunk.length) {
+        mod.resolveChunk(
+          evt.reqId,
+          Buffer.from(entry.firstChunk.subarray(0, reqLen)).toString('base64')
+        );
+        return;
+      }
+
       entry.queue = entry.queue
         .catch(() => {})
         .then(async () => {
@@ -594,48 +789,43 @@ function ensureProxyListener() {
             mod.rejectChunk(evt.reqId, 'Stream closed');
             return;
           }
+          if (connId >= 0 && current.deadConns.has(connId)) {
+            mod.rejectChunk(evt.reqId, 'Connection closed');
+            return;
+          }
           try {
-            const reqOffset = Math.max(0, Math.floor(evt.offset));
-            const reqLen = Math.max(1, Math.floor(evt.length));
-            if (reqOffset === 0 && current.firstChunk && reqLen <= current.firstChunk.length) {
-              mod.resolveChunk(evt.reqId, current.firstChunk.subarray(0, reqLen).toString('base64'));
+            let exact: Buffer;
+            if (reqOffset === 0 && current.firstChunk && reqLen > current.firstChunk.length) {
+              const cachedPart = current.firstChunk;
+              const remOffset = cachedPart.length;
+              const remLen = reqLen - cachedPart.length;
+              const tail = await readWithRetryAndRefresh(current, remOffset, remLen);
+              exact = Buffer.concat([cachedPart, tail], cachedPart.length + tail.length);
+            } else {
+              exact = await readWithRetryAndRefresh(current, reqOffset, reqLen);
+            }
+            if (exact.length === 0) {
+              const msg = `Empty read at offset ${reqOffset}`;
+              recordStreamError(current, evt.streamId, reqOffset, msg);
+              mod.rejectChunk(evt.reqId, msg);
               return;
             }
-            if (!current.client.connected) {
-              await current.client.connect();
-            }
-            const ALIGN = 4096;
-            const alignedOffset = Math.floor(reqOffset / ALIGN) * ALIGN;
-            const skip = reqOffset - alignedOffset;
-            const need = skip + reqLen;
-
-            const chunks: Buffer[] = [];
-            let collected = 0;
-            for await (const part of current.client.iterDownload({
-              file: current.media,
-              offset: bigInt(alignedOffset),
-              requestSize: 512 * 1024,
-            })) {
-              const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
-              if (buf.length === 0) break;
-              chunks.push(buf);
-              collected += buf.length;
-              if (collected >= need) break;
-            }
-            const merged = Buffer.concat(chunks, collected);
-            const exact = merged.subarray(skip, Math.min(merged.length, skip + reqLen));
             mod.resolveChunk(evt.reqId, exact.toString('base64'));
           } catch (err: unknown) {
-            mod.rejectChunk(evt.reqId, err instanceof Error ? err.message : 'Chunk read failed');
+            const msg = err instanceof Error ? err.message : 'Chunk read failed';
+            recordStreamError(current, evt.streamId, reqOffset, msg);
+            mod.rejectChunk(evt.reqId, msg);
           }
         });
     }
   );
 }
 
+const tgMsgCache = new Map<string, { entity: unknown; msg: Api.Message; ts: number }>();
+
 export async function startMobileTelegramStream(
   tgUri: string
-): Promise<{ streamUrl: string; stop: () => void } | null> {
+): Promise<{ streamUrl: string; streamId: string; stop: () => void } | null> {
   const mod = NativeModules.LocalStreamProxy;
   if (!mod?.startStream) return null;
 
@@ -645,9 +835,23 @@ export async function startMobileTelegramStream(
   const msgId = parseInt(msgIdStr, 10);
 
   const client = await getClient();
-  const entity = await resolveEntity(client, channelKey);
-  const msgs = await client.getMessages(entity, { ids: [msgId] });
-  const msg = msgs[0];
+  const cacheKey = `${channelKey}/${msgId}`;
+  const cached = tgMsgCache.get(cacheKey);
+  let entity: unknown;
+  let msg: Api.Message | undefined;
+
+  if (cached && Date.now() - cached.ts < 10 * 60 * 1000) {
+    entity = cached.entity;
+    msg = cached.msg;
+  } else {
+    entity = await resolveEntity(client, channelKey);
+    const msgs = await client.getMessages(entity as never, { ids: [msgId] });
+    msg = msgs[0];
+    if (msg) {
+      tgMsgCache.set(cacheKey, { entity, msg, ts: Date.now() });
+    }
+  }
+
   if (!msg || !(msg.media instanceof Api.MessageMediaDocument)) {
     throw new Error('Telegram video message no longer exists.');
   }
@@ -656,19 +860,20 @@ export async function startMobileTelegramStream(
     throw new Error('Message does not contain a streamable video.');
   }
 
-  // Pre-fetch the first 512 KB chunk to verify stream readability and give ExoPlayer instant sniff
+  // Pre-fetch the first 64 KB chunk to verify stream readability and detect container magic
+  const PREFETCH_BYTES = 64 * 1024;
   const initChunks: Buffer[] = [];
   let initLen = 0;
   for await (const part of client.iterDownload({
     file: msg.media,
     offset: bigInt.zero,
-    requestSize: 512 * 1024,
+    requestSize: PREFETCH_BYTES,
   })) {
     const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
     if (buf.length === 0) break;
     initChunks.push(buf);
     initLen += buf.length;
-    if (initLen >= 512 * 1024) break;
+    if (initLen >= PREFETCH_BYTES) break;
   }
   if (initLen === 0) {
     throw new Error('Telegram stream returned 0 bytes.');
@@ -683,22 +888,44 @@ export async function startMobileTelegramStream(
     }
   }
 
-  ensureProxyListener();
-  const streamId = `${channelKey.replace(/[^a-z0-9]/gi, '')}_${msgId}_${Date.now()}${ext}`;
   const totalSize = Number(doc.size || 0);
-  const mimeType = doc.mimeType || 'video/mp4';
+  const headHex = Buffer.from(firstChunk.subarray(0, 16)).toString('hex');
+  const detected = detectContainerFromMagic(firstChunk, ext);
+  console.log('[tg-stream]', {
+    ext,
+    detectedExt: detected.ext,
+    detectedLabel: detected.label,
+    docMimeType: doc.mimeType || '',
+    size: totalSize,
+    headHex,
+  });
+
+  if (!detected.supported) {
+    throw new TelegramUnsupportedStreamError(
+      "This format can't stream on mobile — downloading to play locally."
+    );
+  }
+
+  ensureProxyListener();
+  const streamId = `${channelKey.replace(/[^a-z0-9]/gi, '')}_${msgId}_${Date.now()}${detected.ext}`;
+  const mimeType = detected.mimeType;
 
   activeProxyStreams.set(streamId, {
     client,
+    entity,
+    msgId,
     media: msg.media,
     totalSize,
     firstChunk,
     queue: Promise.resolve(),
+    deadConns: new Set<number>(),
+    errorListeners: new Set(),
   });
   try {
     const streamUrl: string = await mod.startStream(streamId, String(totalSize), mimeType);
     return {
       streamUrl,
+      streamId,
       stop: () => {
         activeProxyStreams.delete(streamId);
         try {
@@ -808,12 +1035,14 @@ export async function browseMobileTelegramChannel(
 
       const parsed = parseMobileFilename(fileName);
       const quality = detectMobileQuality(fileName) || (height && height >= 2000 ? 2160 : height && height >= 1000 ? 1080 : height && height >= 700 ? 720 : 0);
+      const rawTitle = parsed.mediaType === 'episode' ? parsed.seriesTitle || parsed.title : parsed.title;
+      const resolvedTitle = resolveTelegramBrowseTitle(rawTitle, fileName, msgText, msg.id);
 
       entries.push({
         msgId: msg.id,
         fileName,
-        title: parsed.mediaType === 'episode' ? parsed.seriesTitle || parsed.title : parsed.title,
-        cleanTitle: cleanMobileTitle(parsed.mediaType === 'episode' ? parsed.seriesTitle || parsed.title : parsed.title),
+        title: resolvedTitle,
+        cleanTitle: cleanMobileTitle(resolvedTitle) || resolvedTitle,
         mediaType: parsed.mediaType,
         category: parsed.category,
         seasonNumber: parsed.seasonNumber,
@@ -834,11 +1063,12 @@ export async function browseMobileTelegramChannel(
     } else if (tbMatch) {
       const cap = msgText.split('\n')[0].trim() || `TeraBox Video #${msg.id}`;
       const parsed = parseMobileFilename(cap);
+      const resolvedTitle = resolveTelegramBrowseTitle(parsed.title, cap, msgText, msg.id);
       entries.push({
         msgId: msg.id,
         fileName: cap,
-        title: parsed.title || cap,
-        cleanTitle: cleanMobileTitle(parsed.title || cap),
+        title: resolvedTitle,
+        cleanTitle: cleanMobileTitle(resolvedTitle) || resolvedTitle,
         mediaType: 'movie',
         category: 'movie',
         seasonNumber: null,
@@ -944,12 +1174,18 @@ export async function importMobileTelegramEntries(
           ? entry.mediaType === 'episode'
           : false;
       const tgUri = `tg://${normalizedChannel}/${entry.msgId}`;
+      const safeTitle = resolveTelegramBrowseTitle(
+        entry.title,
+        entry.fileName,
+        '',
+        entry.msgId
+      );
       const posterUrl = meta?.poster_url || entry.thumbBase64 || null;
       const backdropUrl = meta?.backdrop_url || meta?.poster_url || entry.thumbBase64 || null;
 
       await upsertMobileMedia(
         {
-          title: entry.title,
+          title: safeTitle,
           media_type: isSeries ? 'episode' : 'movie',
           category: resolvedCat,
           stream_url: tgUri,
@@ -959,7 +1195,7 @@ export async function importMobileTelegramEntries(
           genres: meta?.genres || null,
           year: entry.year,
           duration: entry.duration,
-          series_title: isSeries ? entry.title : null,
+          series_title: isSeries ? safeTitle : null,
           season_number: isSeries ? entry.seasonNumber ?? 1 : null,
           episode_number: isSeries ? entry.episodeNumber ?? 1 : null,
         },

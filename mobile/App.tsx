@@ -546,10 +546,10 @@ function MainApp() {
   );
 
   const downloadAndPlayTelegramItem = useCallback(
-    async (item: MobileMediaItem) => {
+    async (item: MobileMediaItem, notice?: string) => {
       const controller = new AbortController();
       tgAbortRef.current = controller;
-      setTgBufferingTitle(item.title);
+      setTgBufferingTitle(notice ? `${notice}\n${item.title}` : item.title);
       setTgBufferingPct(0);
       setTgBufferingBytes({ done: 0, total: 0 });
       try {
@@ -591,23 +591,13 @@ function MainApp() {
         setPlayingItem(item);
         return;
       }
-      // Try instant local HTTP Range proxy streaming first (plays in ~1-2s like Desktop!)
-      try {
-        const { startMobileTelegramStream } = await import('./src/telegram');
-        const proxy = await startMobileTelegramStream(item.stream_url);
-        if (proxy) {
-          activeStreamStopRef.current?.();
-          activeStreamStopRef.current = proxy.stop;
-          setTgFallbackItem(item);
-          setPlayingItem({ ...item, stream_url: proxy.streamUrl });
-          return;
-        }
-      } catch {
-        // Fall through to progressive download fallback if proxy unavailable
-      }
-      await downloadAndPlayTelegramItem(item);
+      // Mount PlayerModal immediately so user sees the Telegram connecting spinner right away
+      activeStreamStopRef.current?.();
+      activeStreamStopRef.current = null;
+      setTgFallbackItem(item);
+      setPlayingItem(item);
     },
-    [downloadAndPlayTelegramItem]
+    []
   );
 
   const filteredHome = useMemo(() => {
@@ -2639,27 +2629,44 @@ function MainApp() {
                   onPress={async () => {
                     setUpdateCheckStatus('Checking GitHub Releases...');
                     try {
-                      const res = await fetch('https://api.github.com/repos/Vivek-PawarCG/LocalBinge/releases/latest');
+                      const res = await fetch(
+                        `https://api.github.com/repos/Vivek-PawarCG/LocalBinge/releases/latest?t=${Date.now()}`,
+                        { cache: 'no-store' }
+                      );
                       if (!res.ok) throw new Error(`HTTP ${res.status}`);
                       const data = (await res.json()) as {
                         tag_name?: string;
                         html_url?: string;
-                        assets?: Array<{ name?: string; browser_download_url?: string }>;
+                        assets?: Array<{ id?: number; name?: string; size?: number; browser_download_url?: string }>;
                       };
                       const apk = (data.assets || []).find((a) => a.name?.endsWith('.apk'));
                       const nextUrl = apk?.browser_download_url || data.html_url || '';
                       setLatestReleaseUrl(nextUrl);
                       const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory || '';
-                      const apkFileName = `localbinge-update-${(data.tag_name || 'latest').replace(/[^a-z0-9._-]/gi, '')}.apk`;
+                      const tagClean = (data.tag_name || 'latest').replace(/[^a-z0-9._-]/gi, '');
+                      const assetKey = apk?.id || apk?.size || 'latest';
+                      const apkFileName = `localbinge-update-${tagClean}-${assetKey}.apk`;
                       const dest = `${baseDir}${apkFileName}`;
                       if (nextUrl.endsWith('.apk') && baseDir) {
+                        // Remove any stale cached APKs from older releases/re-uploads
+                        try {
+                          const files = await FileSystem.readDirectoryAsync(baseDir);
+                          for (const f of files) {
+                            if (f.startsWith('localbinge-update-') && f.endsWith('.apk') && f !== apkFileName) {
+                              await FileSystem.deleteAsync(`${baseDir}${f}`, { idempotent: true });
+                            }
+                          }
+                        } catch {
+                          // ignore cleanup error
+                        }
                         const info = await FileSystem.getInfoAsync(dest);
-                        if (info.exists && (info.size || 0) > 1_000_000) {
+                        const sizeOk = apk?.size ? info.exists && info.size === apk.size : info.exists && (info.size || 0) > 1_000_000;
+                        if (sizeOk) {
                           setCachedApkUri(dest);
-                          setUpdateCheckStatus(`Update ${data.tag_name || ''} ready to install (cached).`);
+                          setUpdateCheckStatus(`Update ${data.tag_name || ''} (${apk?.name || 'APK'}) ready to install (cached).`);
                         } else {
                           setCachedApkUri('');
-                          setUpdateCheckStatus(`Latest release: ${data.tag_name || 'unknown'}`);
+                          setUpdateCheckStatus(`Latest release: ${data.tag_name || 'unknown'} (${apk?.name || 'APK'})`);
                         }
                       } else {
                         setCachedApkUri('');
@@ -2675,83 +2682,97 @@ function MainApp() {
                 </TouchableOpacity>
                 {updateCheckStatus ? <Text style={{ color: '#46d369', fontSize: 13 }}>{updateCheckStatus}</Text> : null}
                 {latestReleaseUrl ? (
-                  <TouchableOpacity
-                    style={[
-                      styles.panelPrimaryBtn,
-                      { backgroundColor: cachedApkUri ? '#15803d' : '#262626' },
-                    ]}
-                    disabled={downloadingApk}
-                    onPress={async () => {
-                      const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
-                      const canNativeInstall =
-                        latestReleaseUrl.endsWith('.apk') &&
-                        typeof NativeModules?.LocalStreamProxy?.installApk === 'function' &&
-                        Boolean(baseDir);
-                      if (!canNativeInstall || !baseDir) {
-                        Linking.openURL(latestReleaseUrl);
-                        return;
-                      }
-                      const tagSlug = latestReleaseUrl.split('/').slice(-2, -1)[0]?.replace(/[^a-z0-9._-]/gi, '') || 'latest';
-                      const dest = cachedApkUri || `${baseDir}localbinge-update-${tagSlug}.apk`;
-                      setDownloadingApk(true);
-                      try {
-                        const existingInfo = await FileSystem.getInfoAsync(dest);
-                        if (existingInfo.exists && (existingInfo.size || 0) > 1_000_000) {
-                          setCachedApkUri(dest);
-                          setUpdateCheckStatus('Opening Android installer (using cached APK)...');
-                          await NativeModules.LocalStreamProxy.installApk(dest);
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TouchableOpacity
+                      style={[
+                        styles.panelPrimaryBtn,
+                        { flex: 1, backgroundColor: cachedApkUri ? '#15803d' : '#262626' },
+                      ]}
+                      disabled={downloadingApk}
+                      onPress={async () => {
+                        const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
+                        const canNativeInstall =
+                          latestReleaseUrl.endsWith('.apk') &&
+                          typeof NativeModules?.LocalStreamProxy?.installApk === 'function' &&
+                          Boolean(baseDir);
+                        if (!canNativeInstall || !baseDir) {
+                          Linking.openURL(latestReleaseUrl);
                           return;
                         }
-                        setApkProgress(0);
-                        setUpdateCheckStatus('Downloading APK update...');
-                        const tmpDest = `${dest}.part`;
-                        const dl = FileSystem.createDownloadResumable(
-                          latestReleaseUrl,
-                          tmpDest,
-                          {},
-                          (p) => {
-                            if (p.totalBytesExpectedToWrite > 0) {
-                              const pct = Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100);
-                              setApkProgress(pct);
-                              setUpdateCheckStatus(`Downloading APK... ${pct}%`);
-                            }
+                        const tagSlug = latestReleaseUrl.split('/').slice(-2, -1)[0]?.replace(/[^a-z0-9._-]/gi, '') || 'latest';
+                        const dest = cachedApkUri || `${baseDir}localbinge-update-${tagSlug}.apk`;
+                        setDownloadingApk(true);
+                        try {
+                          const existingInfo = await FileSystem.getInfoAsync(dest);
+                          if (existingInfo.exists && (existingInfo.size || 0) > 1_000_000) {
+                            setCachedApkUri(dest);
+                            setUpdateCheckStatus('Opening Android installer (using cached APK)...');
+                            await NativeModules.LocalStreamProxy.installApk(dest);
+                            return;
                           }
-                        );
-                        const result = await dl.downloadAsync();
-                        if (!result?.uri) throw new Error('APK download did not complete.');
-                        await FileSystem.deleteAsync(dest, { idempotent: true });
-                        await FileSystem.moveAsync({ from: result.uri, to: dest });
-                        setCachedApkUri(dest);
-                        setUpdateCheckStatus('APK saved temporarily. Opening Android installer...');
-                        await NativeModules.LocalStreamProxy.installApk(dest);
-                      } catch (e: unknown) {
-                        Alert.alert(
-                          'In-App Install Failed',
-                          `${e instanceof Error ? e.message : 'Could not install APK.'} Opening in browser instead.`
-                        );
-                        Linking.openURL(latestReleaseUrl);
-                      } finally {
-                        setDownloadingApk(false);
-                      }
-                    }}
-                  >
-                    {downloadingApk ? (
-                      <ActivityIndicator size="small" color="#fff" />
-                    ) : (
-                      <Ionicons
-                        name={cachedApkUri ? 'checkmark-circle-outline' : 'cloud-download-outline'}
-                        size={18}
-                        color="#fff"
-                      />
-                    )}
-                    <Text style={styles.panelPrimaryText}>
-                      {downloadingApk
-                        ? `Downloading (${apkProgress}%)...`
-                        : cachedApkUri
-                          ? 'Install Downloaded Update'
-                          : 'Download & Install Update'}
-                    </Text>
-                  </TouchableOpacity>
+                          setApkProgress(0);
+                          setUpdateCheckStatus('Downloading APK update...');
+                          const tmpDest = `${dest}.part`;
+                          const dl = FileSystem.createDownloadResumable(
+                            latestReleaseUrl,
+                            tmpDest,
+                            {},
+                            (p) => {
+                              if (p.totalBytesExpectedToWrite > 0) {
+                                const pct = Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100);
+                                setApkProgress(pct);
+                                setUpdateCheckStatus(`Downloading APK... ${pct}%`);
+                              }
+                            }
+                          );
+                          const result = await dl.downloadAsync();
+                          if (!result?.uri) throw new Error('APK download did not complete.');
+                          await FileSystem.deleteAsync(dest, { idempotent: true });
+                          await FileSystem.moveAsync({ from: result.uri, to: dest });
+                          setCachedApkUri(dest);
+                          setUpdateCheckStatus('APK saved temporarily. Opening Android installer...');
+                          await NativeModules.LocalStreamProxy.installApk(dest);
+                        } catch (e: unknown) {
+                          Alert.alert(
+                            'In-App Install Failed',
+                            `${e instanceof Error ? e.message : 'Could not install APK.'} Opening in browser instead.`
+                          );
+                          Linking.openURL(latestReleaseUrl);
+                        } finally {
+                          setDownloadingApk(false);
+                        }
+                      }}
+                    >
+                      {downloadingApk ? (
+                        <ActivityIndicator size="small" color="#fff" />
+                      ) : (
+                        <Ionicons
+                          name={cachedApkUri ? 'checkmark-circle-outline' : 'cloud-download-outline'}
+                          size={18}
+                          color="#fff"
+                        />
+                      )}
+                      <Text style={styles.panelPrimaryText}>
+                        {downloadingApk
+                          ? `Downloading (${apkProgress}%)...`
+                          : cachedApkUri
+                            ? 'Install Downloaded Update'
+                            : 'Download & Install Update'}
+                      </Text>
+                    </TouchableOpacity>
+                    {cachedApkUri && !downloadingApk ? (
+                      <TouchableOpacity
+                        style={[styles.panelPrimaryBtn, { backgroundColor: '#262626', paddingHorizontal: 14 }]}
+                        onPress={async () => {
+                          await FileSystem.deleteAsync(cachedApkUri, { idempotent: true });
+                          setCachedApkUri('');
+                          setUpdateCheckStatus('Cached APK cleared. Tap Download & Install Update.');
+                        }}
+                      >
+                        <Ionicons name="trash-outline" size={18} color="#f87171" />
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
                 ) : null}
               </View>
             )}

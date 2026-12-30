@@ -1,4 +1,5 @@
 import { MobileMediaItem } from './types';
+import { cleanMobileTitle } from './utils';
 
 const TERABOX_HOSTS = ['terabox.com', '1024tera.com', 'teraboxapp.com', 'teraboxlink.com', 'mirrobox.com'];
 const DISKWALA_HOSTS = ['diskwala.com', 'www.diskwala.com', 'diskwala.in'];
@@ -194,68 +195,108 @@ export interface MobileMetadataCandidate {
   genres: string | null;
 }
 
+async function fetchWithTimeout(url: string, timeoutMs = 4000, externalSignal?: AbortSignal): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onAbort);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export function cleanFixMatchQuery(raw: string): string {
+  const cleaned = cleanMobileTitle(raw)
+    .replace(/\bS\d{1,2}\s*E\d{1,3}\b.*$/i, '')
+    .replace(/\b(?:season|seasson)\s*\d+\b.*$/i, '')
+    .replace(/\b(?:episode|ep)\.?\s*\d+\b.*$/i, '')
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned || /^untitled$/i.test(cleaned)) return '';
+  return cleaned;
+}
+
 export async function searchMobileMetadataCandidates(
   queryTitle: string,
-  kind: 'movie' | 'series' = 'movie'
-): Promise<MobileMetadataCandidate[]> {
-  const q = queryTitle.trim();
-  if (!q) return [];
-  try {
-    const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
-    const res = await fetch(
-      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`
-    );
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
-      d?: Array<{ id?: string; l?: string; y?: number; qid?: string; i?: { imageUrl?: string } }>;
-    };
-    const raw = (json.d || []).filter((it) => it.id?.startsWith('tt')).slice(0, 6);
-    const results = await Promise.all(
-      raw.map(async (match) => {
-        let poster = match.i?.imageUrl || null;
-        let backdrop = poster;
-        let overview: string | null = null;
-        let genres: string | null = null;
-        let year = match.y || null;
-        try {
-          const cRes = await fetch(`https://v3-cinemeta.strem.io/meta/${kind}/${match.id}.json`);
-          if (cRes.ok) {
-            const cJson = (await cRes.json()) as {
-              meta?: {
-                poster?: string;
-                background?: string;
-                description?: string;
-                genres?: string[];
-                releaseInfo?: string;
-              };
-            };
-            const m = cJson.meta;
-            if (m) {
-              poster = m.poster || poster;
-              backdrop = m.background || poster;
-              overview = m.description || null;
-              genres = m.genres?.slice(0, 3).join(', ') || null;
-              if (!year && m.releaseInfo) year = parseInt(m.releaseInfo, 10) || null;
-            }
-          }
-        } catch {
-          // Cinemeta optional
-        }
-        return {
-          id: match.id!,
-          title: match.l || q,
-          year,
-          poster_url: poster,
-          backdrop_url: backdrop,
-          overview,
-          genres,
-        };
-      })
-    );
-    return results;
-  } catch {
-    return [];
+  kind: 'movie' | 'series' = 'movie',
+  options?: {
+    onEnrich?: (updated: MobileMetadataCandidate) => void;
+    signal?: AbortSignal;
   }
+): Promise<MobileMetadataCandidate[]> {
+  const q = cleanFixMatchQuery(queryTitle);
+  if (!q) return [];
+
+  const firstChar = /^[a-z0-9]/i.test(q) ? q[0].toLowerCase() : 'x';
+  const res = await fetchWithTimeout(
+    `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(q.toLowerCase())}.json`,
+    4000,
+    options?.signal
+  );
+  if (!res.ok) {
+    throw new Error(`IMDb search HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as {
+    d?: Array<{ id?: string; l?: string; y?: number; qid?: string; i?: { imageUrl?: string } }>;
+  };
+  const raw = (json.d || []).filter((it) => it.id?.startsWith('tt')).slice(0, 6);
+
+  const initial: MobileMetadataCandidate[] = raw.map((match) => {
+    const poster = match.i?.imageUrl || null;
+    return {
+      id: match.id!,
+      title: match.l || q,
+      year: match.y || null,
+      poster_url: poster,
+      backdrop_url: poster,
+      overview: null,
+      genres: null,
+    };
+  });
+
+  if (options?.onEnrich && initial.length > 0) {
+    for (const base of initial) {
+      void (async () => {
+        try {
+          const cRes = await fetchWithTimeout(
+            `https://v3-cinemeta.strem.io/meta/${kind}/${base.id}.json`,
+            4000,
+            options.signal
+          );
+          if (!cRes.ok) return;
+          const cJson = (await cRes.json()) as {
+            meta?: {
+              poster?: string;
+              background?: string;
+              description?: string;
+              genres?: string[];
+              releaseInfo?: string;
+            };
+          };
+          const m = cJson.meta;
+          if (!m) return;
+          const poster = m.poster || base.poster_url;
+          const backdrop = m.background || poster;
+          options.onEnrich?.({
+            ...base,
+            poster_url: poster,
+            backdrop_url: backdrop,
+            overview: m.description || base.overview,
+            genres: m.genres?.slice(0, 3).join(', ') || base.genres,
+            year: base.year || (m.releaseInfo ? parseInt(m.releaseInfo, 10) || null : null),
+          });
+        } catch {
+          // Cinemeta enrichment timeout/error leaves IMDb candidate intact
+        }
+      })();
+    }
+  }
+
+  return initial;
 }
 
 export async function fetchFromLanServer(lanUrl: string): Promise<Array<Omit<MobileMediaItem, 'id' | 'position' | 'in_my_list'> & { position?: number }>> {

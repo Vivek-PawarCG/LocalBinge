@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
   Modal,
   NativeModules,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,7 +21,11 @@ import { MobileGroupedItem, MobileMediaItem } from '../types';
 import { detectMobileQuality } from '../utils';
 import { updateMobileCategory, updateMobileGroupMetadata } from '../storage';
 import { MobileRichDetails, fetchRichMobileDetails } from '../cinemetaDetails';
-import { MobileMetadataCandidate, searchMobileMetadataCandidates } from '../resolvers';
+import {
+  MobileMetadataCandidate,
+  cleanFixMatchQuery,
+  searchMobileMetadataCandidates,
+} from '../resolvers';
 import {
   cancelMobileDownload,
   pauseMobileDownload,
@@ -57,6 +63,63 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [fixQuery, setFixQuery] = useState(group.title);
   const [fixResults, setFixResults] = useState<MobileMetadataCandidate[]>([]);
   const [fixSearching, setFixSearching] = useState(false);
+  const [fixError, setFixError] = useState<string | null>(null);
+  const [fixSearchedQuery, setFixSearchedQuery] = useState<string | null>(null);
+  const [fixNeedsPrompt, setFixNeedsPrompt] = useState(false);
+  const searchSeqRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  const runFixMatchSearch = async (rawQuery: string) => {
+    const cleaned = cleanFixMatchQuery(rawQuery);
+    if (!cleaned) {
+      setFixResults([]);
+      setFixError(null);
+      setFixSearchedQuery(null);
+      setFixNeedsPrompt(true);
+      return;
+    }
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
+    const seq = ++searchSeqRef.current;
+
+    setFixNeedsPrompt(false);
+    setFixError(null);
+    setFixSearching(true);
+    setFixSearchedQuery(cleaned);
+    try {
+      const res = await searchMobileMetadataCandidates(
+        cleaned,
+        group.isSeries ? 'series' : 'movie',
+        {
+          signal: ctrl.signal,
+          onEnrich: (updated) => {
+            if (seq !== searchSeqRef.current) return;
+            setFixResults((prev) =>
+              prev.map((item) => (item.id === updated.id ? updated : item))
+            );
+          },
+        }
+      );
+      if (seq === searchSeqRef.current) {
+        setFixResults(res);
+      }
+    } catch (err: unknown) {
+      if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
+      setFixResults([]);
+      setFixError('Search failed — check your connection and try again.');
+    } finally {
+      if (seq === searchSeqRef.current) {
+        setFixSearching(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!showFixMatch) {
+      searchAbortRef.current?.abort();
+    }
+  }, [showFixMatch]);
   const [customPosterUrl, setCustomPosterUrl] = useState(group.poster_url || '');
   const [snapSec, setSnapSec] = useState('50');
   const [capturingSnap, setCapturingSnap] = useState(false);
@@ -270,10 +333,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             <TouchableOpacity
               style={styles.actionBtn}
               onPress={() => {
-                setFixQuery(group.title);
+                const cleaned = cleanFixMatchQuery(group.title);
+                setFixQuery(cleaned);
                 setCustomPosterUrl(group.poster_url || '');
                 setFixResults([]);
+                setFixError(null);
+                setFixSearchedQuery(null);
                 setShowFixMatch(true);
+                if (cleaned) {
+                  void runFixMatchSearch(cleaned);
+                } else {
+                  setFixNeedsPrompt(true);
+                }
               }}
             >
               <Ionicons name="color-wand-outline" size={22} color="#fff" />
@@ -464,173 +535,211 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         </View>
       </ScrollView>
 
-      <Modal visible={showFixMatch} transparent animationType="slide" onRequestClose={() => setShowFixMatch(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: '#141414', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, maxHeight: '85%', borderTopWidth: 1, borderColor: '#262626' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Ionicons name="color-wand" size={20} color="#E50914" />
-                <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800' }}>Fix Match &amp; Poster</Text>
+      {showFixMatch && (
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'flex-end', zIndex: 50 },
+          ]}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={{ flex: 1, justifyContent: 'flex-end' }}
+          >
+            <View
+              style={{
+                backgroundColor: '#141414',
+                borderTopLeftRadius: 20,
+                borderTopRightRadius: 20,
+                padding: 20,
+                maxHeight: '88%',
+                borderTopWidth: 1,
+                borderColor: '#262626',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="color-wand" size={20} color="#E50914" />
+                  <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800' }}>Fix Match &amp; Poster</Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowFixMatch(false)}>
+                  <Ionicons name="close" size={24} color="#aaa" />
+                </TouchableOpacity>
               </View>
-              <TouchableOpacity onPress={() => setShowFixMatch(false)}>
-                <Ionicons name="close" size={24} color="#aaa" />
-              </TouchableOpacity>
-            </View>
 
-            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
-              <TextInput
-                style={{ flex: 1, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: '#333', fontSize: 14 }}
-                placeholder="Search title on IMDb..."
-                placeholderTextColor="#666"
-                value={fixQuery}
-                onChangeText={setFixQuery}
-              />
-              <TouchableOpacity
-                style={{ backgroundColor: '#E50914', borderRadius: 10, paddingHorizontal: 16, justifyContent: 'center' }}
-                disabled={fixSearching}
-                onPress={async () => {
-                  if (!fixQuery.trim()) return;
-                  setFixSearching(true);
-                  try {
-                    const res = await searchMobileMetadataCandidates(
-                      fixQuery.trim(),
-                      group.isSeries ? 'series' : 'movie'
-                    );
-                    setFixResults(res);
-                  } finally {
-                    setFixSearching(false);
-                  }
-                }}
-              >
-                {fixSearching ? (
-                  <ActivityIndicator size="small" color="#fff" />
-                ) : (
-                  <Text style={{ color: '#fff', fontWeight: '700' }}>Search</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-
-            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
-              <TextInput
-                style={{ flex: 1, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: '#333', fontSize: 13 }}
-                placeholder="Or paste custom poster URL (https://...)"
-                placeholderTextColor="#666"
-                value={customPosterUrl}
-                onChangeText={setCustomPosterUrl}
-                autoCapitalize="none"
-              />
-              <TouchableOpacity
-                style={{ backgroundColor: '#262626', borderRadius: 10, paddingHorizontal: 14, justifyContent: 'center', borderWidth: 1, borderColor: '#444' }}
-                onPress={async () => {
-                  const url = customPosterUrl.trim();
-                  if (!url) {
-                    Alert.alert('Poster URL', 'Paste a valid image URL first.');
-                    return;
-                  }
-                  const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
-                  await updateMobileGroupMetadata(ids, { poster_url: url, backdrop_url: url });
-                  await onMetadataUpdated?.();
-                  setShowFixMatch(false);
-                }}
-              >
-                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Save URL</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14, alignItems: 'center' }}>
-              <TextInput
-                style={{ width: 64, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: '#333', fontSize: 13, textAlign: 'center' }}
-                keyboardType="numeric"
-                value={snapSec}
-                onChangeText={setSnapSec}
-              />
-              <Text style={{ color: '#9ca3af', fontSize: 12 }}>sec</Text>
-              <TouchableOpacity
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#1f2937', borderRadius: 10, paddingVertical: 10, borderWidth: 1, borderColor: '#374151' }}
-                disabled={capturingSnap}
-                onPress={async () => {
-                  const mod = NativeModules.LocalStreamProxy;
-                  if (!mod?.captureSnapshot) {
-                    Alert.alert('Snapshot Unavailable', 'Native video snapshot requires the installed APK.');
-                    return;
-                  }
-                  const targetItem = group.isSeries ? group.episodes[0] || group.primaryItem : activeMovieItem;
-                  const sec = Math.max(1, parseInt(snapSec, 10) || 50);
-                  setCapturingSnap(true);
-                  let stopProxy: (() => void) | null = null;
-                  try {
-                    let sourceUrl = targetItem.offline_uri || targetItem.stream_url;
-                    if (!targetItem.offline_uri && targetItem.stream_url?.startsWith('tg://')) {
-                      const { startMobileTelegramStream } = await import('../telegram');
-                      const proxy = await startMobileTelegramStream(targetItem.stream_url);
-                      if (!proxy) throw new Error('Telegram stream proxy unavailable.');
-                      sourceUrl = proxy.streamUrl;
-                      stopProxy = proxy.stop;
-                    }
-                    const destPath = `${FileSystem.documentDirectory}snap_${targetItem.id}_${sec}_${Date.now()}.jpg`;
-                    const savedUri: string = await mod.captureSnapshot(sourceUrl, sec, destPath);
-                    const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
-                    await updateMobileGroupMetadata(ids, { poster_url: savedUri, backdrop_url: savedUri });
-                    await onMetadataUpdated?.();
-                    setShowFixMatch(false);
-                  } catch (err: unknown) {
-                    Alert.alert('Snapshot Failed', err instanceof Error ? err.message : 'Could not capture frame.');
-                  } finally {
-                    stopProxy?.();
-                    setCapturingSnap(false);
-                  }
-                }}
-              >
-                {capturingSnap ? (
-                  <ActivityIndicator size="small" color="#fff" />
-                ) : (
-                  <>
-                    <Ionicons name="camera-outline" size={16} color="#fff" />
-                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Use Video Snapshot (~50s)</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView style={{ maxHeight: 340 }}>
-              {fixResults.map((c) => (
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                <TextInput
+                  style={{ flex: 1, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: '#333', fontSize: 14 }}
+                  placeholder="Search title on IMDb..."
+                  placeholderTextColor="#666"
+                  returnKeyType="search"
+                  value={fixQuery}
+                  onChangeText={(t) => {
+                    setFixQuery(t);
+                    if (fixNeedsPrompt && t.trim()) setFixNeedsPrompt(false);
+                  }}
+                  onSubmitEditing={() => void runFixMatchSearch(fixQuery)}
+                />
                 <TouchableOpacity
-                  key={c.id}
-                  style={{ flexDirection: 'row', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#222', alignItems: 'center' }}
+                  style={{ backgroundColor: '#E50914', borderRadius: 10, paddingHorizontal: 16, justifyContent: 'center' }}
+                  disabled={fixSearching}
+                  onPress={() => void runFixMatchSearch(fixQuery)}
+                >
+                  {fixSearching ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Text style={{ color: '#fff', fontWeight: '700' }}>Search</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+                <TextInput
+                  style={{ flex: 1, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: '#333', fontSize: 13 }}
+                  placeholder="Or paste custom poster URL (https://...)"
+                  placeholderTextColor="#666"
+                  value={customPosterUrl}
+                  onChangeText={setCustomPosterUrl}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity
+                  style={{ backgroundColor: '#262626', borderRadius: 10, paddingHorizontal: 14, justifyContent: 'center', borderWidth: 1, borderColor: '#444' }}
                   onPress={async () => {
+                    const url = customPosterUrl.trim();
+                    if (!url) {
+                      Alert.alert('Poster URL', 'Paste a valid image URL first.');
+                      return;
+                    }
                     const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
-                    await updateMobileGroupMetadata(ids, {
-                      ...(group.isSeries ? { series_title: c.title } : { title: c.title }),
-                      poster_url: c.poster_url,
-                      backdrop_url: c.backdrop_url,
-                      overview: c.overview,
-                      genres: c.genres,
-                      year: c.year,
-                    });
+                    await updateMobileGroupMetadata(ids, { poster_url: url, backdrop_url: url });
                     await onMetadataUpdated?.();
                     setShowFixMatch(false);
                   }}
                 >
-                  {c.poster_url ? (
-                    <Image source={{ uri: c.poster_url }} style={{ width: 48, height: 70, borderRadius: 6, backgroundColor: '#222' }} />
-                  ) : (
-                    <View style={{ width: 48, height: 70, borderRadius: 6, backgroundColor: '#222', alignItems: 'center', justifyContent: 'center' }}>
-                      <Ionicons name="film-outline" size={20} color="#666" />
-                    </View>
-                  )}
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>{c.title}</Text>
-                    <Text style={{ color: '#9ca3af', fontSize: 12, marginTop: 2 }}>
-                      {[c.year, c.genres].filter(Boolean).join(' • ') || c.id}
-                    </Text>
-                  </View>
-                  <Ionicons name="checkmark-circle-outline" size={22} color="#E50914" />
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Save URL</Text>
                 </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14, alignItems: 'center' }}>
+                <TextInput
+                  style={{ width: 64, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: '#333', fontSize: 13, textAlign: 'center' }}
+                  keyboardType="numeric"
+                  value={snapSec}
+                  onChangeText={setSnapSec}
+                />
+                <Text style={{ color: '#9ca3af', fontSize: 12 }}>sec</Text>
+                <TouchableOpacity
+                  style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#1f2937', borderRadius: 10, paddingVertical: 10, borderWidth: 1, borderColor: '#374151' }}
+                  disabled={capturingSnap}
+                  onPress={async () => {
+                    const mod = NativeModules.LocalStreamProxy;
+                    if (!mod?.captureSnapshot) {
+                      Alert.alert('Snapshot Unavailable', 'Native video snapshot requires the installed APK.');
+                      return;
+                    }
+                    const targetItem = group.isSeries ? group.episodes[0] || group.primaryItem : activeMovieItem;
+                    const sec = Math.max(1, parseInt(snapSec, 10) || 50);
+                    setCapturingSnap(true);
+                    let stopProxy: (() => void) | null = null;
+                    try {
+                      let sourceUrl = targetItem.offline_uri || targetItem.stream_url;
+                      if (!targetItem.offline_uri && targetItem.stream_url?.startsWith('tg://')) {
+                        const { startMobileTelegramStream } = await import('../telegram');
+                        const proxy = await startMobileTelegramStream(targetItem.stream_url);
+                        if (!proxy) throw new Error('Telegram stream proxy unavailable.');
+                        sourceUrl = proxy.streamUrl;
+                        stopProxy = proxy.stop;
+                      }
+                      const destPath = `${FileSystem.documentDirectory}snap_${targetItem.id}_${sec}_${Date.now()}.jpg`;
+                      const savedUri: string = await mod.captureSnapshot(sourceUrl, sec, destPath);
+                      const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
+                      await updateMobileGroupMetadata(ids, { poster_url: savedUri, backdrop_url: savedUri });
+                      await onMetadataUpdated?.();
+                      setShowFixMatch(false);
+                    } catch (err: unknown) {
+                      Alert.alert('Snapshot Failed', err instanceof Error ? err.message : 'Could not capture frame.');
+                    } finally {
+                      stopProxy?.();
+                      setCapturingSnap(false);
+                    }
+                  }}
+                >
+                  {capturingSnap ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <>
+                      <Ionicons name="camera-outline" size={16} color="#fff" />
+                      <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Use Video Snapshot (~50s)</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">
+                {fixSearching && fixResults.length === 0 ? (
+                  <View style={{ paddingVertical: 28, alignItems: 'center', gap: 8 }}>
+                    <ActivityIndicator size="small" color="#E50914" />
+                    <Text style={{ color: '#9ca3af', fontSize: 13 }}>Searching IMDb...</Text>
+                  </View>
+                ) : fixError ? (
+                  <View style={{ paddingVertical: 20, alignItems: 'center', gap: 8 }}>
+                    <Text style={{ color: '#f87171', fontSize: 13, textAlign: 'center' }}>{fixError}</Text>
+                    <TouchableOpacity
+                      style={{ backgroundColor: '#262626', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 8 }}
+                      onPress={() => void runFixMatchSearch(fixQuery)}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 12.5, fontWeight: '700' }}>Try Again</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : fixNeedsPrompt ? (
+                  <Text style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
+                    Type a movie or series title above to search IMDb.
+                  </Text>
+                ) : fixSearchedQuery && fixResults.length === 0 ? (
+                  <Text style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
+                    No results for &apos;{fixSearchedQuery}&apos;
+                  </Text>
+                ) : (
+                  fixResults.map((c) => (
+                    <TouchableOpacity
+                      key={c.id}
+                      style={{ flexDirection: 'row', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#222', alignItems: 'center' }}
+                      onPress={async () => {
+                        const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
+                        await updateMobileGroupMetadata(ids, {
+                          ...(group.isSeries ? { series_title: c.title } : { title: c.title }),
+                          poster_url: c.poster_url,
+                          backdrop_url: c.backdrop_url,
+                          overview: c.overview,
+                          genres: c.genres,
+                          year: c.year,
+                        });
+                        await onMetadataUpdated?.();
+                        setShowFixMatch(false);
+                      }}
+                    >
+                      {c.poster_url ? (
+                        <Image source={{ uri: c.poster_url }} style={{ width: 48, height: 70, borderRadius: 6, backgroundColor: '#222' }} />
+                      ) : (
+                        <View style={{ width: 48, height: 70, borderRadius: 6, backgroundColor: '#222', alignItems: 'center', justifyContent: 'center' }}>
+                          <Ionicons name="film-outline" size={20} color="#666" />
+                        </View>
+                      )}
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>{c.title}</Text>
+                        <Text style={{ color: '#9ca3af', fontSize: 12, marginTop: 2 }}>
+                          {[c.year, c.genres].filter(Boolean).join(' • ') || c.id}
+                        </Text>
+                      </View>
+                      <Ionicons name="checkmark-circle-outline" size={22} color="#E50914" />
+                    </TouchableOpacity>
+                  ))
+                )}
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
         </View>
-      </Modal>
+      )}
     </Modal>
   );
 };

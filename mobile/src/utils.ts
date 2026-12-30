@@ -20,10 +20,16 @@ export function stripSeriesSeasonSuffix(raw: string): string {
     .trim();
 }
 
+const LEADING_TAG_RE =
+  /^(?:1080p|720p|480p|2160p|4k|uhd|hdr|web-?dl|webrip|hdrip|bluray|brrip|dvdrip|hdts|hdtc|camrip|x264|x265|hevc|h\.?264|h\.?265|aac|ddp|eac3|ac3|dts|dual\s*audio|multi\s*audio|hindi|english|tamil|telugu|malayalam|kannada|bengali|punjabi|dubbed|subbed|esub|hc|unrated|uncensored|exclusive|trailer|teaser)\b[\s\-–—:|.]*/i;
+
+const TRAILING_TAG_RE =
+  /\b(?:1080p|720p|480p|2160p|4k|web-?dl|webrip|hdrip|bluray|brrip|dvdrip|hdts|hdtc|camrip|x264|x265|hevc|aac|ddp|eac3|ac3|dts|dual\s*audio|hindi|english|tamil|telugu|malayalam|esub|hc|unrated|uncensored|exclusive|trailer|teaser)\b.*$/gi;
+
 export function cleanMobileTitle(raw: string): string {
-  return raw
+  let s = raw
     .replace(/\.[a-z0-9]{2,4}$/i, '')
-    .replace(/^\s*(?:join\s+)?@[^-–—:|]{1,45}[-–—:|]+\s*/gi, ' ')
+    .replace(/^\s*(?:join\s+)?@\S+\s*[-–—:|]*\s*/gi, ' ')
     .replace(/@\S+/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\[[^\]]*$/g, ' ')
@@ -33,10 +39,70 @@ export function cleanMobileTitle(raw: string): string {
     .replace(/[._]+/g, ' ')
     .replace(/\b(?:a\.?\s*k\.?\s*a\.?)\b.*$/gi, ' ')
     .replace(/(?<=\S\s+)(?:19|20)\d{2}\b.*$/g, ' ')
-    .replace(/\b(?:1080p|720p|480p|2160p|4k|web-?dl|webrip|hdrip|bluray|brrip|dvdrip|hdts|hdtc|camrip|x264|x265|hevc|aac|ddp|eac3|ac3|dts|dual\s*audio|hindi|english|tamil|telugu|malayalam|esub|hc|unrated|uncensored|exclusive|trailer|teaser)\b.*$/gi, ' ')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '')
     .trim();
+
+  // Strip leading quality/language tokens so "1080p Mistry" or "Hindi Dubbed Mistry" keeps "Mistry"
+  let prev = '';
+  while (s && s !== prev) {
+    prev = s;
+    s = s.replace(LEADING_TAG_RE, '').trim();
+  }
+
+  // Only strip from trailing keyword to end if a non-empty title remains before it
+  const strippedTrailing = s.replace(TRAILING_TAG_RE, '').replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '').trim();
+  if (strippedTrailing.length > 0) {
+    s = strippedTrailing;
+  }
+
+  return s.replace(/\s{2,}/g, ' ').replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '').trim();
+}
+
+export function lightlyDenoiseFilename(fileName: string): string {
+  return fileName
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function resolveTelegramBrowseTitle(
+  parsedTitle: string,
+  fileName: string,
+  captionText: string,
+  msgId: number
+): string {
+  const cleanParsed = parsedTitle.trim();
+  if (cleanParsed && !/^untitled$/i.test(cleanParsed)) {
+    return cleanParsed;
+  }
+
+  const rawBase = lightlyDenoiseFilename(fileName);
+  if (rawBase && !/^tg\s+\d+$/i.test(rawBase) && !/^untitled$/i.test(rawBase)) {
+    return rawBase;
+  }
+
+  if (captionText) {
+    const labeled = captionText.match(/^(?:Title|TV Series|Series|Movie|Name)\s*:\s*(.+)$/im)?.[1]?.trim();
+    if (labeled) {
+      const cleanedLabel = cleanMobileTitle(labeled) || labeled;
+      if (cleanedLabel && !/^untitled$/i.test(cleanedLabel)) return cleanedLabel;
+    }
+
+    const lines = captionText.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/^https?:\/\//i.test(line)) continue;
+      if (/^(@\S+\s*)+$/.test(line)) continue;
+      if (/^(#\S+\s*)+$/.test(line)) continue;
+      const candidate = cleanMobileTitle(line);
+      if (candidate && candidate.length >= 2 && !/^untitled$/i.test(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  return `Video #${msgId}`;
 }
 
 export function parseMobileFilename(
@@ -59,7 +125,7 @@ export function parseMobileFilename(
   let seriesTitle: string | null = null;
   let seasonNumber: number | null = null;
   let episodeNumber: number | null = null;
-  let title = cleanMobileTitle(fileName) || 'Untitled';
+  let title = cleanMobileTitle(fileName) || lightlyDenoiseFilename(fileName) || 'Video';
 
   if (sxeMatch) {
     mediaType = 'episode';
