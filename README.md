@@ -33,6 +33,9 @@
   <a href="https://github.com/Vivek-PawarCG/LocalBinge/releases/latest"><img alt="Download Android APK" src="https://img.shields.io/badge/Download_Android_APK-3DDC84?style=for-the-badge&logo=android&logoColor=black"></a>
 </p>
 
+> [!NOTE]
+> **Platform Status:** The **Desktop app (Windows &amp; Linux)** is **fully stable** and ready for daily use. The **Android app** is still in **active development and testing** — core playback, Telegram streaming, and UI features are being actively refined.
+
 > [!WARNING]
 > **Windows SmartScreen notice:** Because releases are not yet signed with a paid EV code-signing certificate, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway** to install. Every binary is built transparently from source by [GitHub Actions](https://github.com/Vivek-PawarCG/LocalBinge/actions).
 
