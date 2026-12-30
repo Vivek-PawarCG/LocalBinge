@@ -22,8 +22,11 @@ import { detectMobileQuality } from '../utils';
 import { updateMobileCategory, updateMobileGroupMetadata } from '../storage';
 import { MobileRichDetails, fetchRichMobileDetails } from '../cinemetaDetails';
 import {
+  FIX_MATCH_SOURCE_LABELS,
+  FixMatchSource,
   MobileMetadataCandidate,
   cleanFixMatchQuery,
+  enrichCandidateByImdbId,
   searchMobileMetadataCandidates,
 } from '../resolvers';
 import {
@@ -64,16 +67,28 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [fixResults, setFixResults] = useState<MobileMetadataCandidate[]>([]);
   const [fixSearching, setFixSearching] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
+  const [fixFailedBanner, setFixFailedBanner] = useState<string | null>(null);
+  const [fixSourceFilter, setFixSourceFilter] = useState<'all' | FixMatchSource>('all');
+  const [fixAvailableSources, setFixAvailableSources] = useState<FixMatchSource[]>([]);
+  const [applyingCandidateId, setApplyingCandidateId] = useState<string | null>(null);
   const [fixSearchedQuery, setFixSearchedQuery] = useState<string | null>(null);
   const [fixNeedsPrompt, setFixNeedsPrompt] = useState(false);
   const searchSeqRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
+
+  const visibleFixResults = useMemo(() => {
+    if (fixSourceFilter === 'all') return fixResults;
+    return fixResults.filter(
+      (c) => c.source === fixSourceFilter || c.sources.includes(fixSourceFilter)
+    );
+  }, [fixResults, fixSourceFilter]);
 
   const runFixMatchSearch = async (rawQuery: string) => {
     const cleaned = cleanFixMatchQuery(rawQuery);
     if (!cleaned) {
       setFixResults([]);
       setFixError(null);
+      setFixFailedBanner(null);
       setFixSearchedQuery(null);
       setFixNeedsPrompt(true);
       return;
@@ -85,6 +100,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
     setFixNeedsPrompt(false);
     setFixError(null);
+    setFixFailedBanner(null);
     setFixSearching(true);
     setFixSearchedQuery(cleaned);
     try {
@@ -92,19 +108,26 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         cleaned,
         group.isSeries ? 'series' : 'movie',
         {
+          hintYear: group.year,
           signal: ctrl.signal,
-          onEnrich: (updated) => {
-            if (seq !== searchSeqRef.current) return;
-            setFixResults((prev) =>
-              prev.map((item) => (item.id === updated.id ? updated : item))
-            );
-          },
         }
       );
-      if (seq === searchSeqRef.current) {
-        setFixResults(res);
+      if (seq !== searchSeqRef.current) return;
+      setFixAvailableSources(res.availableSources);
+      if (res.succeededSources.length === 0 && res.failedSources.length > 0) {
+        setFixResults([]);
+        setFixError(
+          `Search failed — ${res.failedSources.map((f) => `${f.label} ${f.reason}`).join(' · ')}`
+        );
+      } else {
+        setFixResults(res.candidates);
+        if (res.failedSources.length > 0) {
+          setFixFailedBanner(
+            res.failedSources.map((f) => `${f.label} ${f.reason}`).join(' · ')
+          );
+        }
       }
-    } catch (err: unknown) {
+    } catch {
       if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
       setFixResults([]);
       setFixError('Search failed — check your connection and try again.');
@@ -570,7 +593,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
                 <TextInput
                   style={{ flex: 1, backgroundColor: '#1f1f1f', color: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: '#333', fontSize: 14 }}
-                  placeholder="Search title on IMDb..."
+                  placeholder="Search title (IMDb, Cinemeta, AniList...)..."
                   placeholderTextColor="#666"
                   returnKeyType="search"
                   value={fixQuery}
@@ -675,11 +698,56 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </TouchableOpacity>
               </View>
 
-              <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 12, maxHeight: 34 }}
+                contentContainerStyle={{ gap: 6, alignItems: 'center' }}
+              >
+                {(
+                  [
+                    'all',
+                    ...(fixAvailableSources.length > 0
+                      ? fixAvailableSources
+                      : group.isSeries
+                        ? (['imdb', 'cinemeta', 'tvmaze', 'anilist'] as FixMatchSource[])
+                        : (['imdb', 'cinemeta', 'anilist'] as FixMatchSource[])),
+                  ] as Array<'all' | FixMatchSource>
+                ).map((src) => {
+                  const active = fixSourceFilter === src;
+                  const label = src === 'all' ? 'All' : FIX_MATCH_SOURCE_LABELS[src];
+                  return (
+                    <TouchableOpacity
+                      key={src}
+                      onPress={() => setFixSourceFilter(src)}
+                      style={{
+                        paddingHorizontal: 11,
+                        paddingVertical: 5,
+                        borderRadius: 999,
+                        backgroundColor: active ? '#E50914' : '#1f1f1f',
+                        borderWidth: 1,
+                        borderColor: active ? '#E50914' : '#333',
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 12, fontWeight: active ? '700' : '500' }}>
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              {fixFailedBanner ? (
+                <Text style={{ color: '#fbbf24', fontSize: 11.5, marginBottom: 8 }}>
+                  Partial results ({fixFailedBanner})
+                </Text>
+              ) : null}
+
+              <ScrollView style={{ maxHeight: 300 }} keyboardShouldPersistTaps="handled">
                 {fixSearching && fixResults.length === 0 ? (
                   <View style={{ paddingVertical: 28, alignItems: 'center', gap: 8 }}>
                     <ActivityIndicator size="small" color="#E50914" />
-                    <Text style={{ color: '#9ca3af', fontSize: 13 }}>Searching IMDb...</Text>
+                    <Text style={{ color: '#9ca3af', fontSize: 13 }}>Searching sources...</Text>
                   </View>
                 ) : fixError ? (
                   <View style={{ paddingVertical: 20, alignItems: 'center', gap: 8 }}>
@@ -693,29 +761,43 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   </View>
                 ) : fixNeedsPrompt ? (
                   <Text style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
-                    Type a movie or series title above to search IMDb.
+                    Type a movie or series title above to search.
                   </Text>
                 ) : fixSearchedQuery && fixResults.length === 0 ? (
                   <Text style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
                     No results for &apos;{fixSearchedQuery}&apos;
                   </Text>
+                ) : fixResults.length > 0 && visibleFixResults.length === 0 ? (
+                  <Text style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
+                    No {fixSourceFilter === 'all' ? '' : `${FIX_MATCH_SOURCE_LABELS[fixSourceFilter]} `}results for &apos;{fixSearchedQuery || fixQuery}&apos;
+                  </Text>
                 ) : (
-                  fixResults.map((c) => (
+                  visibleFixResults.map((c) => (
                     <TouchableOpacity
-                      key={c.id}
+                      key={`${c.source}_${c.id}`}
+                      disabled={applyingCandidateId !== null}
                       style={{ flexDirection: 'row', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#222', alignItems: 'center' }}
                       onPress={async () => {
-                        const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
-                        await updateMobileGroupMetadata(ids, {
-                          ...(group.isSeries ? { series_title: c.title } : { title: c.title }),
-                          poster_url: c.poster_url,
-                          backdrop_url: c.backdrop_url,
-                          overview: c.overview,
-                          genres: c.genres,
-                          year: c.year,
-                        });
-                        await onMetadataUpdated?.();
-                        setShowFixMatch(false);
+                        setApplyingCandidateId(c.id);
+                        try {
+                          const enriched = await enrichCandidateByImdbId(
+                            c,
+                            group.isSeries ? 'series' : 'movie'
+                          );
+                          const ids = group.isSeries ? group.episodes.map((e) => e.id) : group.versions.map((v) => v.id);
+                          await updateMobileGroupMetadata(ids, {
+                            ...(group.isSeries ? { series_title: enriched.title } : { title: enriched.title }),
+                            poster_url: enriched.poster_url,
+                            backdrop_url: enriched.backdrop_url,
+                            overview: enriched.overview,
+                            genres: enriched.genres,
+                            year: enriched.year,
+                          });
+                          await onMetadataUpdated?.();
+                          setShowFixMatch(false);
+                        } finally {
+                          setApplyingCandidateId(null);
+                        }
                       }}
                     >
                       {c.poster_url ? (
@@ -726,12 +808,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         </View>
                       )}
                       <View style={{ flex: 1 }}>
-                        <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>{c.title}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14, flexShrink: 1 }}>{c.title}</Text>
+                          <View style={{ backgroundColor: '#262626', borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, borderWidth: 1, borderColor: '#3a3a3a' }}>
+                            <Text style={{ color: '#d4d4d4', fontSize: 10, fontWeight: '700' }}>
+                              {FIX_MATCH_SOURCE_LABELS[c.source]}
+                            </Text>
+                          </View>
+                        </View>
                         <Text style={{ color: '#9ca3af', fontSize: 12, marginTop: 2 }}>
-                          {[c.year, c.genres].filter(Boolean).join(' • ') || c.id}
+                          {[c.year, c.genres].filter(Boolean).join(' • ') || c.imdbId || c.id}
                         </Text>
                       </View>
-                      <Ionicons name="checkmark-circle-outline" size={22} color="#E50914" />
+                      {applyingCandidateId === c.id ? (
+                        <ActivityIndicator size="small" color="#E50914" />
+                      ) : (
+                        <Ionicons name="checkmark-circle-outline" size={22} color="#E50914" />
+                      )}
                     </TouchableOpacity>
                   ))
                 )}

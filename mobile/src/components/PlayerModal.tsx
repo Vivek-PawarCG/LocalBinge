@@ -17,16 +17,50 @@ interface PlayerModalProps {
   onFallbackDownload?: () => void;
 }
 
+const MAX_TG_RETRIES = 2;
+
+function formatPlayerError(raw: string | undefined, isTg: boolean): string {
+  if (
+    raw &&
+    /java\.net|ProtocolException|unexpected end of stream|Source error/i.test(raw)
+  ) {
+    return isTg
+      ? 'Connection interrupted — tap Download & Play Locally, or try again.'
+      : 'Connection interrupted — please try again.';
+  }
+  return raw || 'Playback failed (unsupported codec or unreachable stream).';
+}
+
+function isRetryableTgSourceError(raw: string | undefined): boolean {
+  if (!raw) return false;
+  return /java\.net|ProtocolException|unexpected end of stream|Source error/i.test(raw);
+}
+
 const PlayerBody: React.FC<{
   media: MobileMediaItem;
   source: VideoSource;
+  initialPosition: number;
+  isTg: boolean;
+  canAutoRetry: boolean;
+  onAutoRetry: (pos: number) => void;
   onClose: (position: number, duration: number) => void;
   onFallbackDownload?: () => void;
-}> = ({ media, source, onClose, onFallbackDownload }) => {
-  const [pos, setPos] = useState(media.position || 0);
+}> = ({
+  media,
+  source,
+  initialPosition,
+  isTg,
+  canAutoRetry,
+  onAutoRetry,
+  onClose,
+  onFallbackDownload,
+}) => {
+  const [pos, setPos] = useState(initialPosition || 0);
   const [dur, setDur] = useState(media.duration || 0);
   const [playerErr, setPlayerErr] = useState<string | null>(null);
   const [isLandscape, setIsLandscape] = useState(false);
+  const lastPosRef = React.useRef(initialPosition || 0);
+  const retriedRef = React.useRef(false);
 
   const toggleLandscape = () => {
     const next = !isLandscape;
@@ -42,34 +76,46 @@ const PlayerBody: React.FC<{
 
   const player = useVideoPlayer(source, (p) => {
     p.loop = false;
-    if (media.position > 5) {
-      p.currentTime = media.position;
+    if (initialPosition > 1) {
+      p.currentTime = initialPosition;
     }
     p.play();
   });
 
   useEffect(() => {
-    const streamMatch = media.stream_url.match(/^http:\/\/127\.0\.0\.1:\d+\/stream\/([^?]+)/);
+    const sourceUri =
+      typeof source === 'object' && source !== null && 'uri' in source && typeof source.uri === 'string'
+        ? source.uri
+        : media.stream_url;
+    const streamMatch = sourceUri.match(/^http:\/\/127\.0\.0\.1:\d+\/stream\/([^?]+)/);
     const streamId = streamMatch ? streamMatch[1] : null;
+    const handleStreamFailure = (rawMsg: string | undefined) => {
+      if (isTg && canAutoRetry && !retriedRef.current && isRetryableTgSourceError(rawMsg)) {
+        retriedRef.current = true;
+        onAutoRetry(lastPosRef.current);
+        return;
+      }
+      setPlayerErr(formatPlayerError(rawMsg, isTg));
+    };
+
     const unsubProxyErr = streamId
       ? subscribeTelegramProxyError(streamId, (msg) => {
-          setPlayerErr(msg);
+          handleStreamFailure(msg);
         })
       : () => {};
 
     const statusSub = player.addListener('statusChange', (ev) => {
       if (ev.status === 'error') {
         const proxyErr = streamId ? getTelegramProxyError(streamId) : undefined;
-        setPlayerErr(
-          proxyErr ||
-            ev.error?.message ||
-            'Playback failed (unsupported codec or unreachable stream).'
-        );
+        handleStreamFailure(proxyErr || ev.error?.message);
       }
     });
     const sub = setInterval(() => {
       try {
-        if (Number.isFinite(player.currentTime)) setPos(player.currentTime);
+        if (Number.isFinite(player.currentTime)) {
+          lastPosRef.current = player.currentTime;
+          setPos(player.currentTime);
+        }
         if (Number.isFinite(player.duration) && player.duration > 0) setDur(player.duration);
       } catch {
         // Ignore disposed player
@@ -81,7 +127,7 @@ const PlayerBody: React.FC<{
       clearInterval(sub);
       ScreenOrientation.unlockAsync().catch(() => {});
     };
-  }, [player, media.stream_url]);
+  }, [player, media.stream_url, source, isTg, canAutoRetry, onAutoRetry]);
 
   const handleClose = () => {
     let finalPos = pos;
@@ -174,11 +220,32 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
     needsTbResolve ? null : buildDirectSource()
   );
   const [resolveErr, setResolveErr] = useState<string | null>(null);
+  const [tgRetryCount, setTgRetryCount] = useState(0);
+  const [tgRetryKey, setTgRetryKey] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [resumePosition, setResumePosition] = useState(media.position || 0);
+
+  const handleTgAutoRetry = React.useCallback((lastPos: number) => {
+    setResumePosition(lastPos);
+    setReconnecting(true);
+    setResolvedSource(null);
+    setResolveErr(null);
+    setTgRetryCount((c) => c + 1);
+    setTgRetryKey((k) => k + 1);
+  }, []);
+
+  useEffect(() => {
+    setTgRetryCount(0);
+    setTgRetryKey(0);
+    setReconnecting(false);
+    setResumePosition(media.position || 0);
+  }, [media.stream_url, media.offline_uri]);
 
   useEffect(() => {
     if (!needsTbResolve) {
       setResolvedSource(buildDirectSource());
       setResolveErr(null);
+      setReconnecting(false);
       return;
     }
     let cancelled = false;
@@ -194,6 +261,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
             return;
           }
           if (!res) {
+            setReconnecting(false);
             if (onFallbackDownload) {
               onFallbackDownload();
               return;
@@ -202,10 +270,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
             return;
           }
           tgStop = res.stop;
+          setReconnecting(false);
           setResolvedSource({ uri: res.streamUrl, contentType: 'progressive' });
         })
         .catch((err: unknown) => {
           if (cancelled) return;
+          setReconnecting(false);
           if (
             err instanceof Error &&
             err.name === 'TelegramUnsupportedStreamError' &&
@@ -214,9 +284,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
             onFallbackDownload();
             return;
           }
+          const raw = err instanceof Error ? err.message : '';
           setResolveErr(
-            err instanceof Error && err.message
-              ? `Telegram stream failed: ${err.message}`
+            raw
+              ? formatPlayerError(`Telegram stream failed: ${raw}`, true)
               : 'Could not stream Telegram video.'
           );
         });
@@ -252,19 +323,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
     return () => {
       cancelled = true;
     };
-  }, [media.offline_uri, media.stream_url, media.profile_id, needsTbResolve]);
+  }, [media.offline_uri, media.stream_url, media.profile_id, needsTbResolve, tgRetryKey]);
 
   return (
     <Modal
       visible
       animationType="fade"
       supportedOrientations={['portrait', 'landscape']}
-      onRequestClose={() => onClose(media.position || 0, media.duration || 0)}
+      onRequestClose={() => onClose(resumePosition || 0, media.duration || 0)}
     >
       {resolvedSource ? (
         <PlayerBody
+          key={tgRetryKey}
           media={media}
           source={resolvedSource}
+          initialPosition={resumePosition}
+          isTg={isTg}
+          canAutoRetry={isTg && tgRetryCount < MAX_TG_RETRIES}
+          onAutoRetry={handleTgAutoRetry}
           onClose={onClose}
           onFallbackDownload={onFallbackDownload}
         />
@@ -285,7 +361,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
                 )}
                 <TouchableOpacity
                   style={styles.stopBtn}
-                  onPress={() => onClose(media.position || 0, media.duration || 0)}
+                  onPress={() => onClose(resumePosition || 0, media.duration || 0)}
                 >
                   <Text style={styles.stopText}>Close</Text>
                 </TouchableOpacity>
@@ -295,7 +371,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({ media, onClose, onFall
             <>
               <ActivityIndicator size="large" color={isTg ? '#2AABEE' : '#38bdf8'} />
               <Text style={{ color: '#ccc', fontSize: 13 }}>
-                {isTg ? 'Connecting to Telegram...' : 'Resolving TeraBox stream...'}
+                {reconnecting
+                  ? 'Reconnecting…'
+                  : isTg
+                    ? 'Connecting to Telegram...'
+                    : 'Resolving TeraBox stream...'}
               </Text>
             </>
           )}

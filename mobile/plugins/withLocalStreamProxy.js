@@ -199,7 +199,7 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
         try {
             socket.use { sock ->
                 try {
-                    sock.soTimeout = 60000
+                    sock.soTimeout = 90000
                     val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
                     val requestLine = reader.readLine() ?: return
                     val parts = requestLine.split(" ")
@@ -272,42 +272,83 @@ class LocalStreamProxyModule(private val reactCtx: ReactApplicationContext) :
 
                     if (method == "HEAD") return
 
-                    val chunkSize = 512 * 1024L
+                    val chunkSize = 256 * 1024L
+                    val backoffs = longArrayOf(500L, 1000L, 2000L, 4000L)
                     var pos = start
                     while (pos <= end) {
-                        val toRead = minOf(chunkSize, (end - pos) + 1L).toInt()
-                        val reqId = UUID.randomUUID().toString()
-                        val future = CompletableFuture<ByteArray>()
-                        pending[reqId] = future
+                        var remaining = minOf(chunkSize, (end - pos) + 1L).toInt()
+                        var chunkPos = pos
+                        var attempt = 0
+                        var chunkFailedReason: String? = null
 
-                        val payload = Arguments.createMap().apply {
-                            putString("reqId", reqId)
-                            putString("streamId", streamId)
-                            putDouble("connId", connId.toDouble())
-                            putDouble("offset", pos.toDouble())
-                            putInt("length", toRead)
+                        while (remaining > 0 && liveConns.contains(connId) && streams.containsKey(streamId)) {
+                            val reqId = UUID.randomUUID().toString()
+                            val future = CompletableFuture<ByteArray>()
+                            pending[reqId] = future
+
+                            val payload = Arguments.createMap().apply {
+                                putString("reqId", reqId)
+                                putString("streamId", streamId)
+                                putDouble("connId", connId.toDouble())
+                                putDouble("offset", chunkPos.toDouble())
+                                putInt("length", remaining)
+                            }
+                            reactCtx
+                                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                                .emit("LocalStreamRead", payload)
+
+                            var gotBytes: ByteArray? = null
+                            var errMsg: String? = null
+                            try {
+                                gotBytes = future.get(90, TimeUnit.SECONDS)
+                            } catch (e: Exception) {
+                                pending.remove(reqId)
+                                errMsg = e.cause?.message ?: e.message ?: "Chunk read timeout/error"
+                            }
+
+                            if (gotBytes != null && gotBytes.isNotEmpty()) {
+                                out.write(gotBytes)
+                                out.flush()
+                                val written = gotBytes.size
+                                pos += written.toLong()
+                                chunkPos += written.toLong()
+                                remaining -= written
+                                attempt = 0
+                                chunkFailedReason = null
+                                if (remaining > 0) {
+                                    android.util.Log.w(
+                                        "LocalStreamProxy",
+                                        "Short chunk stream=\$streamId offset=\${chunkPos - written} requested=\${remaining + written} received=\$written; fetching remainder"
+                                    )
+                                }
+                            } else {
+                                attempt += 1
+                                val reason = errMsg ?: "empty chunk (0 bytes)"
+                                chunkFailedReason = reason
+                                android.util.Log.e(
+                                    "LocalStreamProxy",
+                                    "Chunk failed stream=\$streamId offset=\$chunkPos requested=\$remaining received=0 attempt=\$attempt/4 error=\$reason"
+                                )
+                                if (attempt >= 4 || !liveConns.contains(connId) || !streams.containsKey(streamId)) {
+                                    break
+                                }
+                                try {
+                                    Thread.sleep(backoffs[minOf(attempt - 1, backoffs.size - 1)])
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
                         }
-                        reactCtx
-                            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                            .emit("LocalStreamRead", payload)
 
-                        val bytes = try {
-                            future.get(60, TimeUnit.SECONDS)
-                        } catch (e: Exception) {
-                            pending.remove(reqId)
-                            val reason = e.cause?.message ?: e.message ?: "Chunk read timeout/error"
-                            android.util.Log.e("LocalStreamProxy", "Stream \$streamId aborted at offset \$pos: \$reason")
-                            emitProxyError(streamId, pos, reason)
+                        if (remaining > 0) {
+                            val finalReason = chunkFailedReason ?: "Connection or stream closed"
+                            android.util.Log.e(
+                                "LocalStreamProxy",
+                                "Stream \$streamId aborted at offset \$chunkPos (remaining=\$remaining): \$finalReason"
+                            )
+                            emitProxyError(streamId, chunkPos, finalReason)
                             break
                         }
-                        if (bytes.isEmpty()) {
-                            android.util.Log.e("LocalStreamProxy", "Stream \$streamId aborted at offset \$pos: empty chunk")
-                            emitProxyError(streamId, pos, "Telegram returned 0 bytes at offset \$pos")
-                            break
-                        }
-                        out.write(bytes)
-                        out.flush()
-                        pos += bytes.size.toLong()
                     }
                 } catch (_: Exception) {
                     // Socket closed or client disconnected

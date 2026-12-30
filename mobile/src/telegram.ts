@@ -90,7 +90,7 @@ async function getClient(): Promise<TelegramClient> {
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.6',
+    appVersion: '0.4.7',
   });
   await client.connect();
   activeClient = client;
@@ -135,7 +135,7 @@ export async function sendMobileTelegramCode(apiId: number, apiHash: string, pho
     useWSS: true,
     deviceModel: 'LocalBinge Android',
     systemVersion: 'Android 14',
-    appVersion: '0.4.6',
+    appVersion: '0.4.7',
   });
   await client.connect();
   const res = await client.sendCode({ apiId, apiHash: pendingApiHash }, pendingPhone);
@@ -615,14 +615,22 @@ function detectContainerFromMagic(buf: Buffer, fallbackExt: string): DetectedCon
   return { ext: fallbackExt || '.mp4', mimeType: 'application/octet-stream', supported: false, label: 'UNKNOWN' };
 }
 
+const PROXY_BLOCK_SIZE = 256 * 1024;
+const READ_AHEAD_MAX_BLOCKS = 16; // ~4 MB per stream
+const MAX_CONCURRENT_FETCHES = 3;
+
 interface ActiveProxyStream {
+  streamId: string;
   client: TelegramClient;
   entity: unknown;
   msgId: number;
   media: Api.MessageMediaDocument;
   totalSize: number;
   firstChunk?: Buffer;
-  queue: Promise<void>;
+  inFlight: number;
+  waiters: Array<() => void>;
+  readAheadCache: Map<number, Buffer>;
+  prefetchingOffsets: Set<number>;
   deadConns: Set<number>;
   lastError?: string;
   errorListeners: Set<(msg: string) => void>;
@@ -649,7 +657,7 @@ export function subscribeTelegramProxyError(
 }
 
 function recordStreamError(entry: ActiveProxyStream, streamId: string, offset: number, rawMsg: string) {
-  const friendly = `Telegram stream failed: ${rawMsg} — try Download & Play`;
+  const friendly = `Connection interrupted — tap Download & Play Locally, or try again.`;
   entry.lastError = friendly;
   console.error(`[tg-stream] ${streamId} failed at offset ${offset}: ${rawMsg}`);
   for (const fn of entry.errorListeners) {
@@ -661,6 +669,71 @@ function recordStreamError(entry: ActiveProxyStream, streamId: string, offset: n
   }
 }
 
+async function withStreamSemaphore<T>(
+  entry: ActiveProxyStream,
+  connId: number,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (entry.inFlight >= MAX_CONCURRENT_FETCHES) {
+    await new Promise<void>((resolve) => {
+      entry.waiters.push(resolve);
+    });
+  }
+  if (!activeProxyStreams.has(entry.streamId)) {
+    throw new Error('Stream closed');
+  }
+  if (connId >= 0 && entry.deadConns.has(connId)) {
+    throw new Error('Connection closed');
+  }
+  entry.inFlight += 1;
+  try {
+    return await fn();
+  } finally {
+    entry.inFlight = Math.max(0, entry.inFlight - 1);
+    const next = entry.waiters.shift();
+    if (next) next();
+  }
+}
+
+function cacheReadAheadBlock(entry: ActiveProxyStream, blockOffset: number, buf: Buffer) {
+  if (buf.length === 0) return;
+  if (entry.readAheadCache.has(blockOffset)) {
+    entry.readAheadCache.delete(blockOffset);
+  }
+  entry.readAheadCache.set(blockOffset, buf);
+  while (entry.readAheadCache.size > READ_AHEAD_MAX_BLOCKS) {
+    const oldestKey = entry.readAheadCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    entry.readAheadCache.delete(oldestKey);
+  }
+}
+
+function scheduleReadAhead(entry: ActiveProxyStream, nextOffset: number) {
+  const alignedBlock = Math.floor(nextOffset / PROXY_BLOCK_SIZE) * PROXY_BLOCK_SIZE;
+  if (
+    alignedBlock <= 0 ||
+    alignedBlock >= entry.totalSize ||
+    entry.readAheadCache.has(alignedBlock) ||
+    entry.prefetchingOffsets.has(alignedBlock) ||
+    entry.inFlight >= MAX_CONCURRENT_FETCHES ||
+    !activeProxyStreams.has(entry.streamId)
+  ) {
+    return;
+  }
+  const len = Math.min(PROXY_BLOCK_SIZE, entry.totalSize - alignedBlock);
+  entry.prefetchingOffsets.add(alignedBlock);
+  void withStreamSemaphore(entry, -1, async () => {
+    const block = await readWithRetryAndRefresh(entry, alignedBlock, len);
+    cacheReadAheadBlock(entry, alignedBlock, block);
+  })
+    .catch(() => {
+      // background prefetch failure is non-fatal
+    })
+    .finally(() => {
+      entry.prefetchingOffsets.delete(alignedBlock);
+    });
+}
+
 async function readTelegramRangeAligned(
   entry: ActiveProxyStream,
   startOffset: number,
@@ -668,22 +741,27 @@ async function readTelegramRangeAligned(
 ): Promise<Buffer> {
   const ALIGN = 4096;
   const ONE_MB = 1024 * 1024;
+  const maxAvailable = entry.totalSize > 0 ? Math.max(0, entry.totalSize - startOffset) : reqLen;
+  const targetLen = Math.min(reqLen, maxAvailable);
+  if (targetLen <= 0) return Buffer.alloc(0);
+
   const alignedStart = Math.floor(startOffset / ALIGN) * ALIGN;
   const skip = startOffset - alignedStart;
-  const need = skip + reqLen;
+  const need = skip + targetLen;
 
   const chunks: Buffer[] = [];
   let collected = 0;
   let cursor = alignedStart;
+  let emptyLoops = 0;
 
-  while (collected < need) {
+  while (collected < need && (entry.totalSize <= 0 || cursor < entry.totalSize)) {
     if (!entry.client.connected) {
       await entry.client.connect();
     }
-    // Keep each upload.getFile request within a single 1 MB boundary
+    // Keep each upload.getFile request 4096-aligned and within a single 1 MB boundary
     const bytesToBoundary = ONE_MB - (cursor % ONE_MB);
-    const reqSize = Math.min(512 * 1024, bytesToBoundary);
-    let gotAny = false;
+    const reqSize = Math.min(PROXY_BLOCK_SIZE, bytesToBoundary);
+    let gotThisPass = 0;
     for await (const part of entry.client.iterDownload({
       file: entry.media,
       offset: bigInt(cursor),
@@ -691,17 +769,24 @@ async function readTelegramRangeAligned(
     })) {
       const buf = Buffer.isBuffer(part) ? part : Buffer.from(part as Uint8Array);
       if (buf.length === 0) break;
-      gotAny = true;
       chunks.push(buf);
       collected += buf.length;
       cursor += buf.length;
-      if (collected >= need || cursor % ONE_MB === 0) break;
+      gotThisPass += buf.length;
+      if (collected >= need || cursor % ONE_MB === 0 || (entry.totalSize > 0 && cursor >= entry.totalSize)) {
+        break;
+      }
     }
-    if (!gotAny) break;
+    if (gotThisPass === 0) {
+      emptyLoops += 1;
+      if (emptyLoops >= 2) break;
+    } else {
+      emptyLoops = 0;
+    }
   }
 
   const merged = Buffer.concat(chunks, collected);
-  return Buffer.from(merged.subarray(skip, Math.min(merged.length, skip + reqLen)));
+  return Buffer.from(merged.subarray(skip, Math.min(merged.length, skip + targetLen)));
 }
 
 async function readWithRetryAndRefresh(
@@ -709,20 +794,64 @@ async function readWithRetryAndRefresh(
   startOffset: number,
   reqLen: number
 ): Promise<Buffer> {
-  try {
-    return await readTelegramRangeAligned(entry, startOffset, reqLen);
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/FILE_REFERENCE_EXPIRED|FILEREF_UPGRADE_NEEDED/i.test(msg)) {
-      const msgs = await entry.client.getMessages(entry.entity as never, { ids: [entry.msgId] });
-      const fresh = msgs[0];
-      if (fresh && fresh.media instanceof Api.MessageMediaDocument) {
-        entry.media = fresh.media;
+  const backoffs = [500, 1000, 2000, 4000];
+  let refreshedFileRef = false;
+  let attempt = 0;
+
+  while (attempt < 4) {
+    try {
+      const buf = await readTelegramRangeAligned(entry, startOffset, reqLen);
+      const expected = entry.totalSize > 0 ? Math.min(reqLen, Math.max(0, entry.totalSize - startOffset)) : reqLen;
+      if (buf.length >= expected || (entry.totalSize > 0 && startOffset + buf.length >= entry.totalSize)) {
+        return buf;
       }
+      throw new Error(`Short read: requested=${reqLen} received=${buf.length}`);
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : 'Error';
+      const errMsg = err instanceof Error ? err.message : String(err);
+
+      // Handle FLOOD_WAIT without consuming failure budget
+      const floodMatch = errMsg.match(/FLOOD_WAIT_(\d+)/i);
+      const floodSec = floodMatch ? parseInt(floodMatch[1], 10) : (err as { seconds?: number })?.seconds;
+      if (floodSec && floodSec > 0) {
+        const waitMs = Math.min(30, floodSec) * 1000;
+        console.warn(`[tg-stream] FLOOD_WAIT ${floodSec}s on ${entry.streamId}, waiting ${waitMs}ms`);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+
+      // Refresh expired file reference once before counting as a failed attempt
+      if (!refreshedFileRef && /FILE_REFERENCE_EXPIRED|FILEREF_UPGRADE_NEEDED|file.?reference/i.test(errMsg)) {
+        refreshedFileRef = true;
+        try {
+          const msgs = await entry.client.getMessages(entry.entity as never, { ids: [entry.msgId] });
+          const fresh = msgs[0];
+          if (fresh && fresh.media instanceof Api.MessageMediaDocument) {
+            entry.media = fresh.media;
+            continue;
+          }
+        } catch {
+          // fall through to retry count
+        }
+      }
+
+      attempt += 1;
+      console.error('[tg-stream] chunk failed', {
+        streamId: entry.streamId,
+        offset: startOffset,
+        requested: reqLen,
+        received: 0,
+        attempt,
+        errorName: errName,
+        errorMessage: errMsg,
+      });
+      if (attempt >= 4 || !activeProxyStreams.has(entry.streamId)) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, backoffs[attempt - 1] || 2000));
     }
-    // Retry once
-    return await readTelegramRangeAligned(entry, startOffset, reqLen);
   }
+  throw new Error('Exhausted chunk retries');
 }
 
 function ensureProxyListener() {
@@ -772,51 +901,53 @@ function ensureProxyListener() {
       const reqOffset = Math.max(0, Math.floor(evt.offset));
       const reqLen = Math.max(1, Math.floor(evt.length));
 
-      // Serve offset-0 sniff reads from cached firstChunk immediately without waiting behind queue
+      // Serve offset-0 sniff reads from cached firstChunk immediately
       if (reqOffset === 0 && entry.firstChunk && reqLen <= entry.firstChunk.length) {
         mod.resolveChunk(
           evt.reqId,
           Buffer.from(entry.firstChunk.subarray(0, reqLen)).toString('base64')
         );
+        scheduleReadAhead(entry, reqOffset + reqLen);
         return;
       }
 
-      entry.queue = entry.queue
-        .catch(() => {})
-        .then(async () => {
-          const current = activeProxyStreams.get(evt.streamId);
-          if (!current) {
-            mod.rejectChunk(evt.reqId, 'Stream closed');
-            return;
-          }
-          if (connId >= 0 && current.deadConns.has(connId)) {
-            mod.rejectChunk(evt.reqId, 'Connection closed');
-            return;
-          }
-          try {
-            let exact: Buffer;
-            if (reqOffset === 0 && current.firstChunk && reqLen > current.firstChunk.length) {
-              const cachedPart = current.firstChunk;
-              const remOffset = cachedPart.length;
-              const remLen = reqLen - cachedPart.length;
-              const tail = await readWithRetryAndRefresh(current, remOffset, remLen);
-              exact = Buffer.concat([cachedPart, tail], cachedPart.length + tail.length);
-            } else {
-              exact = await readWithRetryAndRefresh(current, reqOffset, reqLen);
-            }
-            if (exact.length === 0) {
-              const msg = `Empty read at offset ${reqOffset}`;
-              recordStreamError(current, evt.streamId, reqOffset, msg);
-              mod.rejectChunk(evt.reqId, msg);
-              return;
-            }
-            mod.resolveChunk(evt.reqId, exact.toString('base64'));
-          } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : 'Chunk read failed';
-            recordStreamError(current, evt.streamId, reqOffset, msg);
-            mod.rejectChunk(evt.reqId, msg);
-          }
-        });
+      // Check read-ahead cache
+      const blockOffset = Math.floor(reqOffset / PROXY_BLOCK_SIZE) * PROXY_BLOCK_SIZE;
+      const cachedBlock = entry.readAheadCache.get(blockOffset);
+      const offsetInBlock = reqOffset - blockOffset;
+      if (cachedBlock && offsetInBlock + reqLen <= cachedBlock.length) {
+        mod.resolveChunk(
+          evt.reqId,
+          Buffer.from(cachedBlock.subarray(offsetInBlock, offsetInBlock + reqLen)).toString('base64')
+        );
+        scheduleReadAhead(entry, reqOffset + reqLen);
+        return;
+      }
+
+      void withStreamSemaphore(entry, connId, async () => {
+        let exact: Buffer;
+        if (reqOffset === 0 && entry.firstChunk && reqLen > entry.firstChunk.length) {
+          const cachedPart = entry.firstChunk;
+          const tail = await readWithRetryAndRefresh(entry, cachedPart.length, reqLen - cachedPart.length);
+          exact = Buffer.concat([cachedPart, tail], cachedPart.length + tail.length);
+        } else {
+          exact = await readWithRetryAndRefresh(entry, reqOffset, reqLen);
+        }
+        if (exact.length === 0) {
+          throw new Error(`Empty read at offset ${reqOffset}`);
+        }
+        if (reqOffset === blockOffset && exact.length === PROXY_BLOCK_SIZE) {
+          cacheReadAheadBlock(entry, blockOffset, exact);
+        }
+        mod.resolveChunk(evt.reqId, exact.toString('base64'));
+        scheduleReadAhead(entry, reqOffset + exact.length);
+      }).catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : 'Chunk read failed';
+        if (msg !== 'Connection closed' && msg !== 'Stream closed') {
+          recordStreamError(entry, evt.streamId, reqOffset, msg);
+        }
+        mod.rejectChunk(evt.reqId, msg);
+      });
     }
   );
 }
@@ -911,13 +1042,17 @@ export async function startMobileTelegramStream(
   const mimeType = detected.mimeType;
 
   activeProxyStreams.set(streamId, {
+    streamId,
     client,
     entity,
     msgId,
     media: msg.media,
     totalSize,
     firstChunk,
-    queue: Promise.resolve(),
+    inFlight: 0,
+    waiters: [],
+    readAheadCache: new Map<number, Buffer>(),
+    prefetchingOffsets: new Set<number>(),
     deadConns: new Set<number>(),
     errorListeners: new Set(),
   });
@@ -927,7 +1062,14 @@ export async function startMobileTelegramStream(
       streamUrl,
       streamId,
       stop: () => {
+        const entry = activeProxyStreams.get(streamId);
         activeProxyStreams.delete(streamId);
+        if (entry) {
+          entry.readAheadCache.clear();
+          entry.prefetchingOffsets.clear();
+          const waiters = entry.waiters.splice(0, entry.waiters.length);
+          for (const w of waiters) w();
+        }
         try {
           mod.stopStream(streamId);
         } catch {
