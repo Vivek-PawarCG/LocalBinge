@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderPlus, Trash2, X } from 'lucide-react';
+import { FolderPlus, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import { FolderCategory, LibraryFolder } from '../types';
 
@@ -91,13 +91,23 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                       Type: {f.category}
                     </div>
                   </div>
-                  <button
-                    className="icon-btn"
-                    onClick={() => onRemoveFolder(f.id)}
-                    title="Remove folder from BingeFlix"
-                  >
-                    <Trash2 size={14} color="#ff6b72" />
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      className="icon-btn"
+                      disabled={isScanning}
+                      onClick={() => void api.scanSingleFolder(f.id)}
+                      title="Scan only this folder"
+                    >
+                      <RefreshCw size={14} className={isScanning ? 'spin' : ''} />
+                    </button>
+                    <button
+                      className="icon-btn"
+                      onClick={() => onRemoveFolder(f.id)}
+                      title="Remove folder from LocalBinge"
+                    >
+                      <Trash2 size={14} color="#ff6b72" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

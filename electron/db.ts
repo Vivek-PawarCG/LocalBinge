@@ -18,6 +18,48 @@ import {
 let db: SqlJsDatabase | null = null;
 let dbFilePath = '';
 
+export function getDbFilePath(): string {
+  return dbFilePath;
+}
+
+export function exportDatabaseBuffer(): Buffer | null {
+  if (!db) return null;
+  return Buffer.from(db.export());
+}
+
+export async function restoreDatabaseFromFile(srcPath: string): Promise<void> {
+  const fileBuffer = fs.readFileSync(srcPath);
+  const SQL = await initSqlJs();
+  const candidate = new SQL.Database(fileBuffer);
+  try {
+    const check = candidate.exec(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='media_items'"
+    );
+    if (!check.length || !check[0].values.length) {
+      candidate.close();
+      throw new Error('Selected file is not a valid LocalBinge library database.');
+    }
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
+    db = candidate;
+    if (dbFilePath) {
+      fs.writeFileSync(dbFilePath, fileBuffer);
+    }
+  } catch (err) {
+    try {
+      candidate.close();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
 export async function initDatabase(userDataDir: string): Promise<void> {
   fs.mkdirSync(userDataDir, { recursive: true });
   dbFilePath = path.join(userDataDir, 'bingeflix.db');

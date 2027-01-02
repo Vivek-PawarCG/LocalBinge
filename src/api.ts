@@ -121,6 +121,21 @@ export const api = {
     return true;
   },
 
+  rescanFolders: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.rescanFolders();
+    return false;
+  },
+
+  syncTelegramChannels: async (): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.syncTelegramChannels();
+    return false;
+  },
+
+  scanSingleFolder: async (folderId: number): Promise<boolean> => {
+    if (window.bingeflix) return window.bingeflix.scanSingleFolder(folderId);
+    return false;
+  },
+
   clearAndRescan: async (): Promise<boolean> => {
     if (window.bingeflix) return window.bingeflix.clearAndRescan();
     return false;
@@ -303,11 +318,23 @@ export const api = {
   },
   getStorageStats: async () => {
     if (window.bingeflix) return window.bingeflix.getStorageStats();
-    return { dbBytes: 0, thumbnailsBytes: 0, thumbnailCount: 0, downloadsBytes: 0, downloadsDir: '' };
+    return { dbBytes: 0, thumbnailsBytes: 0, thumbnailCount: 0, downloadsBytes: 0, tempBytes: 0, downloadsDir: '' };
   },
   cleanUnusedThumbnails: async () => {
     if (window.bingeflix) return window.bingeflix.cleanUnusedThumbnails();
     return { removed: 0, freedBytes: 0 };
+  },
+  cleanTempCache: async () => {
+    if (window.bingeflix) return window.bingeflix.cleanTempCache();
+    return { removed: 0, freedBytes: 0 };
+  },
+  backupLibrary: async () => {
+    if (window.bingeflix) return window.bingeflix.backupLibrary();
+    return { ok: false };
+  },
+  restoreLibrary: async () => {
+    if (window.bingeflix) return window.bingeflix.restoreLibrary();
+    return { ok: false };
   },
   cleanSingleEpisodeSeries: async (profileId?: number) => {
     if (window.bingeflix) return window.bingeflix.cleanSingleEpisodeSeries(profileId);

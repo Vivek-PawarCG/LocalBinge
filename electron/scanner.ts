@@ -445,9 +445,11 @@ async function generateThumbnail(
 export async function scanAllFolders(
   userDataDir: string,
   onProgress?: (progress: ScanProgress) => void,
-  profileId = 1
+  profileId = 1,
+  onlyFolderId?: number
 ): Promise<{ totalScanned: number }> {
-  const folders = getFolders(profileId);
+  const allFolders = getFolders(profileId);
+  const folders = onlyFolderId !== undefined ? allFolders.filter((f) => f.id === onlyFolderId) : allFolders;
   const thumbsDir = path.join(userDataDir, 'thumbnails');
 
   const folderFiles: Array<{ folderId: number; rootPath: string; category: FolderCategory; files: string[] }> = [];

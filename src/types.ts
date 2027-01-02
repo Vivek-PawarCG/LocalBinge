@@ -257,6 +257,9 @@ declare global {
       addFolderAndScan: (folderPath: string, category: FolderCategory) => Promise<boolean>;
       removeFolder: (folderId: number) => Promise<boolean>;
       rescanLibrary: () => Promise<boolean>;
+      rescanFolders: () => Promise<boolean>;
+      syncTelegramChannels: () => Promise<boolean>;
+      scanSingleFolder: (folderId: number) => Promise<boolean>;
       clearAndRescan: () => Promise<boolean>;
       pauseScan: () => Promise<boolean>;
       resumeScan: () => Promise<boolean>;
@@ -314,9 +317,13 @@ declare global {
         thumbnailsBytes: number;
         thumbnailCount: number;
         downloadsBytes: number;
+        tempBytes?: number;
         downloadsDir: string;
       }>;
       cleanUnusedThumbnails: () => Promise<{ removed: number; freedBytes: number }>;
+      cleanTempCache: () => Promise<{ removed: number; freedBytes: number }>;
+      backupLibrary: () => Promise<{ ok: boolean; canceled?: boolean; path?: string }>;
+      restoreLibrary: () => Promise<{ ok: boolean; canceled?: boolean; path?: string }>;
       cleanSingleEpisodeSeries: (profileId?: number) => Promise<{ removedSeries: number; removedEpisodes: number }>;
       arrOverview: (profileId?: number) => Promise<ArrOverview>;
       arrAddWishlist: (input: {

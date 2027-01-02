@@ -76,6 +76,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     thumbnailsBytes: number;
     thumbnailCount: number;
     downloadsBytes: number;
+    tempBytes?: number;
     downloadsDir: string;
   } | null>(null);
   const [cleaningThumbs, setCleaningThumbs] = useState(false);
@@ -305,8 +306,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                     >
                       <RefreshCw size={15} />
-                      <span>Rescan Library</span>
+                      <span>Full Rescan (Folders + Telegram)</span>
                     </button>
+                    {isElectron() && (
+                      <>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ justifyContent: 'center', padding: '10px 12px' }}
+                          onClick={() => {
+                            onClose();
+                            void api.rescanFolders();
+                          }}
+                        >
+                          <FolderPlus size={14} />
+                          <span>Scan Local Folders Only</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ justifyContent: 'center', padding: '10px 12px' }}
+                          onClick={() => {
+                            onClose();
+                            void api.syncTelegramChannels();
+                          }}
+                        >
+                          <RefreshCw size={14} />
+                          <span>Sync Telegram Channels</span>
+                        </button>
+                      </>
+                    )}
                     {isElectron() && (
                       <>
                         <button
@@ -618,7 +647,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>
                         Storage &amp; Cache Usage
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 12 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: 12 }}>
                         <div style={{ padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.3)' }}>
                           <div style={{ fontSize: 11, color: '#9ca3af' }}>Library DB</div>
                           <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
@@ -637,6 +666,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <div style={{ fontSize: 11, color: '#9ca3af' }}>Offline Downloads</div>
                           <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
                             {(storageStats.downloadsBytes / (1024 * 1024)).toFixed(1)} MB
+                          </div>
+                        </div>
+                        <div style={{ padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.3)' }}>
+                          <div style={{ fontSize: 11, color: '#9ca3af' }}>Temp Cache</div>
+                          <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                            {((storageStats.tempBytes || 0) / (1024 * 1024)).toFixed(1)} MB
                           </div>
                         </div>
                       </div>
@@ -673,6 +708,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             setCleaningThumbs(true);
                             setCleanNote('');
                             try {
+                              const res = await api.cleanTempCache();
+                              setCleanNote(
+                                res.removed > 0
+                                  ? `Cleared ${res.removed} temp items (${(res.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`
+                                  : 'Temp cache is already clean.'
+                              );
+                              const fresh = await api.getStorageStats();
+                              setStorageStats(fresh);
+                            } finally {
+                              setCleaningThumbs(false);
+                            }
+                          }}
+                        >
+                          <Trash2 size={13} />
+                          <span>Clean Temp Cache</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={cleaningThumbs}
+                          onClick={async () => {
+                            setCleaningThumbs(true);
+                            setCleanNote('');
+                            try {
                               const res = await api.cleanSingleEpisodeSeries();
                               setCleanNote(
                                 res.removedSeries > 0
@@ -689,6 +748,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         >
                           <Trash2 size={13} />
                           <span>Clean 1-Episode False Series</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={cleaningThumbs}
+                          onClick={async () => {
+                            setCleanNote('');
+                            try {
+                              const res = await api.backupLibrary();
+                              if (res.ok) setCleanNote(`Backup saved to ${res.path}`);
+                            } catch (err) {
+                              setCleanNote(err instanceof Error ? err.message : 'Backup failed.');
+                            }
+                          }}
+                        >
+                          <Download size={13} />
+                          <span>Backup Library (.db)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={cleaningThumbs}
+                          onClick={async () => {
+                            setCleanNote('');
+                            try {
+                              const res = await api.restoreLibrary();
+                              if (res.ok) {
+                                await onLibraryChanged?.();
+                                const fresh = await api.getStorageStats();
+                                setStorageStats(fresh);
+                                setCleanNote('Library restored from backup.');
+                              }
+                            } catch (err) {
+                              setCleanNote(err instanceof Error ? err.message : 'Restore failed.');
+                            }
+                          }}
+                        >
+                          <RefreshCw size={13} />
+                          <span>Restore Backup</span>
                         </button>
                         {cleanNote && <span style={{ fontSize: 12, color: '#46d369' }}>{cleanNote}</span>}
                       </div>

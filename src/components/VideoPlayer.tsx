@@ -151,6 +151,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [activeSubId, setActiveSubId] = useState<string>(firstTextSub ? firstTextSub.id : 'off');
   const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
+  const [subStyle, setSubStyle] = useState<{ size: 'sm' | 'md' | 'lg'; bg: 'none' | 'dim' | 'solid' }>(() => {
+    try {
+      const raw = localStorage.getItem('lb_sub_style');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          size: parsed.size === 'sm' || parsed.size === 'lg' ? parsed.size : 'md',
+          bg: parsed.bg === 'none' || parsed.bg === 'solid' ? parsed.bg : 'dim',
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { size: 'md', bg: 'dim' };
+  });
+
+  const updateSubStyle = useCallback(
+    (patch: Partial<{ size: 'sm' | 'md' | 'lg'; bg: 'none' | 'dim' | 'solid' }>) => {
+      setSubStyle((prev) => {
+        const next = { ...prev, ...patch };
+        try {
+          localStorage.setItem('lb_sub_style', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const seriesTrackPrefKey = useMemo(() => {
+    const sKey = media.series_id ? `id_${media.series_id}` : media.series_title ? `t_${media.series_title.toLowerCase()}` : null;
+    return sKey ? `lb_series_tracks_p${profileId}_${sKey}` : null;
+  }, [media.series_id, media.series_title, profileId]);
   const [activeAudioIdx, setActiveAudioIdx] = useState<number | null>(null);
   const [quality, setQuality] = useState<'original' | '720' | '480'>('original');
   const [coverFit, setCoverFit] = useState<boolean>(false);
@@ -241,9 +276,75 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setDuration(media.duration || 0);
     setIsBuffering(true);
     setToast(startPos > 5 ? `Resumed from ${formatTime(startPos)}` : null);
-    setActiveSubId(firstTextSub ? firstTextSub.id : 'off');
+
+    let restoredSubId: string | null = null;
+    if (seriesTrackPrefKey) {
+      try {
+        const raw = localStorage.getItem(seriesTrackPrefKey);
+        if (raw) {
+          const pref = JSON.parse(raw) as {
+            audioLang?: string;
+            audioLabel?: string;
+            subMode?: 'off' | 'on';
+            subLang?: string;
+            subLabel?: string;
+          };
+          if (pref.audioLang || pref.audioLabel) {
+            const matchedAudio = audioTracks.find(
+              (t) =>
+                (pref.audioLang && t.language && t.language.toLowerCase() === pref.audioLang.toLowerCase()) ||
+                (pref.audioLabel && t.label === pref.audioLabel)
+            );
+            if (matchedAudio) setActiveAudioIdx(matchedAudio.index);
+          }
+          if (pref.subMode === 'off') {
+            restoredSubId = 'off';
+          } else if (pref.subMode === 'on') {
+            const matchedSub = subtitles.find(
+              (s) =>
+                (pref.subLang && s.language && s.language.toLowerCase() === pref.subLang.toLowerCase()) ||
+                (pref.subLabel && s.label === pref.subLabel)
+            );
+            if (matchedSub) restoredSubId = matchedSub.id;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setActiveSubId(restoredSubId ?? (firstTextSub ? firstTextSub.id : 'off'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media.id]);
+
+  const saveSeriesTrackPref = useCallback(
+    (patch: {
+      audioTrack?: AudioTrack | null;
+      subTrackId?: string;
+    }) => {
+      if (!seriesTrackPrefKey) return;
+      try {
+        const existing = JSON.parse(localStorage.getItem(seriesTrackPrefKey) || '{}');
+        if (patch.audioTrack) {
+          existing.audioLang = patch.audioTrack.language;
+          existing.audioLabel = patch.audioTrack.label;
+        }
+        if (patch.subTrackId !== undefined) {
+          if (patch.subTrackId === 'off') {
+            existing.subMode = 'off';
+          } else {
+            const found = subtitles.find((s) => s.id === patch.subTrackId);
+            existing.subMode = 'on';
+            existing.subLang = found?.language;
+            existing.subLabel = found?.label;
+          }
+        }
+        localStorage.setItem(seriesTrackPrefKey, JSON.stringify(existing));
+      } catch {
+        // ignore
+      }
+    },
+    [seriesTrackPrefKey, subtitles]
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -693,6 +794,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const curIdx = choices.indexOf(activeSubId);
         const nextId = choices[(curIdx + 1) % choices.length];
         setActiveSubId(nextId);
+        saveSeriesTrackPref({ subTrackId: nextId });
         const label =
           nextId === 'off'
             ? 'Off'
@@ -707,6 +809,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const nextTrack = audioTracks[(curIdx + 1) % audioTracks.length];
         if (nextTrack) {
           setActiveAudioIdx(nextTrack.index);
+          saveSeriesTrackPref({ audioTrack: nextTrack });
           setToast(`Audio: ${nextTrack.label}`);
         }
       } else if (e.key.toLowerCase() === 'f') {
@@ -718,12 +821,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else if (e.key.toLowerCase() === 's' && activeSkipChapter) {
         e.preventDefault();
         seekTo(activeSkipChapter.end);
+      } else if (e.key.toLowerCase() === 'g' && activeSubId !== 'off' && !activeImageSub) {
+        e.preventDefault();
+        const next = Number((subOffsetSec - 0.1).toFixed(1));
+        setSubOffsetSec(next);
+        setToast(`Subtitle Delay: ${next >= 0 ? '+' : ''}${next}s`);
+      } else if (e.key.toLowerCase() === 'h' && activeSubId !== 'off' && !activeImageSub) {
+        e.preventDefault();
+        const next = Number((subOffsetSec + 0.1).toFixed(1));
+        setSubOffsetSec(next);
+        setToast(`Subtitle Delay: ${next >= 0 ? '+' : ''}${next}s`);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
     activeAudioIdx,
+    activeImageSub,
     activeSkipChapter,
     activeSubId,
     audioTracks,
@@ -732,7 +846,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     nextEpisode,
     onSelectMedia,
     playbackRate,
+    saveSeriesTrackPref,
     seekTo,
+    subOffsetSec,
     subtitles,
     toggleFullscreen,
     togglePlay,
@@ -1103,7 +1219,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {cueLines.length > 0 && (
         <div className={`player-subtitles ${showUi || !isPlaying ? 'controls-up' : ''}`}>
           {cueLines.map((line, i) => (
-            <span key={i} className="player-subtitle-line">
+            <span
+              key={i}
+              className="player-subtitle-line"
+              style={{
+                fontSize: subStyle.size === 'sm' ? 16 : subStyle.size === 'lg' ? 28 : 21,
+                background:
+                  subStyle.bg === 'none'
+                    ? 'transparent'
+                    : subStyle.bg === 'solid'
+                      ? 'rgba(0,0,0,0.92)'
+                      : 'rgba(0,0,0,0.58)',
+                textShadow: subStyle.bg === 'none' ? '0 2px 6px rgba(0,0,0,0.95), 0 0 2px #000' : undefined,
+              }}
+            >
               {line}
             </span>
           ))}
@@ -1472,6 +1601,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             setStreamOffset(Math.floor(currentTime));
                             setIsBuffering(true);
                             setActiveAudioIdx(tr.index);
+                            saveSeriesTrackPref({ audioTrack: tr });
                             setShowAudioMenu(false);
                           }}
                         >
@@ -1520,6 +1650,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     onClick={() => {
                       if (activeImageSub) setStreamOffset(Math.floor(currentTime));
                       setActiveSubId('off');
+                      saveSeriesTrackPref({ subTrackId: 'off' });
                       setShowSubMenu(false);
                     }}
                   >
@@ -1541,12 +1672,64 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           setIsBuffering(true);
                         }
                         setActiveSubId(sub.id);
+                        saveSeriesTrackPref({ subTrackId: sub.id });
                         setShowSubMenu(false);
                       }}
                     >
                       {sub.label}
                     </div>
                   ))}
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      marginTop: 6,
+                      paddingTop: 6,
+                      borderTop: '1px solid rgba(255,255,255,0.12)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#b3b3b3' }}>Size</span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {(['sm', 'md', 'lg'] as const).map((sz) => (
+                          <button
+                            key={sz}
+                            className="icon-btn"
+                            style={{
+                              padding: '2px 7px',
+                              fontSize: 11,
+                              background: subStyle.size === sz ? '#e50914' : undefined,
+                            }}
+                            onClick={() => updateSubStyle({ size: sz })}
+                          >
+                            {sz.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#b3b3b3' }}>BG</span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {(['none', 'dim', 'solid'] as const).map((bg) => (
+                          <button
+                            key={bg}
+                            className="icon-btn"
+                            style={{
+                              padding: '2px 6px',
+                              fontSize: 11,
+                              background: subStyle.bg === bg ? '#e50914' : undefined,
+                            }}
+                            onClick={() => updateSubStyle({ bg })}
+                          >
+                            {bg}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
 
                   {activeSubId !== 'off' && !activeImageSub && (
                     <div

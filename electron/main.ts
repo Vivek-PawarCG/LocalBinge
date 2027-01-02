@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from 'el
 import { autoUpdater } from 'electron-updater';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -17,9 +18,11 @@ import {
   deleteProfile,
   deleteSeries,
   deleteTelegramForwardRule,
+  exportDatabaseBuffer,
   getAllSeries,
   getAllProfileMedia,
   getContinueWatching,
+  getDbFilePath,
   getFolders,
   getMediaById,
   getMovies,
@@ -37,6 +40,7 @@ import {
   removeTelegramChannel,
   removeWatchHistory,
   removeWishlistItem,
+  restoreDatabaseFromFile,
   saveSettings,
   setWishlistMonitored,
   toggleMyList,
@@ -239,13 +243,15 @@ app.whenReady().then(async () => {
 
   let activeProfileId = 1;
 
-  const runFullScan = async () => {
+  const runScan = async (mode: 'full' | 'folders' | 'telegram', onlyFolderId?: number) => {
     if (isScanning) return;
     isScanning = true;
     resetScanControl();
     try {
-      await scanAllFolders(userDataDir, sendScanProgress, activeProfileId);
-      if (!isScanStopped()) {
+      if (mode === 'full' || mode === 'folders') {
+        await scanAllFolders(userDataDir, sendScanProgress, activeProfileId, onlyFolderId);
+      }
+      if ((mode === 'full' || mode === 'telegram') && !isScanStopped()) {
         await scanAllTelegramChannels(sendScanProgress, activeProfileId);
       }
       if (isScanStopped()) {
@@ -260,6 +266,10 @@ app.whenReady().then(async () => {
     }
   };
 
+  const runFolderScan = (onlyFolderId?: number) => runScan('folders', onlyFolderId);
+  const runTelegramScan = () => runScan('telegram');
+  const runFullScan = () => runScan('full');
+
   const server = await startMediaServer({
     distDir: path.join(__dirname, '../dist'),
     userDataDir,
@@ -270,7 +280,7 @@ app.whenReady().then(async () => {
 
   setupTray(runFullScan);
   refreshFolderWatchers(() => {
-    runFullScan();
+    runFolderScan();
   });
 
   ipcMain.handle('get-server-port', () => mediaServerPort);
@@ -329,19 +339,34 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('add-folder-and-scan', async (_event, folderPath: string, category: FolderCategory) => {
     addFolder(folderPath, category, activeProfileId);
-    refreshFolderWatchers(() => runFullScan());
-    await runFullScan();
+    refreshFolderWatchers(() => runFolderScan());
+    await runFolderScan();
     return true;
   });
 
   ipcMain.handle('remove-folder', (_event, folderId: number) => {
     removeFolder(folderId);
-    refreshFolderWatchers(() => runFullScan());
+    refreshFolderWatchers(() => runFolderScan());
     return true;
   });
 
   ipcMain.handle('rescan-library', async () => {
     await runFullScan();
+    return true;
+  });
+
+  ipcMain.handle('rescan-folders', async () => {
+    await runFolderScan();
+    return true;
+  });
+
+  ipcMain.handle('sync-telegram-channels', async () => {
+    await runTelegramScan();
+    return true;
+  });
+
+  ipcMain.handle('scan-single-folder', async (_event, folderId: number) => {
+    await runFolderScan(folderId);
     return true;
   });
 
@@ -874,6 +899,47 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('get-app-version', () => app.getVersion());
 
+  const collectTempEntries = () => {
+    const targets: Array<{ fullPath: string; size: number; mtimeMs: number; isDir: boolean }> = [];
+    const scanDir = (dir: string, prefixFilter: boolean) => {
+      if (!fs.existsSync(dir)) return;
+      try {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (prefixFilter && !/^(localbinge-|bingeflix-)/i.test(entry.name)) continue;
+          const fullPath = path.join(dir, entry.name);
+          try {
+            const st = fs.statSync(fullPath);
+            targets.push({ fullPath, size: st.size, mtimeMs: st.mtimeMs, isDir: entry.isDirectory() });
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    scanDir(os.tmpdir(), true);
+    scanDir(path.join(userDataDir, 'temp'), false);
+    return targets;
+  };
+
+  const cleanupTempCache = (forceAll: boolean) => {
+    const now = Date.now();
+    let removed = 0;
+    let freedBytes = 0;
+    for (const item of collectTempEntries()) {
+      if (!forceAll && now - item.mtimeMs < 30_000) continue;
+      try {
+        fs.rmSync(item.fullPath, { recursive: true, force: true });
+        removed += 1;
+        freedBytes += item.size;
+      } catch {
+        // ignore locked files
+      }
+    }
+    return { removed, freedBytes };
+  };
+
   ipcMain.handle('get-storage-stats', () => {
     const dirSize = (dirPath: string): number => {
       if (!fs.existsSync(dirPath)) return 0;
@@ -889,7 +955,7 @@ app.whenReady().then(async () => {
       }
       return total;
     };
-    const dbPath = path.join(userDataDir, 'localbinge.db');
+    const dbPath = getDbFilePath() || path.join(userDataDir, 'bingeflix.db');
     const dbBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
     const thumbsDir = path.join(userDataDir, 'thumbnails');
     const thumbnailsBytes = dirSize(thumbsDir);
@@ -898,7 +964,38 @@ app.whenReady().then(async () => {
       : 0;
     const downloadsDir = getSettings().downloadDir || path.join(app.getPath('downloads'), 'LocalBinge');
     const downloadsBytes = dirSize(downloadsDir);
-    return { dbBytes, thumbnailsBytes, thumbnailCount, downloadsBytes, downloadsDir };
+    const tempBytes = collectTempEntries().reduce((acc, it) => acc + it.size, 0);
+    return { dbBytes, thumbnailsBytes, thumbnailCount, downloadsBytes, tempBytes, downloadsDir };
+  });
+
+  ipcMain.handle('clean-temp-cache', () => cleanupTempCache(false));
+
+  ipcMain.handle('backup-library', async () => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Backup LocalBinge Library',
+      defaultPath: path.join(app.getPath('documents'), `localbinge-backup-${dateStr}.db`),
+      filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+    const buf = exportDatabaseBuffer();
+    if (!buf) throw new Error('Database not initialized.');
+    fs.writeFileSync(res.filePath, buf);
+    return { ok: true, path: res.filePath };
+  });
+
+  ipcMain.handle('restore-library', async () => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Restore LocalBinge Library Backup',
+      properties: ['openFile'],
+      filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
+    await restoreDatabaseFromFile(res.filePaths[0]);
+    mainWindow.webContents.send('library-updated');
+    return { ok: true, path: res.filePaths[0] };
   });
 
   ipcMain.handle('clean-single-episode-series', (_event, profileId?: number) => {
@@ -1075,6 +1172,20 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   isQuitting = true;
   stopArrScheduler();
+  try {
+    const tmpDir = os.tmpdir();
+    for (const entry of fs.readdirSync(tmpDir, { withFileTypes: true })) {
+      if (/^(localbinge-|bingeflix-)/i.test(entry.name)) {
+        fs.rmSync(path.join(tmpDir, entry.name), { recursive: true, force: true });
+      }
+    }
+    const appTemp = path.join(app.getPath('userData'), 'temp');
+    if (fs.existsSync(appTemp)) {
+      fs.rmSync(appTemp, { recursive: true, force: true });
+    }
+  } catch {
+    // ignore
+  }
 });
 
 app.on('window-all-closed', () => {
